@@ -1174,8 +1174,8 @@ test("user account OAuth session management supports cross-shop listing, live sh
   expect(((await revokeAll.json()) as { data: { revokedCount: number } }).data.revokedCount).toBe(1);
 });
 
-test("0069 migration, local upgrade backfill, cron cleanup, and long MuNET OAuth next path work cleanly", async () => {
-  // 1. D1 0068 + 0069 sequential migration backfills existing tokens with ISO timestamps & shop_ids_json
+test("0070 migration, local upgrade backfill, cron cleanup, and long MuNET OAuth next path work cleanly", async () => {
+  // 1. D1 0068 + 0070 sequential migration backfills existing tokens with ISO timestamps & shop_ids_json
   const migrated = new Database(":memory:");
   try {
     migrated.run(readFileSync(new URL("../../../migrations/0068_mcp_oauth.sql", import.meta.url), "utf8"));
@@ -1183,7 +1183,7 @@ test("0069 migration, local upgrade backfill, cron cleanup, and long MuNET OAuth
       "INSERT INTO mcp_tokens (token_hash,client_id,user_id,shop_id,resource,expires_at,family_id,scope) VALUES ('t1','c1','u1','s1','r1','2099-01-01T00:00:00.000Z','fam-read','prism:read'),('t2','c2','u1','s1','r1','2099-01-01T00:00:00.000Z','fam-write','prism:read prism:write')",
     );
     for (const sql of splitD1MigrationStatements(
-      readFileSync(new URL("../../../migrations/0069_mcp_oauth_sessions.sql", import.meta.url), "utf8"),
+      readFileSync(new URL("../../../migrations/0070_mcp_oauth_sessions.sql", import.meta.url), "utf8"),
     )) {
       migrated.run(sql);
     }

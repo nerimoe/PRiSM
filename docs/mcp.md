@@ -4,7 +4,7 @@ PRiSM 提供统一的无状态 Streamable HTTP MCP 服务端点，地址为 `htt
 
 ## 初始化与多店铺选择
 
-Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0069_mcp_oauth_sessions.sql`，本地 Bun 初始化会自动创建及升级对应 MCP 表与 `mcp_authorizations` 会话表。运行 `bun run dev:local` 后，在支持 Streamable HTTP、OAuth 授权码与动态客户端注册的 MCP 客户端中添加上述 `/mcp` URL（个人账号页 `/settings` 的 OAuth 面板也可一键复制该地址）。客户端必须支持授权请求和换取令牌时传递 `resource`（精确等于 `${APP_ORIGIN}/mcp`），并请求 `prism:read offline_access` 权限以启用自动续期。
+Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0070_mcp_oauth_sessions.sql`，本地 Bun 初始化会自动创建及升级对应 MCP 表与 `mcp_authorizations` 会话表。运行 `bun run dev:local` 后，在支持 Streamable HTTP、OAuth 授权码与动态客户端注册的 MCP 客户端中添加上述 `/mcp` URL（个人账号页 `/settings` 的 OAuth 面板也可一键复制该地址）。客户端必须支持授权请求和换取令牌时传递 `resource`（精确等于 `${APP_ORIGIN}/mcp`），并请求 `prism:read offline_access` 权限以启用自动续期。
 
 连接后客户端会打开 PRiSM 登录和授权确认页。授权确认页支持中英文与浅色/深色系统主题，展示：
 - 统一接入端点（`/mcp`）、应用名称、当前登录账号；
@@ -120,7 +120,7 @@ PRiSM 将 92 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 
 ## 验证
 
-`bun test packages/server/test/mcp.test.ts` 覆盖真实 SQLite 下的 92 个工具与权限映射完整性、统一 `/mcp` 资源发现与旧按店端点下线（404/400）、多店铺 OAuth 同意勾选与单店默认 / 多店强制 `shopCode` 规则、混合可写/只读角色跨店隔离、升级后的中英文授权 UI 与 CSP nonce、只读员工自动降级、细粒度权限子集授权与运行时立即生效、用户账号页 `/api/v1/account/oauth-authorizations*` 跨店查询/在线调整授权店铺与权限/关闭续期/单个及批量撤销/历史清理、操作幂等与丢失响应、角色降级、原 API 操作和审计、旧本地数据库及 `0069` D1 迁移升级、cron 过期清理、长 OAuth 登录回跳路径，以及动态注册、登录授权、PKCE、授权码并发消费、资源绑定、刷新轮换及重放撤销、MCP JSON-RPC 初始化与调用、未授权店铺拒绝、金额单位、只读工具、本人授权隔离、成员撤销和令牌撤销，也会启动真实 Bun HTTP 服务并用独立 Node 客户端验证网络请求体与协议兼容。构建检查使用 `bun run typecheck` 与 `bun run check:platform`。已用独立 Node SDK 客户端完成 HTTP OAuth 发现、动态注册、PKCE、刷新轮换及两个工具调用，MCP Inspector CLI 识别全部只读工具并调用授权查询；独立客户端通过公开 HTTPS 成功调用 34 个新增查询；测试数据为隔离数据库中的合成店铺与玩家。已通过当前 ChatGPT 自定义 MCP 连接调用在店玩家与结账预览。将合成测试库中仅 ChatGPT 的访问令牌设为过期后，再次调用成功，并确认新访问令牌签发、旧刷新令牌已消费，验证自动续期。
+`bun test packages/server/test/mcp.test.ts` 覆盖真实 SQLite 下的 92 个工具与权限映射完整性、统一 `/mcp` 资源发现与旧按店端点下线（404/400）、多店铺 OAuth 同意勾选与单店默认 / 多店强制 `shopCode` 规则、混合可写/只读角色跨店隔离、升级后的中英文授权 UI 与 CSP nonce、只读员工自动降级、细粒度权限子集授权与运行时立即生效、用户账号页 `/api/v1/account/oauth-authorizations*` 跨店查询/在线调整授权店铺与权限/关闭续期/单个及批量撤销/历史清理、操作幂等与丢失响应、角色降级、原 API 操作和审计、旧本地数据库及 `0070` D1 迁移升级、cron 过期清理、长 OAuth 登录回跳路径，以及动态注册、登录授权、PKCE、授权码并发消费、资源绑定、刷新轮换及重放撤销、MCP JSON-RPC 初始化与调用、未授权店铺拒绝、金额单位、只读工具、本人授权隔离、成员撤销和令牌撤销，也会启动真实 Bun HTTP 服务并用独立 Node 客户端验证网络请求体与协议兼容。构建检查使用 `bun run typecheck` 与 `bun run check:platform`。已用独立 Node SDK 客户端完成 HTTP OAuth 发现、动态注册、PKCE、刷新轮换及两个工具调用，MCP Inspector CLI 识别全部只读工具并调用授权查询；独立客户端通过公开 HTTPS 成功调用 34 个新增查询；测试数据为隔离数据库中的合成店铺与玩家。已通过当前 ChatGPT 自定义 MCP 连接调用在店玩家与结账预览。将合成测试库中仅 ChatGPT 的访问令牌设为过期后，再次调用成功，并确认新访问令牌签发、旧刷新令牌已消费，验证自动续期。
 
 独立 Node SDK 客户端已通过公开 HTTPS 取得写授权，识别全部写与只读工具，并完成创建玩家、12.34 元充值与重复请求、参数冲突拒绝、操作状态查询、计费配置、场次开始和停止、结账去重、账单归档、礼物及兑换码、资源与资源组增删改，以及刷新后保留写权限的验证。测试使用隔离合成店铺；未验证实体设备的实际执行。
 
