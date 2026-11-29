@@ -13,7 +13,6 @@
  */
 import { yuanOf, type Cents } from "./money";
 
-export type AnnouncementTopic = "power" | "card" | "coin" | "billing" | "facility" | "host" | "system";
 export type AnnouncementKind = "attempt" | "fact" | "notice";
 export type AttemptOutcome = "sent" | "refused" | "failed";
 
@@ -47,17 +46,6 @@ export type AnnouncementVariant = {
   params?: Readonly<Record<string, AnnouncementParam>>;
 };
 
-/** Backwards-compatible legacy topic order. */
-export const announcementTopics: ReadonlyArray<{ topic: AnnouncementTopic; label: string }> = [
-  { topic: "power", label: "开关机" },
-  { topic: "card", label: "刷卡与上机" },
-  { topic: "coin", label: "投币" },
-  { topic: "billing", label: "账单" },
-  { topic: "facility", label: "门禁与环境" },
-  { topic: "host", label: "主机与硬件" },
-  { topic: "system", label: "其他" },
-];
-
 export const attemptOutcomes: ReadonlyArray<{ outcome: AttemptOutcome; label: string }> = [
   { outcome: "sent", label: "已发出" },
   { outcome: "refused", label: "被拒绝" },
@@ -78,7 +66,6 @@ export const announcementBaseParams: Readonly<Record<string, AnnouncementParam>>
  */
 export type AnnouncementEntry = {
   key: string;
-  topic: AnnouncementTopic;
   /** Ordered tags for UI grouping and cross-cutting filtering; tags[0] is the primary group. */
   tags: readonly string[];
   kind: AnnouncementKind;
@@ -211,13 +198,12 @@ const refused = (what: string) => `⛔ {player} {where}${what}被拒绝：{reaso
 const failed = (what: string) => `⚠️ {player} {where}${what}没有成功：{reason}`;
 
 function attempt(
-  topic: AnnouncementTopic,
+  tags: readonly string[],
   action: string,
   label: string,
   texts: Partial<Record<AttemptOutcome, AttemptOutcomeSpec>>,
   options: AttemptOptions = {},
 ): AnnouncementEntry[] {
-  const defaultTags = options.tags ?? [announcementTopics.find((t) => t.topic === topic)!.label];
   return attemptOutcomes
     .filter(({ outcome }) => texts[outcome] !== undefined)
     .map(({ outcome }) => {
@@ -238,8 +224,7 @@ function attempt(
         (options.match ? (event: AnnouncementMatchInput) => options.match!(event, outcome) : undefined);
       return {
         key: `${action}.${outcome}`,
-        topic,
-        tags: resolved.tags ?? defaultTags,
+        tags: resolved.tags ?? options.tags ?? tags,
         kind: "attempt" as const,
         label,
         action,
@@ -256,7 +241,7 @@ function attempt(
 }
 
 function fact(
-  topic: AnnouncementTopic,
+  tags: readonly string[],
   key: string,
   label: string,
   text: string,
@@ -267,11 +252,9 @@ function fact(
     match?: (event: AnnouncementMatchInput) => boolean;
   } = {},
 ): AnnouncementEntry {
-  const defaultTag = announcementTopics.find((t) => t.topic === topic)!.label;
   return {
     key,
-    topic,
-    tags: config.tags ?? [defaultTag],
+    tags: config.tags ?? tags,
     kind: "fact",
     label,
     text,
@@ -282,7 +265,7 @@ function fact(
 }
 
 function notice(
-  topic: AnnouncementTopic,
+  tags: readonly string[],
   key: string,
   label: string,
   text: string,
@@ -292,11 +275,9 @@ function notice(
     variants?: readonly AnnouncementVariant[];
   } = {},
 ): AnnouncementEntry {
-  const defaultTag = announcementTopics.find((t) => t.topic === topic)!.label;
   return {
     key,
-    topic,
-    tags: config.tags ?? [defaultTag],
+    tags: config.tags ?? tags,
     kind: "notice",
     label,
     text,
@@ -306,13 +287,13 @@ function notice(
 }
 
 export const announcementCatalog: readonly AnnouncementEntry[] = [
-  ...attempt("power", "power.on", "开机", {
+  ...attempt(["开关机"], "power.on", "开机", {
     sent: "✅ {player} {where}开启了 {device}",
     refused: refused("开机"),
     failed: failed("开启 {device} "),
   }),
   ...attempt(
-    "power",
+    ["开关机"],
     "power.off",
     "关机",
     {
@@ -328,13 +309,13 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   ),
-  ...attempt("power", "power.keep", "延迟关机", {
+  ...attempt(["开关机"], "power.keep", "延迟关机", {
     sent: "⏳ {player} {where}延迟了 {device} 的自动关机",
     refused: refused("延迟关机"),
     failed: failed("延迟 {device} 关机"),
   }),
   ...attempt(
-    "power",
+    ["开关机"],
     "power.off.idle",
     "闲置自动关机",
     { sent: "💤 {device} 闲置，已自动关机" },
@@ -343,7 +324,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       match: (event) => event.type === "power.off.sent" && event.via === "system",
     },
   ),
-  fact("power", "power.changed.on", "设备开机", "✅ {device} 已开机", {
+  fact(["开关机"], "power.changed.on", "设备开机", "✅ {device} 已开机", {
     needs: "Home Assistant 实时连接",
     match: (event) => {
       if (event.type !== "power.changed" && event.type !== "climate.changed") return false;
@@ -351,7 +332,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       return switched?.to === "on";
     },
   }),
-  fact("power", "power.changed.off", "设备关机", "🛑 {device} 已关机", {
+  fact(["开关机"], "power.changed.off", "设备关机", "🛑 {device} 已关机", {
     needs: "Home Assistant 实时连接",
     match: (event) => {
       if (event.type !== "power.changed" && event.type !== "climate.changed") return false;
@@ -359,7 +340,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       return switched?.to === "off";
     },
   }),
-  notice("power", "idle.reminder", "闲置关机提醒", "{devices} 闲置中，{minutes} 分钟后关机", {
+  notice(["开关机"], "idle.reminder", "闲置关机提醒", "{devices} 闲置中，{minutes} 分钟后关机", {
     tags: ["开关机", "闲置"],
     params: {
       devices: { label: "闲置设备", sample: "舞萌、中二", required: true },
@@ -384,12 +365,12 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     ],
   }),
 
-  ...attempt("card", "aime.scan", "虚拟刷卡", {
+  ...attempt(["刷卡与上机"], "aime.scan", "虚拟刷卡", {
     sent: "💳 {player} {where}给 {device} 虚拟刷卡",
     refused: { text: refused("虚拟刷卡"), reasonSample: "设备未开机" },
     failed: failed("给 {device} 虚拟刷卡"),
   }),
-  fact("card", "card.consumed", "刷卡", "💳 {player} 在 {device} {verb}", {
+  fact(["刷卡与上机"], "card.consumed", "刷卡", "💳 {player} 在 {device} {verb}", {
     needs: "直连的 HINATA IO",
     params: {
       verb: {
@@ -400,8 +381,8 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("card", "occupancy.started", "上机", "🎮 {player} 在 {device} 上机"),
-  fact("card", "card.bound", "添加卡片", "💳 {player} 添加了一张 {card} 卡", {
+  fact(["刷卡与上机"], "occupancy.started", "上机", "🎮 {player} 在 {device} 上机"),
+  fact(["刷卡与上机"], "card.bound", "添加卡片", "💳 {player} 添加了一张 {card} 卡", {
     params: {
       card: {
         label: "卡片类型",
@@ -412,7 +393,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   }),
 
   ...attempt(
-    "coin",
+    ["投币"],
     "coin",
     "投币",
     {
@@ -429,7 +410,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
   ),
   ...attempt(
-    "coin",
+    ["投币"],
     "coin.auto",
     "自动投币",
     { sent: "🪙 {player} 刷卡后，{device} 自动投了一枚币" },
@@ -437,28 +418,28 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       match: (event) => event.type === "coin.sent" && event.payload?.cause === "card",
     },
   ),
-  ...attempt("coin", "key.press", "机台按键", {
+  ...attempt(["投币"], "key.press", "机台按键", {
     sent: "⌨️ {player} {where}按下了 {device} 的按键",
     refused: { text: refused("按机台按键"), reasonSample: "权限不足" },
     failed: failed("按下 {device} 按键"),
   }),
-  fact("coin", "cabinet.coin", "机台入币", "🪙 {device} 投币 {coins} 个，当前 {credit} 币", {
+  fact(["投币"], "cabinet.coin", "机台入币", "🪙 {device} 投币 {coins} 个，当前 {credit} 币", {
     needs: "直连的 HINATA IO",
     params: cabinetParams,
   }),
-  fact("coin", "cabinet.consumed", "开局扣币", "🎮 {device} 开局消耗 {credits} 币，剩余 {credit} 币", {
+  fact(["投币"], "cabinet.consumed", "开局扣币", "🎮 {device} 开局消耗 {credits} 币，剩余 {credit} 币", {
     needs: "直连的 HINATA IO",
     params: cabinetParams,
   }),
-  fact("coin", "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零", {
+  fact(["投币"], "cabinet.reset", "投币计数清零", "🧾 {device} 投币计数已清零", {
     needs: "直连的 HINATA IO",
     params: cabinetParams,
   }),
 
-  ...attempt("billing", "entry", "入场", {
+  ...attempt(["账单"], "entry", "入场", {
     refused: { text: refused("入场"), reasonSample: "当前不在营业时段" },
   }),
-  ...attempt("billing", "checkout", "结账", {
+  ...attempt(["账单"], "checkout", "结账", {
     refused: {
       text: "{bill}",
       reasonSample: "余额不足",
@@ -470,15 +451,15 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  ...attempt("billing", "wallet.adjust", "调整余额", {
+  ...attempt(["账单"], "wallet.adjust", "调整余额", {
     refused: { text: refused("调整余额"), reasonSample: "余额不足" },
   }),
-  ...attempt("billing", "redeem", "兑换", {
+  ...attempt(["账单"], "redeem", "兑换", {
     refused: { text: refused("兑换"), reasonSample: "余额不足" },
   }),
-  fact("billing", "session.started", "入场", "🚪 {player} {where}入场"),
-  fact("billing", "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
-  fact("billing", "checkout.settled", "结账", "{bill}", {
+  fact(["账单"], "session.started", "入场", "🚪 {player} {where}入场"),
+  fact(["账单"], "session.stopped", "停止计费", "⏹ {player} 停止了一项计费"),
+  fact(["账单"], "checkout.settled", "结账", "{bill}", {
     params: {
       bill: {
         label: "账单明细",
@@ -491,7 +472,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("billing", "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}", {
+  fact(["账单"], "wallet.adjusted", "调整余额", "💰 {player} 余额调整 {amount}", {
     params: {
       amount: {
         label: "变动金额",
@@ -501,7 +482,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("billing", "gift.purchased", "自助礼物待核账", "{bill}", {
+  fact(["账单"], "gift.purchased", "自助礼物待核账", "{bill}", {
     params: {
       bill: {
         label: "购买凭据",
@@ -509,23 +490,23 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("billing", "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
-  fact("billing", "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
-  fact("billing", "order.created", "商品下单", "🛒 {player} {where}购买了 {item}", {
+  fact(["账单"], "assets.adjusted", "调整资产", "🎒 {player} 的资产有调整"),
+  fact(["账单"], "gift.redeemed", "兑换礼物", "🎁 {player} 兑换了礼物"),
+  fact(["账单"], "order.created", "商品下单", "🛒 {player} {where}购买了 {item}", {
     params: orderParams,
     match: (event) => event.type === "order.changed" && event.payload?.action === "created",
   }),
-  fact("billing", "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付", {
+  fact(["账单"], "order.fulfilled", "订单交付", "✅ {player} 的订单「{item}」已交付", {
     params: orderParams,
     match: (event) => event.type === "order.changed" && event.payload?.action === "fulfilled",
   }),
-  fact("billing", "order.cancelled", "订单取消", "❌ {player} 的订单「{item}」已取消", {
+  fact(["账单"], "order.cancelled", "订单取消", "❌ {player} 的订单「{item}」已取消", {
     params: orderParams,
     match: (event) => event.type === "order.changed" && event.payload?.action === "cancelled",
   }),
 
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "door.open",
     "开门",
     {
@@ -536,7 +517,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     { tags: ["门锁", "门禁与环境"] },
   ),
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "door.unlock",
     "远程开锁",
     {
@@ -547,7 +528,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     { tags: ["门锁", "门禁与环境"] },
   ),
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "door.lock",
     "远程闭锁",
     {
@@ -558,7 +539,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     { tags: ["门锁", "门禁与环境"] },
   ),
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "door.passage_mode",
     "配置常开模式",
     {
@@ -576,7 +557,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   ),
-  fact("facility", "door.record", "门锁开锁记录", "🚪 {device}：{method}（{actor}，{result}，电量 {battery}%）", {
+  fact(["门禁与环境"], "door.record", "门锁开锁记录", "🚪 {device}：{method}（{actor}，{result}，电量 {battery}%）", {
     tags: ["门锁", "门禁与环境"],
     needs: "TTLock 网关与回调",
     params: {
@@ -604,7 +585,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     match: (event) =>
       event.type === "door.record" && !DOOR_ALERT_RECORD_TYPES.has(Number(event.payload?.recordType)),
   }),
-  fact("facility", "door.alert", "门锁异常告警", "🚨 {device} 门锁告警：{method}（电量 {battery}%）", {
+  fact(["门禁与环境"], "door.alert", "门锁异常告警", "🚨 {device} 门锁告警：{method}（电量 {battery}%）", {
     tags: ["门锁", "告警", "门禁与环境"],
     needs: "TTLock 网关与回调",
     params: {
@@ -627,7 +608,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     match: (event) =>
       event.type === "door.record" && DOOR_ALERT_RECORD_TYPES.has(Number(event.payload?.recordType)),
   }),
-  fact("facility", "door.battery.low", "门锁低电量", "🪫 {device} 门锁电量过低（当前 {battery}%），请及时更换电池", {
+  fact(["门禁与环境"], "door.battery.low", "门锁低电量", "🪫 {device} 门锁电量过低（当前 {battery}%），请及时更换电池", {
     tags: ["门锁", "告警", "门禁与环境"],
     needs: "TTLock 网关或云端同步",
     params: {
@@ -640,7 +621,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   }),
 
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "climate.on",
     "开启空调",
     {
@@ -651,7 +632,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     { tags: ["门禁与环境"] },
   ),
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "climate.off",
     "关闭空调",
     {
@@ -669,7 +650,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
   ),
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "climate.set_temperature",
     "空调调温",
     {
@@ -680,7 +661,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     { tags: ["门禁与环境"] },
   ),
   ...attempt(
-    "facility",
+    ["门禁与环境"],
     "climate.off.idle",
     "闲置自动关空调",
     { sent: "💤 {device} 空调已自动关闭" },
@@ -689,19 +670,19 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       match: (event) => event.type === "climate.off.sent" && event.via === "system",
     },
   ),
-  fact("facility", "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}", {
+  fact(["门禁与环境"], "seat.joined", "桌游上桌", "🎲 {player} {where}加入了 {device}", {
     tags: ["桌游", "门禁与环境"],
     match: (event) =>
       event.type === "seat.changed" && event.payload?.moved === true && event.payload?.joined === true,
   }),
-  fact("facility", "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}", {
+  fact(["门禁与环境"], "seat.left", "桌游下桌", "🎲 {player} {where}离开了 {device}", {
     tags: ["桌游", "门禁与环境"],
     match: (event) =>
       event.type === "seat.changed" && event.payload?.moved === true && event.payload?.joined === false,
   }),
 
   ...attempt(
-    "host",
+    ["主机与硬件"],
     "host.switch",
     "切换游戏",
     {
@@ -718,15 +699,15 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   ),
-  ...attempt("host", "host.reboot", "重启主机", {
+  ...attempt(["主机与硬件"], "host.reboot", "重启主机", {
     sent: "🔁 {player} {where}重启了 {device} 主机",
     failed: { text: failed("重启 {device} 主机"), reasonSample: "Launcher 离线" },
   }),
-  ...attempt("host", "host.shutdown", "关闭主机", {
+  ...attempt(["主机与硬件"], "host.shutdown", "关闭主机", {
     sent: "📴 {player} {where}关闭了 {device} 主机",
     failed: { text: failed("关闭 {device} 主机"), reasonSample: "Launcher 离线" },
   }),
-  fact("host", "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", {
+  fact(["主机与硬件"], "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", {
     needs: "PRiSM Launcher",
     params: {
       title: {
@@ -741,7 +722,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("host", "download.failed", "远程下载失败", "⚠️ {device} 下载「{title}」失败：{reason}", {
+  fact(["主机与硬件"], "download.failed", "远程下载失败", "⚠️ {device} 下载「{title}」失败：{reason}", {
     tags: ["主机与硬件", "告警"],
     needs: "PRiSM Launcher",
     params: {
@@ -757,7 +738,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("host", "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", {
+  fact(["主机与硬件"], "download.captcha_required", "下载需要滑块验证", "🧩 {device} 下载「{title}」触发滑块验证，请前往商户后台完成验证", {
     tags: ["主机与硬件", "告警"],
     needs: "PRiSM Launcher",
     params: {
@@ -768,7 +749,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("host", "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", {
+  fact(["主机与硬件"], "archive.completed", "文件解包完成", "📦 {device} 解包完成：{title}（{summary}）", {
     needs: "PRiSM Launcher",
     params: {
       title: {
@@ -783,7 +764,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("host", "archive.failed", "文件解包失败", "⚠️ {device} 解包「{title}」失败：{reason}", {
+  fact(["主机与硬件"], "archive.failed", "文件解包失败", "⚠️ {device} 解包「{title}」失败：{reason}", {
     tags: ["主机与硬件", "告警"],
     needs: "PRiSM Launcher",
     params: {
@@ -799,15 +780,15 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("host", "host.maintenance.entered", "机台进入维护", "🛠 {device} 已进入维护模式，自动启动与崩溃拉起已暂停", {
+  fact(["主机与硬件"], "host.maintenance.entered", "机台进入维护", "🛠 {device} 已进入维护模式，自动启动与崩溃拉起已暂停", {
     needs: "PRiSM Launcher",
     match: (event) => event.type === "host.maintenance.changed" && event.payload?.to === true,
   }),
-  fact("host", "host.maintenance.exited", "机台结束维护", "✅ {device} 已结束维护，游戏自动守护已恢复", {
+  fact(["主机与硬件"], "host.maintenance.exited", "机台结束维护", "✅ {device} 已结束维护，游戏自动守护已恢复", {
     needs: "PRiSM Launcher",
     match: (event) => event.type === "host.maintenance.changed" && event.payload?.to === false,
   }),
-  fact("host", "game.restarted", "游戏自动重启", "🔄 {device} 的游戏已退出，Launcher 已自动重新启动 {program}", {
+  fact(["主机与硬件"], "game.restarted", "游戏自动重启", "🔄 {device} 的游戏已退出，Launcher 已自动重新启动 {program}", {
     needs: "PRiSM Launcher",
     params: {
       program: {
@@ -818,12 +799,12 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
     match: (event) => event.type === "game.restarted" && event.payload?.repeat !== true,
   }),
-  fact("host", "reader.connected", "读卡器接入", "🔌 {device} 的读卡器已接入", { needs: "直连的 HINATA IO" }),
-  fact("host", "reader.disconnected", "读卡器断开", "⚠️ {device} 的读卡器已断开", {
+  fact(["主机与硬件"], "reader.connected", "读卡器接入", "🔌 {device} 的读卡器已接入", { needs: "直连的 HINATA IO" }),
+  fact(["主机与硬件"], "reader.disconnected", "读卡器断开", "⚠️ {device} 的读卡器已断开", {
     tags: ["主机与硬件", "告警"],
     needs: "直连的 HINATA IO",
   }),
-  fact("host", "node.online", "硬件节点上线", "🟢 {device} 的 {nodeKind} 已上线", {
+  fact(["主机与硬件"], "node.online", "硬件节点上线", "🟢 {device} 的 {nodeKind} 已上线", {
     needs: "直连的硬件节点",
     params: {
       nodeKind: {
@@ -833,7 +814,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   }),
-  fact("host", "node.offline", "硬件节点离线", "🔴 {device} 的 {nodeKind} 已离线", {
+  fact(["主机与硬件"], "node.offline", "硬件节点离线", "🔴 {device} 的 {nodeKind} 已离线", {
     tags: ["主机与硬件", "告警"],
     needs: "直连的硬件节点",
     params: {
@@ -845,7 +826,7 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
     },
   }),
 
-  notice("system", "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务", {
+  notice(["其他"], "platform.maintenance", "系统维护", "🛠 {minutes} 分钟后开始后端维护，预计 {expected} 分钟内完成，期间暂停服务", {
     params: {
       minutes: { label: "提前分钟", sample: "5", required: true },
       expected: { label: "预计耗时", sample: "3" },
@@ -884,7 +865,7 @@ export const announcementTags: readonly string[] = (() => {
   return ordered;
 })();
 
-/** Backwards-compatible fallback label table for OperationHistory and UI consumers. */
+/** Derived fallback label table for OperationHistory and UI consumers. */
 export const announcementEventLabels: Readonly<Record<string, string>> = (() => {
   const labels: Record<string, string> = {};
   for (const entry of announcementCatalog) {
@@ -893,29 +874,6 @@ export const announcementEventLabels: Readonly<Record<string, string>> = (() => 
   }
   return labels;
 })();
-
-/** Shared fallback samples across entries (legacy export; entry params take precedence). */
-export const announcementSamples: Readonly<Record<string, string>> = {
-  player: "小明",
-  device: "舞萌",
-  where: "在扫码页",
-  reason: "玩家未入场",
-  amount: "+20",
-  coins: "2",
-  credits: "1",
-  credit: "3",
-  card: "Aime",
-  verb: "刷卡",
-  devices: "舞萌、中二",
-  minutes: "5",
-  expected: "3",
-  item: "冰美式",
-  title: "游戏更新包",
-  summary: "2 个文件，128.5 MB",
-  program: "music",
-  nodeKind: "PRiSM Launcher",
-  bill: "🧾 结算账单\n玩家：小明\n游玩时长：1小时｜计价：20元",
-};
 
 const entries = new Map(announcementCatalog.map((entry) => [entry.key, entry]));
 const customMatchedEntries = announcementCatalog.filter((entry) => typeof entry.match === "function");
@@ -937,14 +895,9 @@ export function announcementParamsOf(key: string): Readonly<Record<string, Annou
 
 /** The example values an entry's preview is filled from, derived from its declared `params`. */
 export function announcementSamplesOf(key: string): Readonly<Record<string, string>> {
-  const entry = entries.get(key);
-  if (!entry) return announcementSamples;
-  const declared = announcementParamsOf(key);
-  const resolved: Record<string, string> = { ...announcementSamples };
-  for (const [paramKey, param] of Object.entries(declared)) {
-    resolved[paramKey] = param.sample;
-  }
-  return resolved;
+  return Object.fromEntries(
+    Object.entries(announcementParamsOf(key)).map(([paramKey, param]) => [paramKey, param.sample]),
+  );
 }
 
 /** Extract announcement template variables dynamically from the event's declared `params`. */

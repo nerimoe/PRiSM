@@ -6,6 +6,7 @@ import {
   announcementKeyOf,
   announcementLabel,
   announcementSamplesOf,
+  announcementParamsOf,
   announcementTags,
   announcementWhere,
   extractAnnouncementValues,
@@ -16,6 +17,21 @@ import {
 } from "../src/shop-announcements";
 
 describe("shop announcement catalog", () => {
+  it("derives preview samples only from each event's declared parameters", () => {
+    for (const entry of announcementCatalog) {
+      expect(announcementSamplesOf(entry.key)).toEqual(Object.fromEntries(
+        Object.entries(announcementParamsOf(entry.key)).map(([key, param]) => [key, param.sample]),
+      ));
+      for (const match of entry.text.matchAll(/\{(\w+)\}/g)) {
+        expect(announcementSamplesOf(entry.key)).toHaveProperty(match[1]!);
+      }
+      expect(entry.tags.length).toBeGreaterThan(0);
+      expect(entry).not.toHaveProperty("topic");
+    }
+    expect(announcementSamplesOf("unknown.event")).toEqual({});
+    expect(announcementSamplesOf("power.on.sent")).not.toHaveProperty("bill");
+  });
+
   it("names every entry once, by the event it is", () => {
     const keys = announcementCatalog.map((entry) => entry.key);
     expect(new Set(keys).size).toBe(keys.length);
