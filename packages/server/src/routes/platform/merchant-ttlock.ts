@@ -1,3 +1,6 @@
+import { createD1Repositories } from "@prism/adapter-d1";
+import { withOperationLease } from "@prism/application";
+import { ttlockManagementOperations, ttlockManagementOperation, executeTTLockManagement, validateTTLockManagementInput, presentTTLockManagementResult } from "../../hardware/ttlock-management.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { normalizeTTLockConnectionConfig } from "@prism/application";
@@ -460,6 +463,68 @@ merchantTtlockRouter.post("/machines/:id/door/refresh", async (c) => {
     }
     jsonError(502, message, "TTLOCK_UNAVAILABLE");
   }
+});
+
+merchantTtlockRouter.get("/machines/:id/door/management", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const { shopId } = await requireDoorResource(c, true);
+  if (!await canConfigureResource(c, requireUser(c), shopId)) jsonError(403, "只有店主和管理员可以管理开门凭据", "FORBIDDEN");
+  return c.json({ operations: ttlockManagementOperations });
+});
+
+merchantTtlockRouter.post("/machines/:id/door/management", async (c) => {
+  c.header("Cache-Control", "no-store");
+  const { shopId, device, lockId } = await requireDoorResource(c, true);
+  if (!await canConfigureResource(c, requireUser(c), shopId)) jsonError(403, "只有店主和管理员可以管理开门凭据", "FORBIDDEN");
+  const body = z.object({
+    operationId: z.string().uuid(),
+    command: z.string().refine((id) => !!ttlockManagementOperation(id), "不支持这个门锁操作"),
+    parameters: z.record(z.string(), z.unknown()),
+    confirmed: z.boolean().optional(),
+  }).strict().parse(await c.req.json());
+  const spec = ttlockManagementOperation(body.command)!;
+  if (spec.destructive && (!spec.confirmWhen || body.parameters[spec.confirmWhen.field] === spec.confirmWhen.value) && !body.confirmed) jsonError(422, "请确认此操作", "CONFIRMATION_REQUIRED");
+  const parameters = validateTTLockManagementInput(body.command, body.parameters);
+  const user = requireUser(c);
+  if (spec.readOnly) {
+    const { client, connection } = await createShopTTLockClient({ db: c.env.DB, shopId });
+    if (!hasTTLockCredentials(connection)) jsonError(409, "请先配置 TTLock 账号", "TTLOCK_NOT_CONFIGURED");
+    try {
+      return c.json({ completed: true, replayed: false, result: presentTTLockManagementResult(await executeTTLockManagement(client, lockId, body.command, parameters)) });
+    } catch (error) {
+      if (error instanceof TTLockApiError) jsonError(502, `TTLock 查询失败（${error.errcode ?? "未确认"}）`, "TTLOCK_UNAVAILABLE");
+      throw error;
+    }
+  }
+  const hashSecret = c.env.SESSION_SECRET || c.env.URL_ENCRYPTION_KEY;
+  if (!hashSecret) jsonError(503, "门锁管理尚未配置会话密钥", "TTLOCK_NOT_CONFIGURED");
+  const hashKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(hashSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const hashInput = JSON.stringify({ lockId, command: body.command, parameters: Object.fromEntries(Object.entries(parameters).sort(([a], [b]) => a.localeCompare(b))) });
+  const requestHash = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", hashKey, new TextEncoder().encode(hashInput))), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const repositories = createD1Repositories({ db: c.env.DB, shopId, id: () => crypto.randomUUID(), now: () => new Date() });
+  return withOperationLease({ repository: repositories.operationLocks, scope: "ttlock.management", resourceId: body.operationId, now: () => new Date() }, async () => {
+    const previous = await c.env.DB.prepare("SELECT device_id, action, status, payload_json FROM device_operations WHERE shop_id=? AND id=?")
+      .bind(shopId, body.operationId).first<{ device_id: string; action: string; status: string; payload_json: string }>();
+    if (previous) {
+      const payload = JSON.parse(previous.payload_json) as { requestHash?: string };
+      if (previous.device_id !== device.id || previous.action !== "door.manage" || payload.requestHash !== requestHash) jsonError(409, "请求编号已用于其他操作", "OPERATION_CONFLICT");
+      if (previous.status !== "succeeded") jsonError(409, "此操作尚未确认完成，请先查询门锁后再决定是否重试", "TTLOCK_OPERATION_UNCONFIRMED");
+      return c.json({ completed: true, replayed: true, result: null });
+    }
+    const bus = createRuntimeBus({ db: c.env.DB, env: c.env, shopId, via: { channel: "merchant", resourceId: null } });
+    const outcome = await bus.perform({
+      device, action: "door.manage", operationId: body.operationId,
+      actor: { type: "staff", staffId: user.id },
+      payload: { command: body.command, label: spec.label, requestHash },
+      transient: { parameters },
+    });
+    if (outcome.operation.status !== "succeeded") jsonError(502, outcome.operation.failure ?? "门锁没有确认操作结果", "TTLOCK_UNAVAILABLE");
+    // The advanced passage editor may change several time slots; do not display the old single-slot cache as current.
+    if (body.command.startsWith("lock.") || body.command.startsWith("setting.") || body.command === "passage.set") {
+      await mergeDoorSummary({ db: c.env.DB, env: c.env, shopId }, device.id, lockId, { syncedAt: null, ...(body.command === "passage.set" ? { passageMode: null } : {}) });
+    }
+    return c.json({ completed: true, replayed: false, result: presentTTLockManagementResult(outcome.result) });
+  });
 });
 
 merchantTtlockRouter.get("/machines/:id/door/records", async (c) => {

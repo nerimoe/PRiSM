@@ -12,7 +12,7 @@ import {
 } from "../../hardware/ttlock.js";
 import { createDeviceBus } from "./bus.js";
 
-export const TTLOCK_TIMEOUT_MS = 15_000;
+export const TTLOCK_TIMEOUT_MS = 35_000;
 export const DOOR_CLOUD_CACHE_TTL_MS = 15 * 60_000;
 export const DOOR_LIVE_BATTERY_COOLDOWN_MS = 60_000;
 export const DOOR_OPEN_STATE_COOLDOWN_MS = 15_000;
@@ -130,6 +130,7 @@ function parseDoorSummary(raw: string): DoorSummaryState | null {
         rec.passageMode && typeof rec.passageMode === "object"
           ? {
               enabled: rec.passageMode.enabled === true,
+              ...(rec.passageMode.advanced === true ? { advanced: true } : {}),
               isAllDay: rec.passageMode.isAllDay !== false,
               startMinutes: typeof rec.passageMode.startMinutes === "number" ? rec.passageMode.startMinutes : null,
               endMinutes: typeof rec.passageMode.endMinutes === "number" ? rec.passageMode.endMinutes : null,

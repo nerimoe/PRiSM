@@ -45,6 +45,7 @@ export type TTLockGateway = {
 };
 
 export type TTLockPassageModeConfig = {
+  advanced?: boolean;
   enabled: boolean;
   isAllDay: boolean;
   startMinutes: number | null;
@@ -229,6 +230,17 @@ export class TTLockClient {
     this.onConnectionUpdated = input.onConnectionUpdated;
   }
 
+  /** Only called with endpoints and parameters from the server's allowlisted management catalog. */
+  async getFaceFeatureData(lockId: number, photo: Blob): Promise<string> {
+    const result = await enqueueLockCommand(lockId, () => this.requestWithTokenRetry("/v3/face/getFeatureDataByPhoto", { lockId }, { photo }));
+    if (typeof result.featureData !== "string" || !result.featureData) throw new TTLockApiError("没有返回人脸特征");
+    return result.featureData;
+  }
+
+  async remoteRequest(endpoint: string, lockId: number, params: Record<string, string | number> = {}): Promise<Record<string, unknown>> {
+    return enqueueLockCommand(lockId, () => this.requestWithTokenRetry(endpoint, { ...params, lockId }, { method: "POST", retryBusy: true }));
+  }
+
   async unlock(lockId: number): Promise<Record<string, unknown>> {
     return enqueueLockCommand(lockId, () =>
       this.requestWithTokenRetry("/v3/lock/unlock", { lockId }, { method: "POST", retryBusy: true }),
@@ -366,12 +378,15 @@ export class TTLockClient {
       { method: "GET" },
     );
     const enabled = integerValue(response.passageMode) === 1;
-    const isAllDay = integerValue(response.isAllDay) === 1;
-    const startMinutes = integerValue(response.startDate);
-    const endMinutes = integerValue(response.endDate);
-    const weekDays = parseWeekDays(response.weekDays);
+    const periods = Array.isArray(response.cyclicConfig) ? response.cyclicConfig : [];
+    const first = isRecord(periods[0]) ? periods[0] : {};
+    const isAllDay = integerValue(first.isAllDay) !== 2;
+    const startMinutes = integerValue(first.startTime);
+    const endMinutes = integerValue(first.endTime);
+    const weekDays = parseWeekDays(first.weekDays);
     return {
       enabled,
+      ...(periods.length > 1 || integerValue(response.autoUnlock) === 1 ? { advanced: true } : {}),
       isAllDay,
       startMinutes: startMinutes !== null && startMinutes >= 0 && startMinutes <= 1439 ? startMinutes : null,
       endMinutes: endMinutes !== null && endMinutes >= 0 && endMinutes <= 1439 ? endMinutes : null,
@@ -383,18 +398,12 @@ export class TTLockClient {
     const weekDays = config.weekDays.length ? config.weekDays : [1, 2, 3, 4, 5, 6, 7];
     return enqueueLockCommand(lockId, () =>
       this.requestWithTokenRetry(
-        "/v3/lock/configPassageMode",
+        "/v3/lock/configurePassageMode",
         {
           lockId,
           passageMode: config.enabled ? 1 : 2,
-          isAllDay: config.isAllDay ? 1 : 2,
-          ...(config.isAllDay
-            ? {}
-            : {
-                startDate: config.startMinutes ?? 0,
-                endDate: config.endMinutes ?? 1439,
-              }),
-          weekDays: JSON.stringify(weekDays),
+          autoUnlock: 2,
+          cyclicConfig: JSON.stringify([{ isAllDay: config.isAllDay ? 1 : 2, startTime: config.startMinutes ?? 0, endTime: config.endMinutes ?? 1439, weekDays }]),
           type: 2,
         },
         { method: "POST", retryBusy: true },
@@ -446,15 +455,15 @@ export class TTLockClient {
   private async requestWithTokenRetry(
     endpoint: string,
     params: Record<string, string | number>,
-    options: { method?: "GET" | "POST"; retryBusy?: boolean } = {},
+    options: { method?: "GET" | "POST"; retryBusy?: boolean; photo?: Blob } = {},
   ): Promise<Record<string, unknown>> {
     const method = options.method ?? "POST";
     await this.refreshIfNeeded();
     const sendWithTokenRetry = async (): Promise<Record<string, unknown>> => {
-      let response = await this.request(endpoint, params, method);
+      let response = await this.request(endpoint, params, method, options.photo);
       if (isTokenError(response)) {
         await this.renewToken();
-        response = await this.request(endpoint, params, method);
+        response = await this.request(endpoint, params, method, options.photo);
       }
       return response;
     };
@@ -473,6 +482,7 @@ export class TTLockClient {
     endpoint: string,
     params: Record<string, string | number>,
     method: "GET" | "POST" = "POST",
+    photo?: Blob,
   ): Promise<Record<string, unknown>> {
     if (!this.connection.clientId || !this.connection.accessToken) {
       throw new TTLockApiError("TTLock 未配置有效的 clientId 或 access token。");
@@ -484,14 +494,18 @@ export class TTLockClient {
       date: String(this.now().getTime()),
       ...Object.fromEntries(Object.entries(params).map(([key, value]) => [key, String(value)])),
     });
+    const multipart = photo ? new FormData() : null;
+    if (multipart && photo) {
+      multipart.append("image", photo, photo.type === "image/png" ? "face.png" : photo.type === "image/bmp" ? "face.bmp" : "face.jpg");
+    }
     const baseUrl = this.connection.baseUrl.replace(/\/+$/, "");
     const response =
       method === "GET"
         ? await this.fetcher(`${baseUrl}${endpoint}?${search.toString()}`, { method: "GET" })
-        : await this.fetcher(`${baseUrl}${endpoint}`, {
+        : await this.fetcher(`${baseUrl}${endpoint}${multipart ? `?${search.toString()}` : ""}`, {
             method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: search,
+            headers: multipart ? undefined : { "Content-Type": "application/x-www-form-urlencoded" },
+            body: multipart ?? search,
           });
     const raw = await response.text();
     let json: unknown;

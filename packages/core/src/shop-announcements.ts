@@ -557,6 +557,11 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   ),
+  ...attempt(["门禁与环境"], "door.manage", "门锁远程管理", {
+    sent: "🚪 {player} {where}向 {device} 下发了{operation}",
+    refused: refused("远程管理门锁"),
+    failed: failed("远程管理 {device} "),
+  }, { params: { operation: { label: "操作", sample: "修改有效期", from: ({ payload }) => str(payload.label) || "远程管理" } } }),
   fact(["门禁与环境"], "door.record", "门锁开锁记录", "🚪 {device}：{method}（{actor}，{result}，电量 {battery}%）", {
     tags: ["门锁", "门禁与环境"],
     needs: "TTLock 网关与回调",

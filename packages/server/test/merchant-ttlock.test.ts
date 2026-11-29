@@ -380,7 +380,7 @@ describe("merchant TTLock routes and webhook", () => {
       calledEndpoints.push(reqUrl);
       if (reqUrl.endsWith("/v3/lock/unlock")) return Response.json({ errcode: 0 });
       if (reqUrl.endsWith("/v3/lock/lock")) return Response.json({ errcode: 0 });
-      if (reqUrl.endsWith("/v3/lock/configPassageMode")) return Response.json({ errcode: 0 });
+      if (reqUrl.endsWith("/v3/lock/configurePassageMode")) return Response.json({ errcode: 0 });
       if (reqUrl.endsWith("/v3/keyboardPwd/add")) return Response.json({ errcode: 0, keyboardPwdId: 91 });
       return Response.json({ errcode: -1, errmsg: "unexpected" });
     }) as typeof fetch);
@@ -619,5 +619,97 @@ describe("merchant TTLock routes and webhook", () => {
         .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
         .all(),
     ).toHaveLength(2);
+  });
+});
+
+describe("TTLock remote management", () => {
+  it("uses merchant authorization, redacts credentials, and never repeats an acknowledged write", async () => {
+    const { sqlite, env, app, ownerToken, viewerToken, playerToken } = await setupFixture();
+    let sent = 0;
+    const seen: URLSearchParams[] = [];
+    activeFetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (_url: string | URL | Request, init?: RequestInit) => {
+      sent++;
+      seen.push(new URLSearchParams(String(init?.body)));
+      return Response.json({ keyboardPwdId: 789, keyboardPwd: "001234", lockData: "SECRET" });
+    }) as typeof fetch);
+    const path = "/api/v1/merchant/machines/door-1/door/management";
+    const catalog = await callJson<{ operations: { id: string; endpoint?: string }[] }>(app, env, "GET", path, ownerToken);
+    expect(catalog.status).toBe(200);
+    expect(catalog.data.operations.some((op) => op.id === "cards.add")).toBe(true);
+    expect(catalog.data.operations.every((op) => !op.endpoint)).toBe(true);
+    const body = { operationId: crypto.randomUUID(), command: "passcodes.add", parameters: { keyboardPwd: "001234", keyboardPwdName: "staff", keyboardPwdType: 2, startDate: 0, endDate: 0 } };
+    expect((await callJson(app, env, "POST", path, viewerToken, body)).status).toBe(403);
+    expect((await callJson(app, env, "POST", path, playerToken, body)).status).toBe(403);
+    expect(sent).toBe(0);
+    sqlite.run("UPDATE staff_users SET status='disabled' WHERE shop_id='shop-1' AND id='st-viewer'");
+    expect((await callJson(app, env, "POST", path, viewerToken, body)).status).toBe(403);
+    expect((await callJson(app, env, "GET", path, viewerToken)).status).toBe(403);
+    expect(sent).toBe(0);
+    const first = await callJson(app, env, "POST", path, ownerToken, body);
+    expect(first.status).toBe(200);
+    expect(seen[0]!.get("addType")).toBe("2");
+    expect(seen[0]!.get("lockId")).toBe("101");
+    expect(JSON.stringify(first.data)).not.toContain("SECRET");
+    const repeat = await callJson(app, env, "POST", path, ownerToken, body);
+    expect(repeat.status).toBe(200);
+    expect(repeat.data.replayed).toBe(true);
+    expect(repeat.data.result).toBeNull();
+    expect(sent).toBe(1);
+    const different = await callJson(app, env, "POST", path, ownerToken, { ...body, parameters: { ...body.parameters, keyboardPwd: "006789" } });
+    expect(different.status).toBe(409);
+    expect(sent).toBe(1);
+    const stored = JSON.stringify(sqlite.query("SELECT payload_json FROM device_events WHERE device_id='door-1'").all()) + JSON.stringify(sqlite.query("SELECT payload_json FROM device_operations WHERE device_id='door-1'").all());
+    expect(stored).not.toContain("001234");
+    expect(stored).not.toContain("keyboardPwd");
+    expect(stored).not.toContain("SECRET");
+    env.SESSION_SECRET = "";
+    const fallback = { ...body, operationId: crypto.randomUUID() };
+    expect((await callJson(app, env, "POST", path, ownerToken, fallback)).status).toBe(200);
+    expect((await callJson(app, env, "POST", path, ownerToken, fallback)).data.replayed).toBe(true);
+    sqlite.close();
+  });
+
+  it("rejects unsupported transports and invalid periods before sending; scopes IDs and keeps reads out of event logs", async () => {
+    const { sqlite, env, app, ownerToken } = await setupFixture();
+    const paths: string[] = [];
+    activeFetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (url: string | URL | Request) => {
+      paths.push(new URL(String(url)).pathname);
+      return Response.json({ list: [{ keyId: 5, keyName: "staff", lockData: "SECRET" }], pageNo: 1, pages: 1 });
+    }) as typeof fetch);
+    const path = "/api/v1/merchant/machines/door-1/door/management";
+    const request = async (command: string, parameters: Record<string, unknown>, confirmed = false) => callJson(app, env, "POST", path, ownerToken, { operationId: crypto.randomUUID(), command, parameters, confirmed });
+    expect((await request("setting.10", { value: 1 })).status).toBe(422);
+    expect((await request("lock.auto_lock", { seconds: 10, type: 1 })).status).toBe(422);
+    expect((await request("passcodes.period", { keyboardPwdId: 1, startDate: 50, endDate: 20 })).status).toBe(422);
+    expect((await request("qr.clear", {})).status).toBe(422);
+    expect(paths).toEqual([]);
+    const read = await request("ekeys.list", { pageNo: 1, pageSize: 20 });
+    expect(read.status).toBe(200);
+    expect(JSON.stringify(read.data)).not.toContain("SECRET");
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_operations WHERE device_id='door-1'").get()).toEqual({ n: 0 });
+    const foreign = await request("ekeys.delete", { keyId: 999 }, true);
+    expect(foreign.status).toBe(502);
+    expect(paths).not.toContain("/v3/key/delete");
+    sqlite.close();
+  });
+
+  it("sends custom passage periods with the documented gateway endpoint and protects failed writes from retries", async () => {
+    const { sqlite, env, app, ownerToken } = await setupFixture();
+    const calls: { path: string; params: URLSearchParams }[] = [];
+    activeFetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ path: new URL(String(url)).pathname, params: new URLSearchParams(String(init?.body)) });
+      return Response.json({ errcode: -4067, errmsg: "password=001234" });
+    }) as typeof fetch);
+    const path = "/api/v1/merchant/machines/door-1/door/management";
+    const body = { operationId: crypto.randomUUID(), command: "passage.set", parameters: { passageMode: 1, autoUnlock: 2, cyclicConfig: [{ weekDays: [1, 2], isAllDay: false, startMinutes: 480, endMinutes: 1080 }] } };
+    const response = await callJson(app, env, "POST", path, ownerToken, body);
+    expect(response.status).toBe(502);
+    expect(calls[0]!.path).toBe("/v3/lock/configurePassageMode");
+    expect(calls[0]!.params.get("type")).toBe("2");
+    expect(JSON.parse(calls[0]!.params.get("cyclicConfig")!)).toEqual([{ isAllDay: 2, startTime: 480, endTime: 1080, weekDays: [1, 2] }]);
+    expect((await callJson(app, env, "POST", path, ownerToken, body)).status).toBe(409);
+    expect(calls.length).toBe(1);
+    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM device_events WHERE device_id='door-1'").all())).not.toContain("001234");
+    sqlite.close();
   });
 });

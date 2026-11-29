@@ -306,14 +306,12 @@ describe("TTLock client", () => {
           return Response.json({
             errcode: 0,
             passageMode: 1,
-            isAllDay: 2,
-            startDate: 540,
-            endDate: 1320,
-            weekDays: "[1,2,3,4,5]",
+            cyclicConfig: [{ isAllDay: 2, startTime: 540, endTime: 1320, weekDays: [1, 2, 3, 4, 5] }],
+            autoUnlock: 2,
           });
         }
         if (
-          reqUrl.endsWith("/v3/lock/configPassageMode") ||
+          reqUrl.endsWith("/v3/lock/configurePassageMode") ||
           reqUrl.endsWith("/v3/lock/unlock") ||
           reqUrl.endsWith("/v3/lock/lock")
         ) {

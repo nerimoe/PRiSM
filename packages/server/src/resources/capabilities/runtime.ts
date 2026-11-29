@@ -1,3 +1,4 @@
+import { executeTTLockManagement } from "../../hardware/ttlock-management.js";
 /**
  * Hardware runners for the capability catalog, plus the per-request bus that
  * wires them to the readers in `device-state.ts`. Runners only talk to
@@ -592,6 +593,15 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "door.unlock": doorUnlockRunner(runtime),
     "door.lock": doorLockRunner(runtime),
     "door.passage_mode": doorPassageModeRunner(runtime),
+    "door.manage": withTTLockClient(runtime, "door.manage", async ({ client, lockId, payload }) => {
+      try {
+        return { outcome: "ok", result: await executeTTLockManagement(client, lockId, String(payload.command), payload.parameters) };
+      } catch (error) {
+        // Vendor messages may echo credential data. Persist only the error code for management requests.
+        if (error instanceof TTLockApiError) return { outcome: "failed", message: `TTLock 远程操作失败（${error.errcode ?? "未确认"}）` };
+        throw error;
+      }
+    }),
   };
   const bus = createDeviceBus({
     events: createDeviceEventRepository(createD1Executor(runtime.db, runtime.shopId)),

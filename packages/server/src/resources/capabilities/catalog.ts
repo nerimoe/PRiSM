@@ -80,7 +80,8 @@ export type ActionName =
   | "door.open"
   | "door.unlock"
   | "door.lock"
-  | "door.passage_mode";
+  | "door.passage_mode"
+  | "door.manage";
 
 export type ActionSpec = {
   /** Billing treats a player who requested this as having used the device. */
@@ -543,6 +544,7 @@ export const door: CapabilitySpec<DoorConfig> = {
     "door.unlock": { countsAsPlay: false, staffOnly: true },
     "door.lock": { countsAsPlay: false, staffOnly: true },
     "door.passage_mode": { countsAsPlay: false, staffOnly: true },
+    "door.manage": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
   signals: {
     "door.record": { activity: false, store: true },

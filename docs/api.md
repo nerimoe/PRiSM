@@ -556,3 +556,7 @@ React `/admin` 账号管理页提供删除入口。`DELETE /api/v1/admin/users/:
 ## MCP
 
 店家 MCP 使用统一入口 `/mcp` 与独立 OAuth 授权码、PKCE S256：用户在 OAuth 确认页可勾选 1 家或多家名下店铺并细粒度选择 10 项权限分类（基础入口 `list_authorized_shops` + 5 项只读/自管理权限覆盖 40 个基础工具，5 项写入/设备控制权限配合 `get_operation_status` 额外提供 52 个工具，共 92 个工具；单店会话可省略工具中的 `shopCode` 默认作用于该店，多店会话必须传入 `shopCode` 并由目标店铺实时核验员工角色），复用既有商家 API、角色和幂等记录。支持动态客户端注册、资源发现（`/.well-known/oauth-protected-resource/mcp` 与 `/.well-known/oauth-protected-resource`）、带风险提示与店铺/权限筛选的双语授权确认 UI、刷新令牌轮换及重放检测撤销；登录用户可在账号页（`/settings`）通过 `/api/v1/account/oauth-authorizations*` 管理活跃/历史 OAuth 会话、在线调整授权店铺或权限范围并随时撤销。接入流程、权限分类和有效期见 [MCP 接入](mcp.md)。
+
+## TTLock 商户远程管理
+
+`GET/POST /api/v1/merchant/machines/:id/door/management` 为当前门锁提供白名单操作目录和执行接口，详见 [TTLock 后台远程管理](ttlock-remote-management.md)。所有管理权限、凭据所属门锁、重试摘要和敏感参数处理均由服务端校验；不新增玩家页入口。
