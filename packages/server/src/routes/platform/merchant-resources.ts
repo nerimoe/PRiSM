@@ -57,6 +57,7 @@ import {
   type ResourceLocationOverride,
 } from "../../resources/location.js";
 import { createRuntimeBus } from "../../resources/capabilities/runtime.js";
+import { presentDoorSummary, readDoorSummaries } from "../../resources/capabilities/ttlock-service.js";
 import { createOccupancy } from "../../resources/occupancy/service.js";
 import { capabilityWrites, storedCapabilities, type StoredCapability } from "../../resources/capabilities/configure.js";
 import {
@@ -368,13 +369,15 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
 
 async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicId: string, canConfigure: boolean) {
   const shopId = devices[0]?.shopId;
-  const [statuses, bindings, bots, io, nodeBindings, locationSettings] = await Promise.all([
+  const doorDeviceIds = devices.filter((device) => device.capabilities.has("door")).map((device) => device.id);
+  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries] = await Promise.all([
     liveNodeStatuses(c, devices),
     billingBindings(c, devices),
     shopId && devices.some((device) => device.capabilities.has("bot")) ? connectedBots(c.env, shopId) : null,
     ioSummaries(c, devices),
     shopId ? bindingsByNode(c.env.DB, shopId) : new Map<string, NodeResourceBinding[]>(),
     shopId ? readShopLocationSettings(c.env.DB, shopId) : null,
+    shopId && doorDeviceIds.length ? readDoorSummaries(c.env.DB, shopId, doorDeviceIds) : new Map(),
   ]);
   return Promise.all(devices.map(async (device) => {
     const locOverride = locationSettings
@@ -385,8 +388,14 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
     const liveHost = statuses.host.get(device.id);
     const liveIot = statuses.iot.get(device.id);
     const binding = bindings.get(device.id);
+    const doorCfg = doorConfigOf(device);
+    const rawDoorSummary = doorCfg ? doorSummaries.get(device.id) : undefined;
+    const door = rawDoorSummary && rawDoorSummary.lockId === doorCfg!.lockId
+      ? presentDoorSummary(rawDoorSummary)
+      : null;
     return {
       ...presented,
+      door,
       resourceGroupId: binding?.groupId ?? DEFAULT_RESOURCE_GROUP_ID,
       pricingConfigOverrideId: binding?.overrideId ?? null,
       capacity: binding?.capacity ?? 0,

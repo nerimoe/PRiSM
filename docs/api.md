@@ -241,10 +241,16 @@ curl -X POST http://localhost:8787/rpc/player/redeem \
 | `GET` | `/rpc/staff/pricing-configs/:pricingConfigId/timeline?date=YYYY-MM-DD` | 获取指定日期下该方案的可视化 24 小时时间轴分段明细。 |
 | `POST` | `/rpc/staff/pricing-timeline/preview` | 发送未保存的计费规则草稿，计算并预览其 24 小时时间轴；普通计费草稿发送 `pricing`，全局封顶草稿发送 `priceCap` 与 `includedPricingConfigIds: []`。 |
 | `GET` | `/rpc/staff/settings` | 读取店铺通用和硬件设置。 |
-| `PUT` | `/rpc/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock 和 Hinata IO 设置；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
+| `PUT` | `/rpc/staff/settings` | 更改店铺配置、投币冷却时间、新用户注册礼物包、Home Assistant、TTLock（含区域预设与 `callbackSecret`）和 Hinata IO 设置；`registration.defaultPresentId` 填现有礼物 ID，填 `null` 表示关闭。 |
+| `GET` | `/api/v1/merchant/ttlock/locks?shopId=` | 商家后台发现 TTLock 账号名下门锁列表并刷新各关联资源的 `door/summary` 缓存（需可配置资源权限）。 |
+| `POST` | `/api/v1/merchant/ttlock/test?shopId=` | 测试 TTLock 连接凭据并预览可发现门锁数，不写入数据库配置。 |
+| `GET` | `/api/v1/merchant/machines/:id/door` | 读取资源绑定门锁的缓存状态 `summary`；传 `?sync=cloud` 时按 15 分钟 TTL 同步云端详情、网关与常开配置（不轮询蓝牙）。 |
+| `POST` | `/api/v1/merchant/machines/:id/door/refresh` | 显式刷新门锁：`mode` 支持 `"cloud"`（同步云端详情）、`"battery"`（实时电量，60 秒冷却返回 `429 TTLOCK_BATTERY_COOLDOWN`）、`"open_state"`（锁舌状态，15 秒冷却返回 `429 TTLOCK_OPEN_STATE_COOLDOWN`）。 |
+| `GET` | `/api/v1/merchant/machines/:id/door/records` | 按需分页读取 TTLock 开锁记录（`pageNo`、`pageSize`、`days`），已剔除 `keyboardPwd` 明文，并回写更新的缓存电量。 |
+| `POST` | `/api/v1/integrations/ttlock/callback/:shopPublicId` | TTLock 开放平台多租户回调入口（`?secret=` 或 `x-ttlock-secret` 匹配店铺 `callbackSecret`），返回纯文本 `"success"`，去重记录 `door.record` 事件（不存储 `keyboardPwd`）并更新缓存电量。 |
 | `GET` | `/rpc/staff/device-states` | 获取设施设备上报状态，用于门禁、电源、空调、灯光等 Home Assistant 或设施网关视图。 |
 | `GET` | `/rpc/staff/machine-connections` | 获取游戏机器软件的 WebSocket 在线状态、能力列表、连接时间、最后心跳和断开时间。 |
-| `POST` | `/rpc/staff/device-actions` | 员工从后台直接发起设备动作。设备看板使用它发送 `power.on` / `power.off` / `door.open` / `ac.set_temperature` / `coin` / `aime.scan`，请求体为 `{ type, target: { kind, id }, payload? }`，返回 `{ action }`。 |
+| `POST` | `/rpc/staff/device-actions` | 员工从后台直接发起设备动作。设备看板使用它与 `POST /api/v1/merchant/machines/:id/actions` 发送动作；其中门锁 `door.open` 生成 3 分钟临时密码，仅店员可用 `door.unlock` / `door.lock` / `door.passage_mode` 分别用于远程开锁、闭锁与配置常开模式（玩家扫码页与 `/api/v1/devices/session/actions` 仍只保留 `door.open`，提交后台专属动作返回 `403`）。 |
 | `GET` | `/rpc/staff/device-commands?limit=50` | 审计近期所有硬件发送指令的流水。失败命令会在 `payload.executorFailure.message` 中返回执行器原因，设备看板会直接展示。 |
 | `GET` | `/rpc/staff/events`（以及平台路由 `GET /api/v1/merchant/events?shopId=`） | 查询全店操作记录（同时覆盖绑定资源的设备动作、入场/上机，以及不绑定单个资源的结账、结账失败、余额调整、兑换、订单与店铺设置变更，`device` 为 `null`）。支持 `scope=all\|non_resource\|resource`、`category=all\|checkout\|session\|wallet\|redeem\|device\|shop`、`resourceId`、`playerId`、`capability`、`limit`（1–200）及游标 `before` 分页；返回 `{ nextCursor, events }`，每条附带 `device`、`player`、`staff`、`via` 与按店铺时区格式化的 `at`。 |
 | `GET` | `/rpc/staff/reports/summary?from=<iso>&to=<iso>` | 查询特定时段内未归档账单的收入；消费笔数、分发道具数和投币次数仍含归档账单。 |

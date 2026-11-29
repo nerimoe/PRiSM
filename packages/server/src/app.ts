@@ -20,6 +20,7 @@ import { merchantResourceRouter } from "./routes/platform/merchant-resources.js"
 import { merchantNodeRouter } from "./routes/platform/merchant-nodes.js";
 import { merchantResourceGroupRouter } from "./routes/platform/merchant-resource-groups.js";
 import { merchantHaRouter } from "./routes/platform/merchant-ha.js";
+import { merchantTtlockRouter, ttlockWebhookRouter } from "./routes/platform/merchant-ttlock.js";
 import { merchantIdleRouter } from "./routes/platform/merchant-idle.js";
 import { cardsRouter } from "./routes/platform/cards.js";
 import { resourceTicketRouter, resourceQrRouter } from "./routes/platform/resource-ticket.js";
@@ -115,7 +116,9 @@ export function createApp(): Hono<AppBindings> {
   app.route("/api/v1/merchant", merchantNodeRouter);
   app.route("/api/v1/merchant", merchantResourceGroupRouter);
   app.route("/api/v1/merchant", merchantHaRouter);
+  app.route("/api/v1/merchant", merchantTtlockRouter);
   app.route("/api/v1/merchant", merchantIdleRouter);
+  app.route("/api/v1/integrations/ttlock", ttlockWebhookRouter);
   app.route("/api/v1/admin", adminManagementRouter);
   app.route("/api/v1/admin", shopDataAdminRouter);
   app.route("/api/v1/cards", cardsRouter);

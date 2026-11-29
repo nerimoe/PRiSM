@@ -125,6 +125,12 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
   ...attempt("facility", "door.open", "开门", {
     sent: "🔑 {player} {where}打开了 {device}", refused: refused("开门"), failed: failed("打开 {device} "),
   }),
+  ...attempt("facility", "door.unlock", "远程开锁", {
+    sent: "🔓 {player} {where}远程打开了 {device}", refused: refused("远程开锁"), failed: failed("远程打开 {device} "),
+  }),
+  ...attempt("facility", "door.lock", "远程闭锁", {
+    sent: "🔒 {player} {where}远程关闭了 {device}", refused: refused("远程闭锁"), failed: failed("远程关闭 {device} "),
+  }),
   ...attempt("facility", "climate.on", "开启空调", {
     sent: "❄️ {player} {where}开启了 {device}", refused: refused("开启空调"), failed: failed("开启 {device} "),
   }),
@@ -188,6 +194,8 @@ const sampleOverrides: Readonly<Record<string, Readonly<Record<string, string>>>
   "key.press.failed": { reason: "设备没有响应" },
   "door.open.refused": { reason: "请到店再进行操作" },
   "door.open.failed": { reason: "门锁连接失败" },
+  "door.unlock.failed": { reason: "门锁网关离线" },
+  "door.lock.failed": { reason: "门锁网关离线" },
   "climate.on.failed": { reason: "设备没有响应" },
   "climate.off.failed": { reason: "设备没有响应" },
   "climate.set_temperature.failed": { reason: "设备没有响应" },

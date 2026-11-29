@@ -242,6 +242,8 @@ export type Resource = {
   /** A Home Assistant `climate.*` entity, such as an air conditioner. */
   climate?: { connectionId?: string | null; url: string; entityId: string } | null;
   ttlockLockId: number | null;
+  /** Cached TTLock cloud/webhook state (`door/summary` in device_state). */
+  door?: DoorSummary | null;
   /** Unified cabinet buttons (`keys` capability): keyboard (Launcher/IO) or GPIO pulse (IoT). */
   hasKeys?: boolean;
   keys?: ResourceButton[];
@@ -1063,6 +1065,69 @@ export const Api = {
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/commands`,
       { method: "POST", body: JSON.stringify(command) },
     ),
+  ttlockLocks: (shopId: string) =>
+    api<{ locks: TTLockLockOption[] }>(
+      `/api/v1/merchant/ttlock/locks?shopId=${encodeURIComponent(shopId)}`,
+    ),
+  ttlockTest: (
+    shopId: string,
+    connection?: {
+      baseUrl?: string;
+      clientId?: string;
+      clientSecret?: string;
+      appAccount?: string;
+      appPwd?: string;
+      accessToken?: string;
+      refreshToken?: string;
+    },
+  ) =>
+    api<{ ok: true; lockCount: number; locks: TTLockLockOption[] }>(
+      `/api/v1/merchant/ttlock/test?shopId=${encodeURIComponent(shopId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(connection ?? {}),
+      },
+    ),
+  doorSummary: (machineId: string, options?: { sync?: "cloud"; force?: boolean }) => {
+    const params = new URLSearchParams();
+    if (options?.sync) params.set("sync", options.sync);
+    if (options?.force) params.set("force", "1");
+    const qs = params.toString();
+    return api<{
+      lockId: number;
+      configured: boolean;
+      summary: DoorSummary;
+      gateways: TTLockGateway[];
+      cloudError: string | null;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door${qs ? `?${qs}` : ""}`);
+  },
+  doorRefresh: (machineId: string, mode: "cloud" | "battery" | "open_state") =>
+    api<{
+      lockId: number;
+      summary: DoorSummary;
+      gateways?: TTLockGateway[];
+      cloudError?: string;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/refresh`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
+  doorRecords: (
+    machineId: string,
+    input?: { pageNo?: number; pageSize?: number; days?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (input?.pageNo) params.set("pageNo", String(input.pageNo));
+    if (input?.pageSize) params.set("pageSize", String(input.pageSize));
+    if (input?.days) params.set("days", String(input.days));
+    const qs = params.toString();
+    return api<{
+      records: TTLockRecordView[];
+      pageNo: number;
+      pageSize: number;
+      pages: number;
+      total: number;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/records${qs ? `?${qs}` : ""}`);
+  },
   shopMembers: (shopId: string) =>
     api<{ members: ShopMember[] }>(
       `/api/v1/merchant/shop-members?shopId=${encodeURIComponent(shopId)}`,
@@ -1117,6 +1182,75 @@ export const Api = {
     }),
   deleteBan: (id: string) =>
     api<{ ok: true }>(`/api/v1/admin/bans/${id}`, { method: "DELETE" }),
+};
+
+export type TTLockFeatures = {
+  passcode: boolean;
+  icCard: boolean;
+  fingerprint: boolean;
+  remoteUnlock: boolean;
+  doorSensor: boolean;
+  passageMode: boolean;
+};
+
+export type DoorPassageModeConfig = {
+  enabled: boolean;
+  isAllDay: boolean;
+  startMinutes: number | null;
+  endMinutes: number | null;
+  weekDays: number[];
+};
+
+export type DoorSummary = {
+  lockId: number;
+  lockAlias: string | null;
+  lockMac: string | null;
+  electricQuantity: number | null;
+  electricUpdatedAt: string | null;
+  liveBatteryQueriedAt: string | null;
+  hasGateway: boolean | null;
+  openState: "locked" | "unlocked" | "unknown" | null;
+  openStateUpdatedAt: string | null;
+  passageMode: DoorPassageModeConfig | null;
+  featureValue: string | null;
+  modelNum: string | null;
+  firmwareRevision: string | null;
+  syncedAt: string | null;
+  lowBattery: boolean;
+  features: TTLockFeatures | null;
+};
+
+export type TTLockLockOption = {
+  lockId: number;
+  lockName: string;
+  lockAlias: string;
+  lockMac: string;
+  electricQuantity: number | null;
+  hasGateway: boolean;
+  featureValue: string | null;
+  features: TTLockFeatures | null;
+};
+
+export type TTLockGateway = {
+  gatewayId: number;
+  gatewayMac: string;
+  gatewayName: string;
+  rssi: number | null;
+  isOnline: boolean;
+};
+
+export type TTLockRecordView = {
+  recordId: number | null;
+  lockId: number | null;
+  recordType: number;
+  recordTypeLabel: string;
+  success: boolean;
+  username: string | null;
+  electricQuantity: number | null;
+  lockDate: number;
+  serverDate: number | null;
+  lockAt: string;
+  serverAt: string | null;
 };
 
 /**

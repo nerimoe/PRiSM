@@ -54,6 +54,8 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({ type: "order.changed", payload: { action: "fulfilled" } })).toBe("order.fulfilled");
     expect(announcementKeyOf({ type: "order.changed", payload: { action: "cancelled" } })).toBe("order.cancelled");
     expect(announcementKeyOf({ type: "door.open.sent", via: "page" })).toBe("door.open.sent");
+    expect(announcementKeyOf({ type: "door.unlock.sent", via: "merchant" })).toBe("door.unlock.sent");
+    expect(announcementKeyOf({ type: "door.lock.sent", via: "merchant" })).toBe("door.lock.sent");
     expect(announcementKeyOf({ type: "download.completed", via: "relay" })).toBe("download.completed");
     expect(announcementKeyOf({ type: "download.failed", via: "relay" })).toBe("download.failed");
     expect(announcementKeyOf({ type: "download.captcha_required", via: "relay" })).toBe("download.captcha_required");

@@ -394,7 +394,13 @@ Bot、员工和 integration API 用 `target.ref` 引用设备，匹配设备 ID�
 
 ### TTLock
 
-TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_connection`（字段兼容旧 `prism-neo`：`baseUrl`、`clientId`、`clientSecret`、`appAccount`、`appPwd`、`accessToken`、`refreshToken`、`accessTokenExpiresAt`）。设备上绑定 `door` 能力并填写 `lockId`。`door.open` 调用 `/v3/keyboardPwd/add` 创建 8 位随机临时密码，有效期 3 分钟；access token 过期时先用 `refreshToken`，失败后用账号密码重新获取，并把新 token 写回设置。
+TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_connection`（`baseUrl` 默认 `https://cnapi.ttlock.com`，预设中国区 `cnapi.ttlock.com` 与国际区 `api.ttlock.com`；另含 `clientId`、`clientSecret`、`appAccount`、`appPwd`、`accessToken`、`refreshToken`、`accessTokenExpiresAt` 及回调校验密钥 `callbackSecret`）。`appPwd` 既可直接填明文（驱动只在认证时通过 `normalizeTTLockPasswordMd5` 做一次 MD5，避免对已有 32 位 hex MD5 二次加密），也可直接填 32 位 hex MD5；access token 过期时先用 `refreshToken`，失败后用账号密码重新获取并写回设置。
+
+资源绑定 `door` 能力并填写 `lockId`（编辑页支持按店拉取 `GET /api/v1/merchant/ttlock/locks?shopId=` 下拉选择并预览网关与特性）：
+
+- **能力与权限边界**：`door.open`（玩家扫码页、Bot `/lock` 与后台通用）调用 `/v3/keyboardPwd/add` 生成 8 位、3 分钟有效的随机临时密码；新增的远程开锁 `door.unlock`（`/v3/lock/unlock`）、远程闭锁 `door.lock`（`/v3/lock/lock`）与常开模式配置 `door.passage_mode`（`/v3/lock/configPassageMode`）标记为 `staffOnly: true`，仅允许在后台工作台调用，玩家扫码页与 `/api/v1/devices/session/actions` 会以 `403` 拒绝（玩家侧页面协议不变）。驱动对同一 `lockId` 通过 `enqueueLockCommand` 串行排队，对网关忙 `-3003` 单次重试，并将常见错误码翻译为中文提示（`TTLockApiError`）。
+- **状态缓存与防耗电策略（零 BLE 轮询）**：设备状态表 `device_state` 的 `door/summary` 键缓存锁别名、MAC、电量（`electricQuantity`，`<= 20` 标记低电量并触发仪表板与资源卡告警）、网关绑定（`hasGateway`）、锁舌状态（`locked`/`unlocked`/`unknown`）、常开模式（`passageMode`）、特性位（`parseTTLockFeatures`）及固件型号。`GET /api/v1/merchant/machines` 只读缓存、`DoorControls` 弹窗打开时仅发 `GET /api/v1/merchant/machines/:id/door?sync=cloud` 同步云端详情与网关（15 分钟缓存 TTL）；真实蓝牙读取电量（`POST /api/v1/merchant/machines/:id/door/refresh` `{ mode: "battery" }`，60 秒冷却 `429 TTLOCK_BATTERY_COOLDOWN`）和锁舌状态（`{ mode: "open_state" }`，15 秒冷却 `429 TTLOCK_OPEN_STATE_COOLDOWN`）仅在店员手动点击时触发。
+- **连接测试、记录读取与回调推送**：`POST /api/v1/merchant/ttlock/test?shopId=` 使用提交的未保存凭据测试拉取门锁列表，不覆写已保存设置；`GET /api/v1/merchant/machines/:id/door/records` 按需分页读取开锁记录；回调入口 `POST /api/v1/integrations/ttlock/callback/:shopPublicId` 校验 `?secret=` 或请求头 `x-ttlock-secret` 与 `callbackSecret` 一致后，精确返回纯文本 `"success"`（绕过 JSON 包装），按 `(deviceId, lockDate, recordType, success)` 去重记为 `door.record` 事件并顺带刷新缓存电量与 `lockMac`。所有云端查询及回调日志均经 `sanitizeTTLockRecord` 剔除 `keyboardPwd`，不存储或返回键盘密码明文。
 
 ### HINATA IO：外部中继
 
