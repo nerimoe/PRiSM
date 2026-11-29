@@ -2,10 +2,13 @@ import { describe, expect, it } from "bun:test";
 import {
   announcementCatalog,
   announcementDeliveries,
+  announcementEventLabels,
   announcementKeyOf,
   announcementLabel,
   announcementSamplesOf,
+  announcementTags,
   announcementWhere,
+  extractAnnouncementValues,
   isAnnouncementKey,
   isShopAnnouncementSource,
   shopAnnouncementSources,
@@ -64,6 +67,42 @@ describe("shop announcement catalog", () => {
     expect(announcementKeyOf({ type: "game.restarted", via: "relay" })).toBe("game.restarted");
     expect(announcementKeyOf({ type: "node.online", via: "relay" })).toBe("node.online");
     expect(announcementKeyOf({ type: "node.offline", via: "relay" })).toBe("node.offline");
+    expect(announcementKeyOf({ type: "door.passage_mode.sent", via: "merchant" })).toBe("door.passage_mode.sent");
+    expect(announcementKeyOf({ type: "door.record", payload: { recordType: 4 } })).toBe("door.record");
+    expect(announcementKeyOf({ type: "door.record", payload: { recordType: 29 } })).toBe("door.alert");
+    expect(announcementKeyOf({ type: "door.record", payload: { recordType: 48 } })).toBe("door.alert");
+    expect(announcementKeyOf({ type: "door.battery.low", via: "api" })).toBe("door.battery.low");
+  });
+
+  it("derives tags, labels, and parameter extractors from the self-describing registry", () => {
+    expect(announcementTags).toContain("门锁");
+    expect(announcementTags).toContain("告警");
+    expect(announcementEventLabels["door.record"]).toBe("门锁开锁记录");
+    expect(announcementEventLabels["door.alert"]).toBe("门锁异常告警");
+    expect(announcementEventLabels["door.battery.low"]).toBe("门锁低电量");
+
+    expect(
+      extractAnnouncementValues("door.record", {
+        payload: { recordTypeLabel: "密码开锁", username: "player1", success: true, electricQuantity: 80 },
+      }),
+    ).toEqual({
+      method: "密码开锁",
+      actor: "player1",
+      result: "成功",
+      battery: "80",
+    });
+
+    expect(
+      extractAnnouncementValues("door.passage_mode.sent", {
+        payload: { enabled: true, isAllDay: false, startMinutes: 540, endMinutes: 1320 },
+      }),
+    ).toEqual({ mode: "09:00–22:00" });
+
+    expect(
+      extractAnnouncementValues("door.battery.low", {
+        payload: { electricQuantity: 15 },
+      }),
+    ).toEqual({ battery: "15" });
   });
 
   it("previews a self-service purchase as the purchase, not as the sample checkout bill", () => {

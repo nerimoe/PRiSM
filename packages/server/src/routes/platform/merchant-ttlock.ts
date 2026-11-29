@@ -76,16 +76,40 @@ async function requireDoorResource(c: C, write = false) {
   return { shopId: machine.shop_id, device, lockId: door.lockId };
 }
 
+type LoadedDoorDevice = NonNullable<Awaited<ReturnType<typeof loadResource>>>;
+
+async function emitLowBatterySignal(input: {
+  c: C;
+  shopId: string;
+  device: LoadedDoorDevice;
+  electricQuantity: number;
+  now: Date;
+  via: "merchant" | "api";
+}) {
+  await createRuntimeBus({
+    db: input.c.env.DB,
+    env: input.c.env,
+    shopId: input.shopId,
+    now: () => input.now,
+    via: { channel: input.via, resourceId: null },
+  }).signal({
+    device: input.device,
+    capability: "door",
+    name: "door.battery.low",
+    payload: { electricQuantity: input.electricQuantity },
+  });
+}
+
 async function syncDoorCloud(input: {
   c: C;
   shopId: string;
-  deviceId: string;
+  device: LoadedDoorDevice;
   lockId: number;
   client: TTLockClient;
   existing: DoorSummaryState | null;
   now: Date;
 }): Promise<{ summary: DoorSummaryState; gateways: TTLockGateway[]; cloudError: string | null }> {
-  const { c, shopId, deviceId, lockId, client, existing, now } = input;
+  const { c, shopId, device, lockId, client, existing, now } = input;
   const nowIso = now.toISOString();
   const [detailRes, gatewaysRes, passageRes] = await Promise.allSettled([
     client.getLockDetail(lockId),
@@ -121,7 +145,7 @@ async function syncDoorCloud(input: {
 
   const updated = await mergeDoorSummary(
     { db: c.env.DB, env: c.env, shopId, now: () => now },
-    deviceId,
+    device.id,
     lockId,
     {
       ...(detail
@@ -139,6 +163,10 @@ async function syncDoorCloud(input: {
         : {}),
       ...(hasGateway !== null ? { hasGateway } : {}),
       ...(passageMode !== undefined ? { passageMode } : {}),
+    },
+    {
+      onLowBattery: (electricQuantity) =>
+        emitLowBatterySignal({ c, shopId, device, electricQuantity, now, via: "merchant" }),
     },
   );
   return { summary: updated, gateways, cloudError };
@@ -193,6 +221,10 @@ merchantTtlockRouter.get("/ttlock/locks", async (c) => {
               ? { electricQuantity: lock.electricQuantity, electricUpdatedAt: nowIso }
               : {}),
             syncedAt: nowIso,
+          },
+          {
+            onLowBattery: (electricQuantity) =>
+              emitLowBatterySignal({ c, shopId, device, electricQuantity, now, via: "merchant" }),
           },
         ).catch(() => undefined),
       ];
@@ -283,7 +315,7 @@ merchantTtlockRouter.get("/machines/:id/door", async (c) => {
     const synced = await syncDoorCloud({
       c,
       shopId,
-      deviceId: device.id,
+      device,
       lockId,
       client,
       existing: matchedCache,
@@ -327,7 +359,7 @@ merchantTtlockRouter.post("/machines/:id/door/refresh", async (c) => {
     const synced = await syncDoorCloud({
       c,
       shopId,
-      deviceId: device.id,
+      device,
       lockId,
       client,
       existing: matchedCache,
@@ -374,6 +406,10 @@ merchantTtlockRouter.post("/machines/:id/door/refresh", async (c) => {
           electricQuantity,
           electricUpdatedAt: nowIso,
           liveBatteryQueriedAt: nowIso,
+        },
+        {
+          onLowBattery: (pct) =>
+            emitLowBatterySignal({ c, shopId, device, electricQuantity: pct, now, via: "merchant" }),
         },
       );
       return c.json({ lockId, summary: presentDoorSummary(updated) });
@@ -470,6 +506,10 @@ merchantTtlockRouter.get("/machines/:id/door/records", async (c) => {
             electricQuantity: newestBattery.electricQuantity,
             electricUpdatedAt: new Date(newestBattery.lockDate).toISOString(),
           },
+          {
+            onLowBattery: (pct) =>
+              emitLowBatterySignal({ c, shopId, device, electricQuantity: pct, now, via: "merchant" }),
+          },
         ).catch(() => undefined);
       }
     }
@@ -506,9 +546,10 @@ ttlockWebhookRouter.post("/callback/:shopPublicId", async (c) => {
 
   const body = await parseWebhookBody(c);
   const notifyType = stringOrNumberText(body.notifyType);
-  const lockId = Number(body.lockId);
+  const topLockId = Number(body.lockId);
+  const fallbackLockId = Number.isInteger(topLockId) && topLockId > 0 ? topLockId : null;
   const lockMac = typeof body.lockMac === "string" && body.lockMac.trim() ? body.lockMac.trim() : null;
-  if (notifyType !== "1" || !Number.isInteger(lockId) || lockId <= 0) {
+  if (notifyType !== "1") {
     return c.text("success", 200);
   }
 
@@ -532,85 +573,104 @@ ttlockWebhookRouter.post("/callback/:shopPublicId", async (c) => {
     return c.text("success", 200);
   }
 
-  const resources = (await listResources(c.env.DB, shop.id)).filter(
-    (device) => device.enabled && doorConfigOf(device)?.lockId === lockId,
-  );
-  if (!resources.length) {
+  // Group records by lockId (using per-record lockId first and falling back to top-level lockId)
+  // so callbacks that omit top-level lockId still route cleanly.
+  const recordsByLock = new Map<number, TTLockRecord[]>();
+  for (const record of sanitized) {
+    const targetLockId = record.lockId ?? fallbackLockId;
+    if (!targetLockId) continue;
+    const list = recordsByLock.get(targetLockId);
+    if (list) list.push(record);
+    else recordsByLock.set(targetLockId, [record]);
+  }
+  if (!recordsByLock.size) {
     return c.text("success", 200);
   }
 
-  const newestBattery = newestRecordBattery(sanitized);
-
-  for (const device of resources) {
-    const candidates = await Promise.all(
-      sanitized.map(async (record) => {
-        const digest = await sha256Hex(
-          `${device.id}:${record.lockDate}:${record.recordType}:${record.success ? 1 : 0}`,
-        );
-        return {
-          id: `ttlock_${digest.slice(0, 28)}`,
-          record,
-        };
-      }),
+  const allResources = await listResources(c.env.DB, shop.id);
+  for (const [lockId, lockRecords] of recordsByLock) {
+    const resources = allResources.filter(
+      (device) => device.enabled && doorConfigOf(device)?.lockId === lockId,
     );
+    if (!resources.length) continue;
 
-    const unique = new Map<string, TTLockRecord>();
-    for (const candidate of candidates) {
-      if (!unique.has(candidate.id)) unique.set(candidate.id, candidate.record);
-    }
+    const newestBattery = newestRecordBattery(lockRecords);
 
-    const existingIds = new Set(
-      (
-        await c.env.DB.prepare(
-          "SELECT id FROM device_events WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))",
-        )
-          .bind(shop.id, JSON.stringify([...unique.keys()]))
-          .all<{ id: string }>()
-      ).results.map((row) => row.id),
-    );
-
-    for (const [eventId, record] of unique) {
-      if (existingIds.has(eventId)) continue;
-      await createRuntimeBus({
-        db: c.env.DB,
-        env: c.env,
-        shopId: shop.id,
-        id: () => eventId,
-        now: () => new Date(record.lockDate),
-        via: { channel: "api", resourceId: null },
-      }).signal({
-        device,
-        capability: "door",
-        name: "door.record",
-        payload: {
-          recordType: record.recordType,
-          recordTypeLabel: record.recordTypeLabel,
-          success: record.success,
-          ...(record.username ? { username: record.username } : {}),
-          ...(record.electricQuantity !== null
-            ? { electricQuantity: record.electricQuantity }
-            : {}),
-          lockDate: record.lockDate,
-        },
-      });
-    }
-
-    if (newestBattery || lockMac) {
-      const now = new Date();
-      await mergeDoorSummary(
-        { db: c.env.DB, env: c.env, shopId: shop.id, now: () => now },
-        device.id,
-        lockId,
-        {
-          ...(lockMac ? { lockMac } : {}),
-          ...(newestBattery
-            ? {
-                electricQuantity: newestBattery.electricQuantity,
-                electricUpdatedAt: new Date(newestBattery.lockDate).toISOString(),
-              }
-            : {}),
-        },
+    for (const device of resources) {
+      const candidates = await Promise.all(
+        lockRecords.map(async (record) => {
+          const digest = await sha256Hex(
+            `${device.id}:${record.lockDate}:${record.recordType}:${record.success ? 1 : 0}`,
+          );
+          return {
+            id: `ttlock_${digest.slice(0, 28)}`,
+            record,
+          };
+        }),
       );
+
+      const unique = new Map<string, TTLockRecord>();
+      for (const candidate of candidates) {
+        if (!unique.has(candidate.id)) unique.set(candidate.id, candidate.record);
+      }
+
+      const existingIds = new Set(
+        (
+          await c.env.DB.prepare(
+            "SELECT id FROM device_events WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))",
+          )
+            .bind(shop.id, JSON.stringify([...unique.keys()]))
+            .all<{ id: string }>()
+        ).results.map((row) => row.id),
+      );
+
+      for (const [eventId, record] of unique) {
+        if (existingIds.has(eventId)) continue;
+        await createRuntimeBus({
+          db: c.env.DB,
+          env: c.env,
+          shopId: shop.id,
+          id: () => eventId,
+          now: () => new Date(record.lockDate),
+          via: { channel: "api", resourceId: null },
+        }).signal({
+          device,
+          capability: "door",
+          name: "door.record",
+          payload: {
+            recordType: record.recordType,
+            recordTypeLabel: record.recordTypeLabel,
+            success: record.success,
+            ...(record.username ? { username: record.username } : {}),
+            ...(record.electricQuantity !== null
+              ? { electricQuantity: record.electricQuantity }
+              : {}),
+            lockDate: record.lockDate,
+          },
+        });
+      }
+
+      if (newestBattery || lockMac) {
+        const now = new Date();
+        await mergeDoorSummary(
+          { db: c.env.DB, env: c.env, shopId: shop.id, now: () => now },
+          device.id,
+          lockId,
+          {
+            ...(lockMac ? { lockMac } : {}),
+            ...(newestBattery
+              ? {
+                  electricQuantity: newestBattery.electricQuantity,
+                  electricUpdatedAt: new Date(newestBattery.lockDate).toISOString(),
+                }
+              : {}),
+          },
+          {
+            onLowBattery: (pct) =>
+              emitLowBatterySignal({ c, shopId: shop.id, device, electricQuantity: pct, now, via: "api" }),
+          },
+        );
+      }
     }
   }
 

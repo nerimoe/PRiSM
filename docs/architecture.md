@@ -15,7 +15,7 @@ PRiSM Next 是一款单店、可自托管的场馆运营核心系统。系统支
   - `redeem`：礼物兑换规则与礼物赠送。
   - `device-command`：设备动作授权、设施/游戏机器目标分类、执行器选择、投币冷却、响应确认（ACK）和过期状态流转。
   - `bot-message`：平台写给 Bot 说的话的格式（文字片段和玩家片段，玩家由 Bot 按聊天平台称呼），播报和各命令的回复（服务端 `resources/bot-replies.ts`，命令在 `resources/bot-commands.ts`）都用它。
-  - `shop-announcements`：Bot 可播报的类型目录（事件／请求／提醒三组，各带可读名称），以及 Bot 设置里的类型列表与旧版五个开关的互相换算。服务端、后台编辑器和兼容逻辑都读这一处。
+  - `shop-announcements`：自描述的店内事件与 Bot 播报注册表（每个事件就地声明标签 `tags`、类型 `attempt`/`fact`/`notice`、可读名称 `label`、默认文案 `text`、参数定义与提取器 `params` 及事件匹配规则 `match`），自动派生模板列表 `botAnnouncementTemplates`、`announcementTags` 与操作记录兜底标签 `announcementEventLabels`，服务端、操作历史和 Bot 后台面板都直接消费这一处。
   - `storage-ports`：场次、资产、兑换记录、结算、设备命令、玩家和计费配置的仓储契约（Repository Ports）。
 - `packages/storage-sql`：兼容 SQLite/D1 的 DDL、写仓储和 SQL 读模型。需要聚合多张表的列表由这里用单条关联查询完成，再调用 core 的统一领域判断；运行时适配器仅提供 SQL 执行器。
 - `packages/page-protocol`：扫码页的区块类型、容器遍历与表单规则，服务端与网页共用同一份定义，不依赖任何运行时。见 [扫码页](player-page.md)。

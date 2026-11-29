@@ -213,6 +213,7 @@ export async function mergeDoorSummary(
   deviceId: string,
   lockId: number,
   patch: Partial<Omit<DoorSummaryState, "lockId">>,
+  options?: { onLowBattery?: (electricQuantity: number) => Promise<void> | void },
 ): Promise<DoorSummaryState> {
   const existing = await readDoorSummary(runtime.db, runtime.shopId, deviceId);
   const base = existing && existing.lockId === lockId ? existing : emptyDoorSummary(lockId);
@@ -239,6 +240,18 @@ export async function mergeDoorSummary(
       quiet: true,
     },
   ]);
+  const wasLow =
+    existing !== null &&
+    existing.lockId === lockId &&
+    existing.electricQuantity !== null &&
+    existing.electricQuantity <= TTLOCK_LOW_BATTERY_THRESHOLD;
+  if (
+    !wasLow &&
+    next.electricQuantity !== null &&
+    next.electricQuantity <= TTLOCK_LOW_BATTERY_THRESHOLD
+  ) {
+    await options?.onLowBattery?.(next.electricQuantity);
+  }
   return next;
 }
 

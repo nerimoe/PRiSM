@@ -545,5 +545,79 @@ describe("merchant TTLock routes and webhook", () => {
     const summary = JSON.parse(stateRow!.value_json) as { electricQuantity: number; lockMac: string };
     expect(summary.electricQuantity).toBe(14);
     expect(summary.lockMac).toBe("AA:BB:CC:11:22:33");
+
+    // Low battery signal fires once upon crossing <= 20%
+    const lowRows1 = sqlite
+      .query<{ payload_json: string }, []>(
+        "SELECT payload_json FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'",
+      )
+      .all();
+    expect(lowRows1).toHaveLength(1);
+    expect(JSON.parse(lowRows1[0]!.payload_json)).toEqual({ electricQuantity: 14 });
+
+    // Webhook omitting top-level lockId (only record.lockId) still routes & detects alerts; staying <= 20% avoids duplicate low-battery signals
+    const alertOnlyInRecords = await app.fetch(
+      new Request("https://prism.test/api/v1/integrations/ttlock/callback/shop-pub?secret=cb-secret-123", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          notifyType: 1,
+          lockMac: "AA:BB:CC:11:22:33",
+          records: [
+            {
+              recordId: 89,
+              lockId: 101,
+              recordType: 29,
+              success: 1,
+              electricQuantity: 12,
+              lockDate: 1_763_620_100_000,
+              serverDate: 1_763_620_101_000,
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(alertOnlyInRecords.status).toBe(200);
+    expect(await alertOnlyInRecords.text()).toBe("success");
+    expect(
+      sqlite
+        .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.record'")
+        .all(),
+    ).toHaveLength(2);
+    expect(
+      sqlite
+        .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
+        .all(),
+    ).toHaveLength(1);
+
+    // Recovering > 20% then dropping <= 20% emits a fresh low-battery signal
+    await app.fetch(
+      new Request("https://prism.test/api/v1/integrations/ttlock/callback/shop-pub?secret=cb-secret-123", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          notifyType: 1,
+          records: [{ recordId: 90, lockId: 101, recordType: 4, success: 1, electricQuantity: 90, lockDate: 1_763_620_200_000 }],
+        }),
+      }),
+      env,
+    );
+    await app.fetch(
+      new Request("https://prism.test/api/v1/integrations/ttlock/callback/shop-pub?secret=cb-secret-123", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          notifyType: 1,
+          records: [{ recordId: 91, lockId: 101, recordType: 4, success: 1, electricQuantity: 19, lockDate: 1_763_620_300_000 }],
+        }),
+      }),
+      env,
+    );
+    expect(
+      sqlite
+        .query("SELECT id FROM device_events WHERE shop_id='shop-1' AND device_id='door-1' AND name='door.battery.low'")
+        .all(),
+    ).toHaveLength(2);
   });
 });

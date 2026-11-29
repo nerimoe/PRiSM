@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { announcementEventLabels } from "@prism/core";
 import { api, type DeviceEvent, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
@@ -225,6 +226,9 @@ function OperationEventRow({
       detail.push(t("电量 {pct}%", { pct: e.payload.electricQuantity }));
     }
   }
+  if (e.name === "door.battery.low" && typeof e.payload.electricQuantity === "number") {
+    detail.push(t("电量 {pct}%", { pct: e.payload.electricQuantity }));
+  }
   if (e.name === "door.passage_mode" && typeof e.payload.enabled === "boolean") {
     if (!e.payload.enabled) {
       detail.push(t("关闭常开"));
@@ -353,12 +357,12 @@ function OperationEventRow({
         {command
           ? `/${[String(command.command ?? ""), ...(Array.isArray(command.args) ? command.args.map(String) : [])].join(" ")}`
           : refusedAction
-            ? t("{action}被拒绝", { action: t(actionLabels[refusedAction] ?? refusedAction) })
+            ? t("{action}被拒绝", { action: t(actionLabels[refusedAction] ?? announcementEventLabels[refusedAction] ?? refusedAction) })
             : e.kind === "change"
               ? changeLabel(e, t)
               : e.name === "card.login"
                 ? t(e.payload.result === "ok" ? "游戏登录成功" : "游戏拒绝了卡片")
-                : t(actionLabels[e.name] ?? e.name)}
+                : t(actionLabels[e.name] ?? announcementEventLabels[e.name] ?? e.name)}
       </span>
       {playerHref && e.player && !command && (
         <Link

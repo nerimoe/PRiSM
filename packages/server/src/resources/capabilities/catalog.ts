@@ -546,6 +546,7 @@ export const door: CapabilitySpec<DoorConfig> = {
   },
   signals: {
     "door.record": { activity: false, store: true },
+    "door.battery.low": { activity: false, store: true },
   },
   state: {
     summary: { authority: "external" },
