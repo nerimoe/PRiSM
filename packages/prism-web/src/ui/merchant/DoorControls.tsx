@@ -1,3 +1,4 @@
+import { DoorManagement } from "./DoorManagement";
 import { useCallback, useEffect, useState } from "react";
 import {
   Battery,
@@ -96,6 +97,7 @@ export function DoorControls({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
+  const [advancedPassage, setAdvancedPassage] = useState(false);
   const [copyState, copy] = useCopy();
 
   const [configured, setConfigured] = useState(true);
@@ -481,7 +483,7 @@ export function DoorControls({
       </div>
 
       {/* Passage Mode Configuration */}
-      {hasPassage && (
+      {hasPassage && !advancedPassage && !summary?.passageMode?.advanced && (
         <div className="grid gap-2.5 rounded-xl border border-ink/10 p-3 text-xs">
           <div className="flex items-center justify-between gap-2">
             <label className="flex cursor-pointer items-center gap-2 font-medium text-ink">
@@ -696,6 +698,12 @@ export function DoorControls({
           )}
         </div>
       </details>
+      {(advancedPassage || summary?.passageMode?.advanced) && <p className="text-xs text-ink/55">{t("门锁已设置多个常开时段或自动开锁，请在更多远程功能中查询和修改。")}</p>}
+      <DoorManagement key={device.id} deviceId={device.id} disabled={disabled || !!busy} onChanged={(command) => {
+        if (command === "passage.set") setAdvancedPassage(true);
+        onChanged();
+        if (command === "passage.set" || command.startsWith("lock.") || command.startsWith("setting.")) void handleRefresh("cloud");
+      }} />
     </div>
   );
 }

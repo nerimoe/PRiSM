@@ -199,3 +199,7 @@ iOS/App Clip 的 OAuth 回调使用 `hinata-prism-auth://callback?code=...&setup
 - **商户店铺路由 (`/api/v1/shops`, `/api/v1/merchant/shops`)**：支持店铺全生命周期（创建、查询、更新、删除）、基于经纬度的展示时区推导、初始账务设置与 Bot 令牌配置，并支持封面图的二进制分发与 `ETag` 304 缓存。
 - **系统运行路由 (`/health`, `/version`)**：提供无状态健康探针，以及 Worker 名称与 Git 提交号查询（没有发布版本号）。
 - **静态前端资源 (`web-assets.ts`)**：通过 `serveWebAssets` 挂载 Cloudflare `ASSETS`，并在维护期拦截和对 HTML 导航实施 SPA 回退。
+
+## TTLock 商户管理界面
+
+`DoorControls` 中的 `DoorManagement` 按服务端远程操作目录绘制分组选择、具名字段、有效期、每周时段和照片上传；管理参数与结果只保存在当前面板内，切换操作后销毁，不进入浏览器持久化存储。管理请求使用稳定 UUID 重试，执行期间禁止切换操作，避免丢失正在进行的请求。多时段常开与自动开锁由高级表单管理，原单时段控件不会覆盖它们。此界面仅用于商户后台，不新增玩家页或 App Clip 流程。详见 [TTLock 后台远程管理](ttlock-remote-management.md)。

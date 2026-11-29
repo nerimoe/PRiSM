@@ -972,6 +972,9 @@ export const Api = {
         body: JSON.stringify(connection ?? {}),
       },
     ),
+  doorManagementCatalog: (machineId: string) => api<{ operations: TTLockManagementOperation[] }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/management`),
+  doorManagement: (machineId: string, request: { operationId: string; command: string; parameters: Record<string, unknown>; confirmed?: boolean }) =>
+    api<TTLockManagementResult>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/management`, { method: "POST", body: JSON.stringify(request) }),
   doorSummary: (machineId: string, options?: { sync?: "cloud"; force?: boolean }) => {
     const params = new URLSearchParams();
     if (options?.sync) params.set("sync", options.sync);
@@ -1065,11 +1068,25 @@ export type TTLockFeatures = {
 };
 
 export type DoorPassageModeConfig = {
+  advanced?: boolean;
   enabled: boolean;
   isAllDay: boolean;
   startMinutes: number | null;
   endMinutes: number | null;
   weekDays: number[];
+};
+
+export type TTLockManagementField = {
+  key: string; label: string; kind: "text" | "password" | "number" | "datetime" | "select" | "schedule" | "image";
+  required?: boolean; min?: number; max?: number; pattern?: string;
+  options?: { value: number; label: string }[];
+};
+export type TTLockManagementOperation = {
+  id: string; group: string; label: string; readOnly?: boolean; asyncDelivery?: boolean; destructive?: boolean; confirmWhen?: { field: string; value: number }; fields: TTLockManagementField[];
+};
+export type TTLockManagementResult = {
+  completed: boolean; replayed: boolean;
+  result: { rows: { label: string; value: string }[][]; pageNo?: number; pages?: number; total?: number } | null;
 };
 
 export type DoorSummary = {
