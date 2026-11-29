@@ -101,51 +101,6 @@ export type Card = {
   disabledAt?: string | null;
 };
 
-export type PublicResource = {
-  /** A card can be added at this cabinet's reader. */
-  cardCapture?: boolean;
-  kind: "machine" | "door";
-  capabilities: { power: boolean; climate?: boolean; coin: boolean; card: boolean; door: boolean; table?: boolean };
-  webOnly?: boolean;
-  /** Using it needs its pricing plan running; a free resource needs nothing. */
-  billed?: boolean;
-  publicId: string;
-  name: string;
-  shop: {
-    name: string;
-    publicId?: string;
-    locationEnabled?: boolean;
-    machineGeo?: boolean;
-    webUrl?: string;
-    heroUrl?: string | null;
-    latitude: number;
-    longitude: number;
-    radiusMeters: number;
-  };
-};
-
-export type MachineLoginResult = {
-  ok: true;
-  /**
-   * Direct-connect machines report whether the game took the card or never
-   * read it. Others only say sent.
-   */
-  card?: "read" | "not_read" | "sent";
-  /** What to show: inline ones on the card row, dialogs only when something went wrong. */
-  notices?: Notice[];
-  coin?: {
-    status: "sent" | "skipped" | "failed" | "unknown";
-    operationId: string;
-    reason?: string;
-  };
-};
-
-export type ResourceSession = {
-  ticket: string;
-  expiresIn: number;
-  machine: PublicResource;
-};
-
 export type Shop = {
   id: string;
   publicId: string;
@@ -620,20 +575,6 @@ export type ShopMember = {
   createdAt: string;
 };
 
-export type LoginEvent = {
-  id: string;
-  createdAt: string;
-  result: string;
-  riskResult: string;
-  responseCode?: number | null;
-  errorMessage?: string | null;
-  distanceMeters?: number | null;
-  machineName?: string | null;
-  shopName?: string | null;
-  userName?: string | null;
-  cardLabel?: string | null;
-};
-
 export type Ban = {
   id: string;
   subjectType: "user" | "ip" | "card" | "machine";
@@ -796,11 +737,6 @@ export const Api = {
     api<{ ok: true }>(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  renamePasskey: (id: string, name: string) =>
-    api<{ ok: true }>(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name }),
-    }),
   oauthAuthorizations: () =>
     api<{
       authorizations: McpAuthorizationSession[];
@@ -861,11 +797,6 @@ export const Api = {
     api<{ status: "waiting" | "expired" | "added" | "bound" | "exists" | "taken" | "unsupported"; cardType?: string }>(
       `/api/v1/devices/session/cards/capture/${encodeURIComponent(captureId)}?ticket=${encodeURIComponent(ticket)}`,
     ),
-  startResourceSession: (shopCode: string, publicId: string) =>
-    api<ResourceSession>("/api/v1/machines/session/start", {
-      method: "POST",
-      body: JSON.stringify({ shopCode, publicId }),
-    }),
   syncCards: () =>
     api<{
       cards: Card[];
@@ -881,53 +812,6 @@ export const Api = {
     }),
   deleteCard: (id: string) =>
     api<{ ok: true }>(`/api/v1/cards/${id}`, { method: "DELETE" }),
-  publicResource: (ticketOrPublicId: string, ticket?: string) => {
-    const url = ticket
-      ? `/api/v1/machines/${encodeURIComponent(ticketOrPublicId)}?ticket=${encodeURIComponent(ticket)}`
-      : `/api/v1/machines/session?ticket=${encodeURIComponent(ticketOrPublicId)}`;
-    return api<{ machine: PublicResource }>(url);
-  },
-  /**
-   * The machine and, for a signed-in player, the page state in one request: what
-   * the page needs before it can show anything. `state` is the device page's
-   * state shape, which the page that reads it defines.
-   */
-  bootstrap: <S>(ticket: string) =>
-    api<{ machine: PublicResource; state: S | null }>(
-      `/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`,
-    ),
-  loginMachine: (
-    inputOrPublicId:
-      | {
-          cardId: string;
-          lat?: number;
-          lng?: number;
-          accuracy?: number;
-          ticket: string;
-        }
-      | string,
-    legacyInput?: {
-      cardId: string;
-      lat?: number;
-      lng?: number;
-      accuracy?: number;
-      ticket: string;
-    },
-  ) => {
-    if (typeof inputOrPublicId === "string" && legacyInput) {
-      return api<MachineLoginResult>(
-        `/api/v1/machines/${encodeURIComponent(inputOrPublicId)}/login`,
-        {
-          method: "POST",
-          body: JSON.stringify(legacyInput),
-        },
-      );
-    }
-    return api<MachineLoginResult>("/api/v1/machines/login", {
-      method: "POST",
-      body: JSON.stringify(inputOrPublicId),
-    });
-  },
   shops: () => api<{ shops: Shop[] }>("/api/v1/merchant/shops"),
   createShop: (input: {
     name: string;
@@ -1145,19 +1029,6 @@ export const Api = {
     api<{ ok: true }>(`/api/v1/merchant/shop-members/${id}`, {
       method: "DELETE",
     }),
-  loginEvents: (input: {
-    shopId?: string;
-    machineId?: string;
-    limit?: number;
-  }) => {
-    const params = new URLSearchParams();
-    if (input.shopId) params.set("shopId", input.shopId);
-    if (input.machineId) params.set("machineId", input.machineId);
-    if (input.limit) params.set("limit", String(input.limit));
-    return api<{ events: LoginEvent[] }>(
-      `/api/v1/merchant/login-events?${params.toString()}`,
-    );
-  },
   adminUsers: (query?: string) =>
     api<{ users: UserSummary[] }>(
       `/api/v1/admin/users${query ? `?query=${encodeURIComponent(query)}` : ""}`,
