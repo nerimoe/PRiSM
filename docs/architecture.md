@@ -203,3 +203,5 @@ iOS/App Clip 的 OAuth 回调使用 `hinata-prism-auth://callback?code=...&setup
 ## TTLock 商户管理界面
 
 `DoorControls` 中的 `DoorManagement` 按服务端远程操作目录绘制分组选择、具名字段、有效期、每周时段和照片上传；管理参数与结果只保存在当前面板内，切换操作后销毁，不进入浏览器持久化存储。管理请求使用稳定 UUID 重试，执行期间禁止切换操作，避免丢失正在进行的请求。多时段常开与自动开锁由高级表单管理，原单时段控件不会覆盖它们。此界面仅用于商户后台，不新增玩家页或 App Clip 流程。详见 [TTLock 后台远程管理](ttlock-remote-management.md)。
+
+公告注册表继续使用自描述标签；Windows 主机动作统一显示“软重启/软关机”。Bot 播报编辑器的列内滚动在到达边界后继续向外层滚动，避免底部保存区遮挡末行。

@@ -704,13 +704,13 @@ export const announcementCatalog: readonly AnnouncementEntry[] = [
       },
     },
   ),
-  ...attempt(["主机与硬件"], "host.reboot", "重启主机", {
-    sent: "🔁 {player} {where}重启了 {device} 主机",
-    failed: { text: failed("重启 {device} 主机"), reasonSample: "Launcher 离线" },
+  ...attempt(["主机与硬件"], "host.reboot", "软重启", {
+    sent: "🔁 {player} {where}软重启了 {device} 主机",
+    failed: { text: failed("软重启 {device} 主机"), reasonSample: "Launcher 离线" },
   }),
-  ...attempt(["主机与硬件"], "host.shutdown", "关闭主机", {
-    sent: "📴 {player} {where}关闭了 {device} 主机",
-    failed: { text: failed("关闭 {device} 主机"), reasonSample: "Launcher 离线" },
+  ...attempt(["主机与硬件"], "host.shutdown", "软关机", {
+    sent: "📴 {player} {where}将 {device} 主机软关机",
+    failed: { text: failed("软关机 {device} 主机"), reasonSample: "Launcher 离线" },
   }),
   fact(["主机与硬件"], "download.completed", "远程下载完成", "📥 {device} 下载完成：{title}（{summary}）", {
     needs: "PRiSM Launcher",

@@ -3916,5 +3916,9 @@
   "周四循环": "Thursday recurring",
   "周五循环": "Friday recurring",
   "周六循环": "Saturday recurring",
-  "周日循环": "Sunday recurring"
+  "周日循环": "Sunday recurring",
+  "软重启": "Soft reboot",
+  "软关机": "Soft shutdown",
+  "确认软重启 Windows？": "Soft reboot Windows now?",
+  "确认软关机 Windows？": "Soft shut down Windows now?"
 }
