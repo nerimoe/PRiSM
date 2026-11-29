@@ -169,15 +169,15 @@ Bot 和其他资源一样属于一个资源组，也可以设置专属方案（�
 
 | 路由 | 用途 |
 | --- | --- |
-| `GET /rpc/integration/roster` | 在店的人，每人只列一处（见上文）。每位成员带 `displayName` 与 `identities` (provider+subject)；认不出主人的刷卡不产生占用，不会出现在这里。机器人在 `/list` 里用 `identities` 中的 `subject`（平台用户 ID）去调用聊天平台 API 拉昵称，而不是直接显示后台存的 `displayName`。 |
-| `GET /rpc/integration/sessions/active` | 列出在场所有活跃 session，含 `playerDisplayName`、`identities`、`startedAt`、`label`、`elapsedMinutes`、`pricingConfigId`、`planName`。 |
-| `GET /rpc/integration/device-states` | 列出每台已启用、绑定了电源的设备的电源状态。设备所在的 HA 连接处于事件驱动时读存储的事实，**不去问 Home Assistant**；无状态时才现场读取 Home Assistant 且不记录（电源可能在平台外被改动，所以这时每次请求都会现查，会变慢）。`state` 为 `on`/`off`；读不到时 `status` 为 `offline`、`state` 为 `unknown`（无状态时存储里残留的旧值是历史，不是当前状态，不再拿来顶替）。`metadata.aliases` 为设备别名。bot 的 `/show` 直接消费。（插件原来的无人自动关机 `powerOffInterval` 已删除，改为后台的「闲置自动关机」。） |
+| `GET /api/v1/shops/:shopCode/integration/roster` | 在店的人，每人只列一处（见上文）。每位成员带 `displayName` 与 `identities` (provider+subject)；认不出主人的刷卡不产生占用，不会出现在这里。机器人在 `/list` 里用 `identities` 中的 `subject`（平台用户 ID）去调用聊天平台 API 拉昵称，而不是直接显示后台存的 `displayName`。 |
+| `GET /api/v1/shops/:shopCode/integration/sessions/active` | 列出在场所有活跃 session，含 `playerDisplayName`、`identities`、`startedAt`、`label`、`elapsedMinutes`、`pricingConfigId`、`planName`。 |
+| `GET /api/v1/shops/:shopCode/integration/device-states` | 列出每台已启用、绑定了电源的设备的电源状态。设备所在的 HA 连接处于事件驱动时读存储的事实，**不去问 Home Assistant**；无状态时才现场读取 Home Assistant 且不记录（电源可能在平台外被改动，所以这时每次请求都会现查，会变慢）。`state` 为 `on`/`off`；读不到时 `status` 为 `offline`、`state` 为 `unknown`（无状态时存储里残留的旧值是历史，不是当前状态，不再拿来顶替）。`metadata.aliases` 为设备别名。bot 的 `/show` 直接消费。（插件原来的无人自动关机 `powerOffInterval` 已删除，改为后台的「闲置自动关机」。） |
 
 平台昵称的取法因适配器而异：Koishi 走 `session.bot.getUser(qq)`，AstrBot 在 aiocqhttp 走 `bot.call_action("get_stranger_info", user_id=qq)`，telegram、微信、Aime 等按对应适配器提供的方法拉取；取不到则退化为后台存的玩家名。机器人不要把后台存的 displayName 直接写进消息，避免不同身份来源的玩家出现 `Player 123` 这种开发者命名。
 
 ### 按外部身份的玩家动作
 
-Integration player actions 都在 `/rpc/integration/players/by-identity/*` 下：
+Integration player actions 都在 `/api/v1/shops/:shopCode/integration/players/by-identity/*` 下：
 
 | 路由 | 用途 |
 | --- | --- |
@@ -196,7 +196,7 @@ Integration player actions 都在 `/rpc/integration/players/by-identity/*` 下�
 示例：平台用户第一次发送 `/入场`，不存在就自动注册，并开始这个 Bot 的计费方案：
 
 ```bash
-curl -X POST https://prism.example.com/rpc/integration/players/by-identity/session/start \
+curl -X POST https://prism.example.com/api/v1/shops/:shopCode/integration/players/by-identity/session/start \
   -H "Authorization: Bearer <integration-token>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -219,7 +219,7 @@ curl -X POST https://prism.example.com/rpc/integration/players/by-identity/sessi
 没有单独的客户端 SDK；集成直接调用 HTTP API。以下示例使用平台原生 `fetch`：
 
 ```ts
-await fetch("https://prism.example.com/rpc/integration/players/by-identity/session/start", {
+await fetch("https://prism.example.com/api/v1/shops/:shopCode/integration/players/by-identity/session/start", {
   method: "POST",
   headers: {
     Authorization: `Bearer ${process.env.PRISM_INTEGRATION_TOKEN}`,
@@ -252,7 +252,7 @@ await client.requestScanByIdentity(
 
 `coin`、`aime.scan`、`power.on` 和 `power.off` 都要求玩家当前至少有一条正在运行的计费 session。未入场时接口返回 `DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION`。Bot 不接收游戏机内部 ID 或 Aime 卡号：游戏机通过后台配置的 `name` / `aliases` 解析，刷卡用的是玩家在本店最近用过的卡（加密保存在 `player_cards`，见 [卡片、占用与查人](occupancy.md#1-卡片)）；请求指明卡号时只在它属于该玩家时使用。Bot 配置为关机仅管理员可用时，只允许白名单管理员提交 `power.off` 请求，并附加 `staffOverride: true`；`power.on` 仍要求玩家已入场。后端将覆盖请求记录为员工动作。该覆盖只接受 `power.on/off`，不能用于投币、刷卡或其他设施动作。
 
-旧的 `botToken + playerToken + staffToken` 普通命令模式已经废弃。Integration Token 可调用受限的管理员快捷操作接口：按外部身份调整玩家资产（`POST /rpc/integration/players/by-identity/assets/adjustments`）和按指定总价立即结账（`POST /rpc/integration/players/by-identity/checkout/override`）。这两个接口不授予完整 Staff API 权限；机器人仍必须在自身配置中限制可发起该操作的平台管理员。麻将上桌、下桌这类玩家业务命令不需要额外权限。
+旧的 `botToken + playerToken + staffToken` 普通命令模式已经废弃。Integration Token 可调用受限的管理员快捷操作接口：按外部身份调整玩家资产（`POST /api/v1/shops/:shopCode/integration/players/by-identity/assets/adjustments`）和按指定总价立即结账（`POST /api/v1/shops/:shopCode/integration/players/by-identity/checkout/override`）。这两个接口不授予完整 Staff API 权限；机器人仍必须在自身配置中限制可发起该操作的平台管理员。麻将上桌、下桌这类玩家业务命令不需要额外权限。
 
 ---
 
@@ -579,7 +579,7 @@ Hub 只在计时器到点时被唤醒，到点后不再读取店里的状态去�
 
 ### 旧接口
 
-`/rpc/machine/ws`（原生机器软件 WebSocket 与 `machine_ws` 执行器，只有本地 Bun 服务端提供过，Worker 部署从未开放）已移除；机台改用 `/io/ws` 直连。`GET /rpc/staff/machine-connections` 保留，内容改为直连机台的 `link` 状态。`/api/v1/merchant/device-bindings` 保留但总是返回空列表（注册表已自动转为设备）。旧的 `device_commands`、`device_states`、`machine_connections` 表与 `machines` 上的能力列由迁移 0037 复制到新表后不再写入，保留一个版本以便回滚。
+`/rpc/machine/ws`（原生机器软件 WebSocket 与 `machine_ws` 执行器，只有本地 Bun 服务端提供过，Worker 部署从未开放）已移除；机台改用 `/io/ws` 直连。旧 `/staff/machine-connections` 路由已移除，设备连接状态从当前资源与节点接口读取。`/api/v1/merchant/device-bindings` 保留但总是返回空列表（注册表已自动转为设备）。旧的 `device_commands`、`device_states`、`machine_connections` 表与 `machines` 上的能力列由迁移 0037 复制到新表后不再写入，保留一个版本以便回滚。
 
 Cloudflare Workers 运行时通过保持原生 `fetch` 调用上下文的包装函数访问 Home Assistant，避免把运行时函数作为普通对象方法调用而触发 `Illegal invocation`。
 
