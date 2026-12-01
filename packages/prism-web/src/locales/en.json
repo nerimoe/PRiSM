@@ -4204,5 +4204,9 @@
   "识别到 {count} 个游戏数据包": "Detected {count} game data pack(s)",
   "去确认放置": "Review placement",
   "返回": "Back",
-  "支持左右栏直接拖拽移动、拖入文件夹移动，以及从电脑拖入本地文件上传（单文件上限 512 KB）· 支持解包 .opt / .app / .zip / .7z": "Drag between panes or into folders to move, or drop local files from your computer to upload (512 KB max per file) · Supports .opt / .app / .zip / .7z extraction"
+  "支持左右栏直接拖拽移动、拖入文件夹移动，以及从电脑拖入本地文件上传（单文件上限 512 KB）· 支持解包 .opt / .app / .zip / .7z": "Drag between panes or into folders to move, or drop local files from your computer to upload (512 KB max per file) · Supports .opt / .app / .zip / .7z extraction",
+  "选择显示器": "Select monitor",
+  "全部显示器": "All monitors",
+  "显示器 {index}": "Monitor {index}",
+  "主屏": "Primary"
 }

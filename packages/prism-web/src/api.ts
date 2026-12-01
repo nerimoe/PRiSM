@@ -543,7 +543,7 @@ export type HostCommandInput =
   | { action: "tasks.retry"; taskId: string }
   | { action: "maintenance.set"; enabled: boolean }
   | { action: "update.check" }
-  | { action: "screenshot" }
+  | { action: "screenshot"; monitor?: number }
   | { action: "reboot" }
   | { action: "shutdown" }
   | { action: "fs.list"; path: string }
