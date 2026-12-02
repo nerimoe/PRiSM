@@ -4318,7 +4318,7 @@
   "额外别名，用逗号分隔（如：签到, 上机）": "Extra aliases, comma-separated (e.g., check-in, play)",
   "已同步单聊与群聊指令面板到 QQ 开放平台": "Synced direct and group command panels to QQ Open Platform",
   "同步指令面板失败": "Failed to sync command panel",
-  "接入方式（二选一）": "Connection method (choose one)",
+  "接入方式": "Connection method",
   "QQ 官方机器人": "QQ Official Bot",
   "直连 QQ 开放平台，无需部署 Koishi": "Connect directly to QQ Open Platform, no Koishi needed",
   "Koishi 插件": "Koishi plugin",

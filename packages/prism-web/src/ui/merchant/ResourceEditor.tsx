@@ -2368,7 +2368,7 @@ function BotTokenPanel({
   return (
     <div className="grid gap-4">
       <fieldset className="bill-entry !mb-0 grid gap-2.5">
-        <legend className="mb-0.5 text-sm font-medium">{t("接入方式（二选一）")}</legend>
+        <legend className="mb-0.5 text-sm font-medium">{t("接入方式")}</legend>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className={`${optionCardClass(mode === "qq")} !items-start`}>
             <input
