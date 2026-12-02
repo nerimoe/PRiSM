@@ -55,6 +55,14 @@ bun run check:platform
 
 本轮主仓库 635 项 Bun 测试和 Koishi 插件 51 项测试通过；两个仓库类型检查、React／Worker 和 Koishi 构建通过。本地 `dev:all` 已应用 0030，绑定表及所有权触发器可用，React 与 API 代理返回 HTTP 200。身份转换测试覆盖冲突、过期预览、整批回滚、相同玩家去重及操作重放；已在计费时重新开启强制绑定不会阻止结账。本轮未部署线上，也未发布 npm。
 
+## 后台管理界面与设计规范
+
+店铺后台（`/merchant/*`）与平台管理后台（`/admin`）共享统一的管理外壳 [AdminShell.tsx](../packages/prism-web/src/ui/AdminShell.tsx)，样式作用域限定在 `.admin-shell` 与 `.admin-modal`（位于 [styles.css](../packages/prism-web/src/styles.css)），不影响玩家端扫码页面（`/m/*`、`/t/*`）与 App Clip 区块呈现：
+
+- **配色与表面层次**：参考 Material 3 / Gemini 浅色与深色 tonal 层次（亮色画布 `#F8FAFD` + 无描边纯白 `16px` 圆角卡片与柔和阴影；暗色画布 `#13151A` + `#1E2025` 卡片），主选中态采用 `#D3E3FD` / `#0B57D0`（暗色 `#1E3A5F` / `#A8C7FA`），表单输入采用 tonal 填充并在聚焦时切为卡片底色与蓝色高亮边框。
+- **可折叠侧栏与吸顶顶栏**：桌面端左侧导航与画布同底色、无竖向分割线，支持一键收起/展开（状态持久化在 `localStorage` 的 `prism.admin.sidebarCollapsed`），底部保留店铺状态摘要、快捷入口与退出按钮；顶栏仅展示当前页面标题、中英文切换与运行状态灯，不重复展示侧栏已有信息；移动端自动切换为紧凑顶栏与抽屉导航。
+- **统一控件原语**：[shared.tsx](../packages/prism-web/src/ui/merchant/shared.tsx) 提供胶囊按钮（`button` / `primary` / `buttonSolid` / `buttonDanger` / `buttonQuiet`）、tonal 输入框、`28px` 圆角弹窗与无外框表格；仪表板、玩家、资源、计费、资产、历史与平台管理页统一使用胶囊筛选与语义状态徽章。
+
 ## 商户设置页
 
 React 商户工作台的「设置」按六个分类组织，分类写入 URL 的 `group` 参数，可直接链接与使用浏览器前进／后退。桌面为左侧分类导航，手机为横向导航；标题右侧有「开店指引」入口；分类切换保留当前页面内的输入和新建凭据，离开设置页或刷新不保留未保存草稿。
