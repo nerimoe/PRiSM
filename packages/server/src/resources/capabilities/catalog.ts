@@ -15,7 +15,7 @@
  *             Assistant itself, without recording the answer (see `device-state.ts`)
  */
 import { z } from "zod";
-import { botReplyTemplateError, isAnnouncementKey, isShopAnnouncementSource } from "@prism/core";
+import { botReplyTemplateError, isAnnouncementKey, isBotCommandId, isShopAnnouncementSource } from "@prism/core";
 import { launcherProgramSchema, launcherRootSchema, programNameSchema } from "../../hardware/node-protocol.js";
 
 export const botReplyTemplatesSchema = z.record(z.string(), z.string()).superRefine((templates, ctx) => {
@@ -628,6 +628,35 @@ export const replyGroupSchema = z.object({
   ignorePrivacyMode: z.boolean().optional(),
 });
 
+export const qqKnownGroupSchema = z.object({
+  groupOpenId: z.string().trim().min(1).max(128),
+  joinedAt: z.string().trim().min(1).max(64),
+  rejectProactive: z.boolean().default(false),
+});
+export type QqKnownGroup = z.infer<typeof qqKnownGroupSchema>;
+
+export const qqOfficialBotConfigSchema = z.object({
+  appId: z.string().trim().min(1).max(64),
+  sandbox: z.boolean().default(false),
+  /** Enable custom Markdown cards & inline message keyboard buttons (auto-falls back on permission errors). */
+  richMessages: z.boolean().default(true),
+  /** Send an automatic welcome card with quick buttons when added to a group or by a friend. */
+  welcomeEnabled: z.boolean().default(true),
+  /** Groups discovered via `GROUP_ADD_ROBOT` / `GROUP_MSG_REJECT` lifecycle webhooks. */
+  knownGroups: z.array(qqKnownGroupSchema).max(100).default([]),
+});
+export type QqOfficialBotConfig = z.infer<typeof qqOfficialBotConfigSchema>;
+
+export const botCommandAliasRuleSchema = z.object({
+  label: z.string().trim().min(1).max(12).optional(),
+  aliases: z.array(z.string().trim().min(1).max(16)).max(8).optional(),
+});
+
+export const botCommandAliasesSchema = z.record(
+  z.string().refine((value): boolean => isBotCommandId(value), "未知的命令 ID"),
+  botCommandAliasRuleSchema,
+);
+
 const botConfig = z.object({
   replyTemplates: botReplyTemplatesSchema.refine(
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
@@ -635,6 +664,8 @@ const botConfig = z.object({
   ).default({}),
   /** Optional command reply groups for target chat filtering, custom per-group replies, and privacy overrides. */
   replyGroups: z.array(replyGroupSchema).max(10).default([]),
+  /** Optional shop-level command display labels & aliases keyed by canonical English command ID. */
+  commandAliases: botCommandAliasesSchema.default({}),
   tokenId: z.string().min(1),
   playerCommands: z.enum(["all", "readonly"]).default("all"),
   readOnlyNotice: z.string().max(200).default("请扫描店内二维码或碰 NFC，在网页或 App Clip 里入场、结账和操作设备。"),
@@ -644,6 +675,8 @@ const botConfig = z.object({
   doorPasswordOnEntry: z.boolean().default(false),
   announceGroups: z.array(announceGroupSchema).max(10).default([]),
   idleReminderMinutes: z.number().int().min(0).max(120).default(5),
+  /** Optional QQ Official Bot Webhook configuration (stateless HTTP callback, no WebSocket/DO). */
+  qqOfficial: qqOfficialBotConfigSchema.nullable().optional(),
 });
 export type BotConfig = z.infer<typeof botConfig>;
 
@@ -679,7 +712,7 @@ export const bot: CapabilitySpec<BotConfig> = {
   legacyExecutor: "machine_ws",
   legacyTargetKind: "facility",
   config: botConfig,
-  secrets: [],
+  secrets: ["qqOfficialSecret"],
   actions: {},
   signals: { "bot.command": { activity: false, store: true } },
   state: {},

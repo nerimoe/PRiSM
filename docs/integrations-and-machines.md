@@ -160,6 +160,23 @@ Bot 和其他资源一样属于一个资源组，也可以设置专属方案（�
   - **小卖铺库存**：`库存 [小卖铺]` 谁都能查（不改状态，只读模式下也能用），列出每台小卖铺（停用的标「已停用」）每件商品的剩余数量、「不限量」或「已售罄」，给的是精确数字（扫码页只在剩 5 件以内时说）。`补货 [小卖铺] <商品> <数量>` 是店员命令：要开「店员命令」且发送者是店员，另外按网页同一套规则认出能改店铺的员工（`writableStaffOfAccount`），**只读员工被拒绝**。插件把整行原样发来，平台读最后一个词为正整数数量，前面先整体当商品名（可带空格，不分大小写），对不上再拆成「小卖铺名或别名 + 商品名」；多台有同名商品时要求指明小卖铺。不限量的商品不能用它开始计数（那会开始限制售卖），回复让店员去后台设置。成功后记一条 `stock.adjusted` 事件（员工、来源为这个 Bot），小卖铺页面随之重读；订阅「调整库存」的播报照常发出，发命令的聊天窗口除外。两条命令需要 `koishi-plugin-prism` 0.8.0。
   - 同一个 `id` 再来一次（丢了回答后重发）只执行一次，平台把第一次说的话原样再说一遍（保留 10 分钟）。令牌只在连接时验一次；撤销令牌、删除或停用 Bot 时平台通知 Hub，这样的连接以 4003 断开。
   - 插件仍用 `request` 帧问 `version` 和测速，经平台的集成路由执行。
+
+### QQ 官方机器人（Webhook 适配器）
+
+为避免 Cloudflare Durable Objects 维护 WebSocket 长连接产生额度消耗，PRiSM 内置了基于腾讯 QQ 机器人开放平台 HTTP Webhook v2 的无状态适配器（`packages/server/src/resources/qq-official-bot.ts` 与 `routes/platform/qq-bot-webhook.ts`），复用同一套「店铺 Bot」资源能力、指令引擎（`judgeBotCommand`）、回复组（`replyGroups`）与播报组（`announceGroups`）。
+
+- **配置方式**：在商户后台「资源 → 对应 Bot → 店铺 Bot → 接入凭据」页签中勾选「启用 QQ 官方机器人 Webhook」，直接填写 `AppID` 与 `AppSecret`（可选沙箱环境）并保存即可一键复制生成的回调地址 `qqOfficialWebhookUrl`（`https://<origin>/integration/qq-bot/<botPublicId>`）；对应接口字段为 `bot.qqOfficial: { appId, sandbox? }` 与顶层 `qqOfficialSecret`（经 `URL_ENCRYPTION_KEY` 加密保存在 `device_capabilities.secret_json` 中，不明文回传，资源响应返回 `hasQqOfficialSecret` 与 `qqOfficialWebhookUrl`）。
+- **回调路径**：`POST /integration/qq-bot/:botPublicId`（位于 `/integration/*`，已被 `wrangler.jsonc` `run_worker_first` 放行，且不经过 `/api/v1` 的 `{ data }` 包装，确保符合腾讯原始 JSON 回包格式）。
+- **回调验证与验签**：
+  - `op = 13` 回调地址验证：将 `botSecret` 重复并截断至 32 字节作为 Ed25519 Seed，对 `event_ts + plain_token` 签名并返回 `{ plain_token, signature }`。
+  - 其余回调请求必须通过 `X-Signature-Ed25519` 与 `X-Signature-Timestamp` + 原始请求体字节的 Ed25519 验签（同时校验 `X-Bot-Appid`），验证失败返回 401/403。
+- **事件分发与被动回复**：收到 `op = 0` 的 `GROUP_AT_MESSAGE_CREATE`、`GROUP_MESSAGE_CREATE`、`C2C_MESSAGE_CREATE` 后，在 Worker 内直接解析并执行 PRiSM 命令，返回 `{ op: 12 }`（HTTP Callback ACK）；回复消息通过 `POST https://api.bot.qq.com/app/getAppAccessToken` 缓存凭证，调用 `POST /v2/groups/{group_openid}/messages` 或 `POST /v2/users/{user_openid}/messages`（自动递增 `msg_seq` 并按 `msg_id` 去重），全程不唤醒 `ShopHub` Durable Object。
+- **统一中文指令与商家别名**：`@prism/core/src/bot-command-catalog.ts` 定义了所有 Bot 命令的规范英文 ID（如 `login`、`logout`、`billing`、`wallet`、`show`、`list`、`table.list`）与默认中文主命令（`/入场`、`/退场`、`/账单`、`/钱包`、`/设备`、`/在店`、`/桌游` 等）；商家可在后台「店铺 Bot → 权限与命令 → 命令名称与别名」（`bot.commandAliases`）中自定义每条命令的主展示名与额外别名。解析时同时兼容自定义别名、默认中文名、英文规范 ID 与内置常用别名。
+- **自定义 Markdown 卡片、动态气泡按钮与自动降级**：默认启用 `richMessages: true`，`bot-commands.ts` 为核心指令生成带标题、高亮引用块和状态圆点清单的默认 Markdown 卡片（商家覆写 `replyTemplates` 时优先尊重商家文案），并通过 `Say.actions` 返回数据驱动的上下文动作（如 `/设备` 下直接生成真实设备的开/关按钮、`/桌游` 下直接生成空桌入座按钮、`/入场` 在配置门锁时自动附「开门密码」、`/账单` 与 `/退场` 带原生 `modal` 二次确认弹窗、`/绑定` 与 `/兑换` 用指令按钮预填前缀）。若当前机器人未开通按钮权限或 Markdown 被拒收，适配器按「Markdown + 按钮 → 纯 Markdown → 纯文本（`msg_type = 0`）」顺序自动降级，保证不丢回复。收到回调按钮触发的 `INTERACTION_CREATE` 事件时，立即调用 `PUT /interactions/{interaction_id}`（`{ code: 0 }`）消除客户端加载转圈，再执行对应指令并用外层 `event_id` 被动回复。
+- **单聊输入状态、富媒体与互动召回**：单聊收到指令时会异步下发 `msg_type = 6`（`input_notify`）正在输入提示；`BotMessage` 中的图片段会自动经 `/v2/groups/{group_openid}/files` 或 `/v2/users/{user_openid}/files` 上传并以 `msg_type = 7` 发送；客户端同时支持单聊 `is_wakeup` 互动召回消息与 `msg_type = 8` 图文卡片。
+- **加群 / 加好友生命周期与自动收录**：支持 `GROUP_ADD_ROBOT`、`GROUP_DEL_ROBOT`、`GROUP_MSG_REJECT`、`GROUP_MSG_RECEIVE`、`FRIEND_ADD`、`FRIEND_DEL`、`C2C_MSG_REJECT`、`C2C_MSG_RECEIVE`。启用 `welcomeEnabled: true` 时，进群与加好友会自动使用 `event_id` 被动回复欢迎卡片；机器人加入过的群会自动收录到 `qqOfficial.knownGroups`（后台可直接一键复制 `qqbot:<group_openid>` 填入播报组），并在收到 `GROUP_MSG_REJECT` 后自动跳过该群的主动公告推送。
+- **身份与目的地格式**：平台标识为 `qqbot`；群聊目的地写作 `qqbot:<group_openid>`（或 `qqbot:group:<group_openid>`），单聊目的地写作 `qqbot:private:<user_openid>`。`announce()` 会直接通过 HTTPS OpenAPI 向启用了 `qqOfficial` 的 Bot 播报组投递消息，并遵守自身命令去重、隐私模式掩码与群拒收过滤规则。
+- **指令面板同步**：支持通过 `POST /api/v1/merchant/machines/:id/qq-bot/sync-commands`（后台「同步指令面板到 QQ」按钮）调用腾讯 `/v2/panels` 接口自动创建或更新单聊（`c2c`）与群聊（`group`）全局指令面板（最多 20 项，默认使用中文主命令或商家在 `commandAliases` 中自定义的名称，并随 `playerCommands` / `powerOffStaffOnly` 自动标记 `only_admin`），让用户在 QQ 输入 `/` 时可直接选择 PRiSM 指令。
 - `POST integration/players/by-identity/presence` 回答一位玩家是否在店、计费哪些方案、占用哪些资源。`GET integration/sessions/active` 的每条 session 带 `pricingConfigId` 与 `planName`。
 
 ### 常用玩家动作

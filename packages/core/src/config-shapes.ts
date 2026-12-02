@@ -69,6 +69,17 @@ export const capabilityShapes = {
       },
     },
     idleReminderMinutes: show,
+    commandAliases: show,
+    qqOfficial: {
+      log: "show",
+      fields: {
+        appId: show,
+        sandbox: show,
+        richMessages: show,
+        welcomeEnabled: show,
+        knownGroups: { log: "show", each: { groupOpenId: show, joinedAt: show, rejectProactive: show } },
+      },
+    },
   },
   shop: {
     products: {

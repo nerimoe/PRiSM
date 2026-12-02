@@ -1,3 +1,4 @@
+import { BOT_COMMAND_CATALOG, type BotCommandAliasMap } from "@prism/core";
 import { ShopProductsEditor } from "./ShopProductsEditor";
 import type { ShopProduct } from "../../api";
 import { useEffect, useState, type ReactNode } from "react";
@@ -341,6 +342,7 @@ export function ResourceEditor({
   const [botPane, setBotPane] = useState<"permissions" | "broadcasts" | "replies" | "connection">("permissions");
   const [bot, setBot] = useState<BotSettings>(() => ({ ...defaultBotSettings, ...(value?.bot ?? {}) }));
   const changeBot = (patch: Partial<BotSettings>) => setBot((current) => ({ ...current, ...patch }));
+  const [qqOfficialSecret, setQqOfficialSecret] = useState("");
   const [botToken, setBotToken] = useState<string | null>(null);
   const doors = shopResources.filter((m) => m.ttlockLockId).map((m) => ({ id: m.id, name: m.name }));
 
@@ -682,6 +684,16 @@ export function ResourceEditor({
           setPane("hinata_io");
           throw new Error(t("请先签发设备令牌，或改为外部中继。"));
         }
+        if (caps.bot && bot.qqOfficial && !bot.qqOfficial.appId.trim()) {
+          setPane("bot");
+          setBotPane("connection");
+          throw new Error(t("请填写 QQ 官方机器人 AppID"));
+        }
+        if (caps.bot && bot.qqOfficial && !live?.hasQqOfficialSecret && !qqOfficialSecret.trim()) {
+          setPane("bot");
+          setBotPane("connection");
+          throw new Error(t("请填写 QQ 官方机器人 AppSecret"));
+        }
         const saved = await api<{ machine: Resource }>(`/api/v1/merchant/machines${value ? `/${value.id}` : ""}`, {
           method: value ? "PATCH" : "POST",
           body: JSON.stringify({
@@ -700,7 +712,21 @@ export function ResourceEditor({
                 }
               : null,
             shop: caps.shop ? { products } : null,
-            bot: caps.bot ? bot : null,
+            bot: caps.bot
+              ? {
+                  ...bot,
+                  qqOfficial: bot.qqOfficial?.appId.trim()
+                    ? {
+                        appId: bot.qqOfficial.appId.trim(),
+                        sandbox: !!bot.qqOfficial.sandbox,
+                        richMessages: bot.qqOfficial.richMessages !== false,
+                        welcomeEnabled: bot.qqOfficial.welcomeEnabled !== false,
+                      }
+                    : null,
+                }
+              : null,
+            ...(caps.bot && bot.qqOfficial && qqOfficialSecret.trim() ? { qqOfficialSecret: qqOfficialSecret.trim() } : {}),
+            ...(caps.bot && !bot.qqOfficial && live?.hasQqOfficialSecret ? { qqOfficialSecret: null } : {}),
             ...(caps.bot && intent === "rotate-bot" ? { rotateBotToken: true } : {}),
             resourceGroupId: groupId,
             pricingConfigOverrideId: overrideId || null,
@@ -1946,6 +1972,64 @@ export function ResourceEditor({
                 </p>
               )}
             </fieldset>
+            <details className="rounded-xl border border-ink/10 bg-panel p-3.5">
+              <summary className="cursor-pointer text-sm font-medium text-ink">
+                {t("命令名称与别名（自定义中文主命令，自动同步到 QQ / 指令面板）")}
+              </summary>
+              <p className="mt-1.5 text-xs text-ink/55">
+                {t("留空使用默认中文名；英文规范名与内置常用别名始终保留可用。修改并保存后，在「接入凭据」点「同步指令面板到 QQ」即可生效。")}
+              </p>
+              <div className="mt-3 grid gap-2">
+                {BOT_COMMAND_CATALOG.filter((entry) => entry.panel).map((entry) => {
+                  const current = bot.commandAliases?.[entry.id];
+                  const updateAlias = (patch: { label?: string; aliases?: string[] }) => {
+                    const nextMap: BotCommandAliasMap = { ...(bot.commandAliases ?? {}) };
+                    const merged = { ...(current ?? {}), ...patch };
+                    const cleanLabel = merged.label?.trim().replace(/^\/+/, "");
+                    const cleanAliases = (merged.aliases ?? [])
+                      .map((s) => s.trim().replace(/^\/+/, ""))
+                      .filter(Boolean);
+                    if (!cleanLabel && cleanAliases.length === 0) {
+                      delete nextMap[entry.id];
+                    } else {
+                      nextMap[entry.id] = {
+                        ...(cleanLabel ? { label: cleanLabel } : {}),
+                        ...(cleanAliases.length > 0 ? { aliases: cleanAliases } : {}),
+                      };
+                    }
+                    changeBot({ commandAliases: nextMap });
+                  };
+                  return (
+                    <div
+                      key={entry.id}
+                      className="grid grid-cols-1 gap-1.5 rounded-lg border border-ink/[0.07] bg-ink/[0.015] p-2 sm:grid-cols-[120px_130px_1fr] sm:items-center"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-xs font-medium text-ink/80">/{entry.defaultLabel}</div>
+                        <div className="truncate text-[11px] text-ink/50">{entry.id} · {entry.desc}</div>
+                      </div>
+                      <input
+                        className={input}
+                        placeholder={entry.defaultLabel}
+                        maxLength={12}
+                        value={current?.label ?? ""}
+                        onChange={(e) => updateAlias({ label: e.target.value })}
+                      />
+                      <input
+                        className={input}
+                        placeholder={t("额外别名，用逗号分隔（如：签到, 上机）")}
+                        value={(current?.aliases ?? []).join(", ")}
+                        onChange={(e) =>
+                          updateAlias({
+                            aliases: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+                          })
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
             </div>
           </div>
           <div hidden={botPane !== "broadcasts"}>
@@ -1985,7 +2069,17 @@ export function ResourceEditor({
             />
           </div>
           <div hidden={botPane !== "connection"}>
-            <BotTokenPanel live={live} hasBotToken={!!live?.hasBotToken} />
+            <BotTokenPanel
+              live={live}
+              hasBotToken={!!live?.hasBotToken}
+              qqOfficial={bot.qqOfficial ?? null}
+              onChangeQqOfficial={(qqOfficial) => {
+                changeBot({ qqOfficial });
+                if (!qqOfficial) setQqOfficialSecret("");
+              }}
+              qqOfficialSecret={qqOfficialSecret}
+              onChangeQqOfficialSecret={setQqOfficialSecret}
+            />
           </div>
         </CapabilityPane>
       )}
@@ -2220,38 +2314,199 @@ function EdgeTokenPanel({
 }
 
 function BotTokenPanel({
-  live: _live,
+  live,
   hasBotToken,
+  qqOfficial,
+  onChangeQqOfficial,
+  qqOfficialSecret,
+  onChangeQqOfficialSecret,
 }: {
   live: Resource | null;
   hasBotToken: boolean;
+  qqOfficial: {
+    appId: string;
+    sandbox?: boolean;
+    richMessages?: boolean;
+    welcomeEnabled?: boolean;
+    knownGroups?: Array<{ groupOpenId: string; joinedAt: string; rejectProactive?: boolean }>;
+  } | null;
+  onChangeQqOfficial: (
+    next: {
+      appId: string;
+      sandbox?: boolean;
+      richMessages?: boolean;
+      welcomeEnabled?: boolean;
+      knownGroups?: Array<{ groupOpenId: string; joinedAt: string; rejectProactive?: boolean }>;
+    } | null,
+  ) => void;
+  qqOfficialSecret: string;
+  onChangeQqOfficialSecret: (value: string) => void;
 }) {
   const { t } = useI18n();
+  const [syncingPanels, setSyncingPanels] = useState(false);
+  const [syncPanelsNotice, setSyncPanelsNotice] = useState<string | null>(null);
+  const qqEnabled = qqOfficial !== null;
+  const hasQqSecret = !!live?.hasQqOfficialSecret;
+
+  async function handleSyncQqPanels() {
+    if (!live) return;
+    setSyncingPanels(true);
+    setSyncPanelsNotice(null);
+    try {
+      await api(`/api/v1/merchant/machines/${encodeURIComponent(live.id)}/qq-bot/sync-commands`, {
+        method: "POST",
+      });
+      setSyncPanelsNotice(t("已同步单聊与群聊指令面板到 QQ 开放平台"));
+    } catch (error) {
+      setSyncPanelsNotice(error instanceof Error ? error.message : t("同步指令面板失败"));
+    } finally {
+      setSyncingPanels(false);
+    }
+  }
   return (
-    <div className="bill-entry !mb-0 grid gap-3">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-ink/60">{t("接入凭据")}</span>
-        <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
-          {t(hasBotToken ? "已签发" : "未签发")}
-        </span>
-      </div>
-      <p className="text-xs leading-relaxed text-ink/60">
-        {t("凭据自己指明店铺，Koishi 里只需要接口地址和凭据。")}
-      </p>
-      {hasBotToken ? (
-        <RotateTokenConfirm
-          label="轮换 Bot 凭据"
-          warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
-        >
-          <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
-            {t("确认轮换 Bot 凭据")}
+    <div className="grid gap-4">
+      <div className="bill-entry !mb-0 grid gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-ink/60">{t("接入凭据（Koishi）")}</span>
+          <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
+            {t(hasBotToken ? "已签发" : "未签发")}
+          </span>
+        </div>
+        <p className="text-xs leading-relaxed text-ink/60">
+          {t("凭据自己指明店铺，Koishi 里只需要接口地址和凭据。")}
+        </p>
+        {hasBotToken ? (
+          <RotateTokenConfirm
+            label="轮换 Bot 凭据"
+            warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
+          >
+            <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
+              {t("确认轮换 Bot 凭据")}
+            </button>
+          </RotateTokenConfirm>
+        ) : (
+          <button type="submit" name="intent" value="rotate-bot" className={`${compactActionBtn} justify-self-start`}>
+            {t("签发 Bot 凭据")}
           </button>
-        </RotateTokenConfirm>
-      ) : (
-        <button type="submit" name="intent" value="rotate-bot" className={`${compactActionBtn} justify-self-start`}>
-          {t("签发 Bot 凭据")}
-        </button>
-      )}
+        )}
+      </div>
+
+      <fieldset className="bill-entry !mb-0 grid gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <legend className="text-sm font-medium">{t("QQ 官方机器人（Webhook）")}</legend>
+          <span className={`${statusPill} ${qqEnabled && hasQqSecret ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
+            {t(qqEnabled && hasQqSecret ? "已配置" : qqEnabled ? "待保存" : "未启用")}
+          </span>
+        </div>
+        <p className="text-xs leading-relaxed text-ink/60">
+          {t("通过 QQ 开放平台 HTTP Webhook 接收事件并用 OpenAPI 回复，无需 WebSocket 长连接，不消耗 DO 额度。")}
+        </p>
+        <label className={toggleRowClass}>
+          <input
+            type="checkbox"
+            checked={qqEnabled}
+            onChange={(e) => onChangeQqOfficial(e.target.checked ? { appId: "", sandbox: false } : null)}
+          />
+          <span>{t("启用 QQ 官方机器人 Webhook")}</span>
+        </label>
+        {qqEnabled && (
+          <div className="grid gap-3 pt-1">
+            <Field label="AppID">
+              <input
+                className={input}
+                placeholder={t("在 QQ 开放平台「开发设置」中获取")}
+                value={qqOfficial.appId}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, appId: e.target.value })}
+              />
+            </Field>
+            <Field label={hasQqSecret ? "AppSecret（已保存，留空不修改）" : "AppSecret（机器人密钥）"}>
+              <input
+                className={input}
+                type="password"
+                autoComplete="new-password"
+                placeholder={t(hasQqSecret ? "留空保持当前已保存密钥" : "输入机器人 AppSecret")}
+                value={qqOfficialSecret}
+                onChange={(e) => onChangeQqOfficialSecret(e.target.value)}
+              />
+            </Field>
+            <label className={toggleRowClass}>
+              <input
+                type="checkbox"
+                checked={qqOfficial.richMessages !== false}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, richMessages: e.target.checked })}
+              />
+              <span>{t("启用 Markdown 卡片与气泡交互按钮（无按钮权限时自动降级）")}</span>
+            </label>
+            <label className={toggleRowClass}>
+              <input
+                type="checkbox"
+                checked={qqOfficial.welcomeEnabled !== false}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, welcomeEnabled: e.target.checked })}
+              />
+              <span>{t("进群 / 加好友时自动发送欢迎引导")}</span>
+            </label>
+            <label className={toggleRowClass}>
+              <input
+                type="checkbox"
+                checked={!!qqOfficial.sandbox}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, sandbox: e.target.checked })}
+              />
+              <span>{t("使用沙箱环境（sandbox.api.sgroup.qq.com）")}</span>
+            </label>
+            {qqOfficial.knownGroups && qqOfficial.knownGroups.length > 0 && (
+              <div className="grid gap-1.5">
+                <span className="text-xs text-ink/60">{t("已自动收录的 QQ 群（可直接复制到播报组）")}</span>
+                <div className="grid gap-1">
+                  {qqOfficial.knownGroups.map((g) => {
+                    const dest = `qqbot:${g.groupOpenId}`;
+                    return (
+                      <div key={g.groupOpenId} className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-1.5">
+                        <div className="min-w-0 flex-1">
+                          <code className="block truncate font-mono text-xs text-ink/75">{dest}</code>
+                          {g.rejectProactive && (
+                            <span className="text-[11px] text-coral">{t("该群已关闭机器人主动消息推送")}</span>
+                          )}
+                        </div>
+                        <CopyButton value={dest} label="复制" />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {live?.qqOfficialWebhookUrl ? (
+              <div className="grid gap-2">
+                <div className="grid gap-1.5">
+                  <span className="text-xs text-ink/60">{t("Webhook 回调地址（填到 QQ 开放平台 → 开发设置 → 事件订阅）")}</span>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-1.5">
+                    <code className="min-w-0 flex-1 break-all font-mono text-xs text-ink/70">{live.qqOfficialWebhookUrl}</code>
+                    <CopyButton value={live.qqOfficialWebhookUrl} label="复制" />
+                  </div>
+                </div>
+                {hasQqSecret && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={syncingPanels}
+                      onClick={handleSyncQqPanels}
+                      className={compactActionBtn}
+                    >
+                      {t(syncingPanels ? "正在同步指令面板…" : "同步指令面板到 QQ")}
+                    </button>
+                    {syncPanelsNotice && (
+                      <span className="text-xs text-ink/65">{syncPanelsNotice}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-ink/55">
+                {t("填写 AppID 和 AppSecret 并点击「保存」后，这里会生成可直接复制的 Webhook 回调地址。")}
+              </p>
+            )}
+          </div>
+        )}
+      </fieldset>
     </div>
   );
 }

@@ -194,6 +194,111 @@ export function receiptMessage(view: R, options: { title: string; preview: boole
   return done();
 }
 
+/**
+ * Rich Markdown version of `receiptMessage`, preserving full timestamps, time zone,
+ * per-session intervals, cap windows, adjustments, and before/after wallet balance.
+ */
+export function receiptMarkdown(
+  view: R,
+  options: { shopName: string; title: string; preview: boolean; currency: string; timeZone: string; now?: Date },
+): string {
+  const { currency, preview: isPreview } = options;
+  const time = clock(options.timeZone);
+  const preview = view.settlementPreview ?? {};
+  const sessions = (view.sessionPreviews ?? []) as R[];
+  const checkoutAdjustments = (view.checkoutAdjustments ?? []) as R[];
+  const capAdjustments = (view.pricingCapAdjustments ?? []) as R[];
+  const balanceBefore = toNumber(view.wallet?.balanceBefore);
+  const balanceAfter = toNumber(view.wallet?.balanceAfter);
+  const nowIso = (options.now ?? new Date()).toISOString();
+
+  const header = `### ${isPreview ? "🧾" : "✅"} ${options.shopName} · ${options.title}`;
+  const charged = sessions.some((session) => toNumber(session.total) !== 0);
+  const adjusted = checkoutAdjustments.some((adjustment) => toNumber(adjustment.amount) !== 0)
+    || sessions.some((session) => ((session.adjustments ?? []) as R[]).some((adjustment) => toNumber(adjustment.amount) !== 0));
+
+  if (!charged && !adjusted) {
+    return [
+      header,
+      `> **本次未产生费用**`,
+      `- 当前余额：**${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}**`,
+    ].join("\n");
+  }
+
+  const valid = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+  const ends = (session: R) => session.endedAt || (session.status === "active" ? preview.previewedAt : null);
+  const starts = sessions.map((session) => session.startedAt).filter(valid) as string[];
+  const endings = sessions.map(ends).filter(valid) as string[];
+
+  const isOverride = (adjustment: R) => String(adjustment?.source ?? "").startsWith("staff.override:");
+  const shown = checkoutAdjustments.filter((adjustment) => toNumber(adjustment.amount) !== 0 && !isOverride(adjustment));
+  const cappedTotal = Math.max(0, toNumber(preview.subtotal) + capAdjustments.reduce((sum, adjustment) => sum + toNumber(adjustment.amount), 0));
+  const finalPrice = adjusted ? toNumber(preview.total) : cappedTotal;
+
+  const lines: string[] = [header];
+  const quoteLines: string[] = [
+    `> **${isPreview ? "预计合计" : "本次实付"}：${amount(finalPrice)} ${currency}**` +
+      (cappedTotal !== finalPrice ? `（计费总价 ${amount(cappedTotal)} ${currency}）` : ""),
+  ];
+  if (starts.length) {
+    const start = starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b));
+    const end = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : nowIso;
+    const tz = [...new Set([time.offset(start), time.offset(end)])].join(" / ");
+    quoteLines.push(`> ⏰ 游玩时间：**${time.hm(start)}–${time.hm(end)}**（${tz}）`);
+  }
+  lines.push(...quoteLines);
+
+  if (sessions.length) {
+    lines.push("", "**计费明细**");
+    for (const session of sessions) {
+      const label = session.label === "entry" ? DEFAULT_PLAN_LABEL : session.label || "计时区间";
+      const end = valid(session.endedAt) ? session.endedAt : session.status === "active" ? (preview.previewedAt ?? nowIso) : null;
+      if (valid(session.startedAt) && end) {
+        const minutes = Math.floor((Date.parse(end) - Date.parse(session.startedAt)) / 60_000);
+        lines.push(`- **${label}** · ${time.hm(session.startedAt)}–${time.hm(end)}（${duration(minutes)}）· **${amount(session.total)} ${currency}**`);
+      } else if (valid(session.startedAt)) {
+        lines.push(`- **${label}** · 入场 ${time.hm(session.startedAt)}（${(session.status ?? "active") === "active" ? "计费中" : "已关闭"}）`);
+      } else {
+        lines.push(`- **${label}** · **${amount(session.total)} ${currency}**`);
+      }
+      for (const adjustment of (session.adjustments ?? []) as R[]) {
+        if (toNumber(adjustment.amount) === 0) continue;
+        lines.push(`  - ${adjustment.label || adjustment.source || "优惠"}：${amount(adjustment.amount)} ${currency}`);
+      }
+    }
+  }
+
+  const capped = ((view.globalCapWindows ?? []) as R[]).filter((window) => toNumber(window.currentAmount) !== toNumber(window.amountApplied));
+  if (capped.length) {
+    lines.push("", "**封顶优惠**");
+    for (const window of capped) {
+      const label = window.ruleLabel || "封顶时段";
+      const dated = valid(window.windowStartedAt) ? `${time.md(window.windowStartedAt)} ${label}` : label;
+      const details = [`上限 ${amount(window.priceCap)}`, ...(toNumber(window.paidBefore) > 0 ? [`已计 ${amount(window.paidBefore)}`] : [])];
+      lines.push(`- ${dated}：${amount(window.currentAmount)} → **${amount(window.amountApplied)} ${currency}**（${details.join("，")}）`);
+    }
+  }
+
+  if (shown.length) {
+    lines.push("", "**优惠与调整**");
+    for (const adjustment of shown) {
+      lines.push(`- ${adjustment.label || adjustment.source || "优惠"}：${amount(adjustment.amount)} ${currency}`);
+    }
+  }
+
+  lines.push("", "**余额变动**");
+  if (isPreview) {
+    lines.push(`- 当前余额：**${amount(balanceBefore)} ${currency}**`);
+    lines.push(balanceAfter >= 0
+      ? `- 预计结账后余额：**${amount(balanceAfter)} ${currency}**`
+      : `- 预计结账后余额：**余额不足（还差 ${amount(-balanceAfter)} ${currency}）**`);
+  } else {
+    lines.push(`- 扣款后余额：**${amount(balanceAfter)} ${currency}**`);
+  }
+
+  return lines.join("\n");
+}
+
 /* ------------------------------ the player -------------------------------- */
 
 /** Paid and free money together, then each. */

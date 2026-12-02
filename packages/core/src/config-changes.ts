@@ -251,6 +251,8 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   staffCommands: "店员命令",
   doorResourceId: "门锁资源",
   idleReminderMinutes: "闲置提醒分钟数",
+  commandAliases: "命令别名",
+  qqOfficial: "QQ 官方机器人",
   programs: "游戏程序",
   defaultProgram: "默认程序",
   allowedRoots: "允许目录",

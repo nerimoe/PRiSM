@@ -68,6 +68,8 @@ import {
   announceGroupSchema,
   botReplyTemplatesSchema,
   capabilities,
+  botCommandAliasesSchema,
+  qqOfficialBotConfigSchema,
   replyGroupSchema,
   validateCapabilitySet,
   type BotConfig,
@@ -104,6 +106,7 @@ import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
 import { botTokenRelease, botTokenRevocation } from "../../resources/bot.js";
+import { QqBotApiError, QqBotOpenApiClient, loadQqOfficialBotByPublicId, syncQqBotCommandPanels } from "../../resources/qq-official-bot.js";
 
 /** Restore pre-fork merchant machine discovery and audit-history contracts. */
 export const merchantResourceRouter = new Hono<AppBindings>();
@@ -256,6 +259,10 @@ async function presentResource(
     hasBotToken: !!botToken,
     botLastUsedAt: botToken?.last_used_at ?? null,
     botOnline: null as boolean | null,
+    hasQqOfficialSecret: !!device.capabilities.get("bot")?.secretNames.has("qqOfficialSecret"),
+    qqOfficialWebhookUrl: botConfig?.qqOfficial
+      ? `${(c.env.APP_ORIGIN || new URL(c.req.url).origin).replace(/\/+$/, "")}/integration/qq-bot/${encodeURIComponent(device.publicId)}`
+      : null,
     // Coin is a capability of its own: picks a button in `keys` plus limits & optional GPIO feedback.
     coin: coin ?? null,
     coinKeyId: coin?.keyId ?? null,
@@ -1065,7 +1072,9 @@ const machineInput = z.object({
     doorPasswordOnEntry: z.boolean().optional(),
     idleReminderMinutes: z.number().int().min(0).max(120).optional(),
     announceGroups: z.array(announceGroupSchema).max(10).optional(),
+    qqOfficial: qqOfficialBotConfigSchema.nullable().optional(),
   }).strict().nullable().optional(),
+  qqOfficialSecret: z.string().min(1).max(256).nullable().optional(),
   rotateBotToken: z.boolean().optional(),
   resourceGroupId: z.string().min(1).nullable().optional(),
   pricingConfigOverrideId: z.string().min(1).nullable().optional(),
@@ -1601,7 +1610,9 @@ async function nextBot(
     if (before) effects.push(await botTokenRelease(c.env.DB, shopId, before.tokenId, machineId, now));
     return { effects, token: null as string | null };
   }
-  if (body.bot === undefined && !body.rotateBotToken) return { effects, token: null as string | null };
+  if (body.bot === undefined && !body.rotateBotToken && body.qqOfficialSecret === undefined) {
+    return { effects, token: null as string | null };
+  }
   if (!before && body.bot === undefined) return { effects, token: null as string | null };
   if (body.bot?.doorResourceId) {
     const door = await c.env.DB.prepare(
@@ -1619,8 +1630,31 @@ async function nextBot(
       label: name, role: "integration", token_prefix: "prism_integration", token_hash: await sha256Hex(token), status: "active",
     }));
   }
-  const config = capabilities.bot.config.parse({ ...before, ...body.bot, tokenId });
-  next.set("bot", { config, secrets: {}, credentialHash: null });
+  const mergedQqOfficial =
+    body.bot?.qqOfficial === undefined
+      ? before?.qqOfficial
+      : body.bot.qqOfficial === null
+        ? null
+        : {
+            ...body.bot.qqOfficial,
+            knownGroups:
+              body.bot.qqOfficial.knownGroups?.length
+                ? body.bot.qqOfficial.knownGroups
+                : before?.qqOfficial?.knownGroups ?? [],
+          };
+  const config = capabilities.bot.config.parse({
+    ...before,
+    ...body.bot,
+    ...(mergedQqOfficial !== undefined ? { qqOfficial: mergedQqOfficial } : {}),
+    tokenId,
+  });
+  const secrets: Record<string, string> = { ...(stored.get("bot")?.secrets ?? {}) };
+  if (config.qqOfficial == null || body.qqOfficialSecret === null) {
+    delete secrets.qqOfficialSecret;
+  } else if (typeof body.qqOfficialSecret === "string") {
+    secrets.qqOfficialSecret = await encryptSecret(body.qqOfficialSecret, encryptionKey(c));
+  }
+  next.set("bot", { config, secrets, credentialHash: null });
   return { effects, token };
 }
 
@@ -1824,4 +1858,37 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
   notifyBotsChangedAfter(c, machine.shop_id);
   afterHaChange(c, machine.shop_id);
   return c.json({ ok: true });
+});
+
+merchantResourceRouter.post("/machines/:id/qq-bot/sync-commands", async (c) => {
+  const user = requireUser(c);
+  const id = c.req.param("id");
+  const machine = await c.env.DB.prepare("SELECT shop_id, public_id FROM machines WHERE id=?")
+    .bind(id)
+    .first<{ shop_id: string; public_id: string }>();
+  if (!machine) jsonError(404, "没有找到这个资源", "DEVICE_NOT_FOUND");
+  await assertResourceShop(c, user, machine.shop_id);
+  if (!(await canConfigureResource(c, user, machine.shop_id))) {
+    jsonError(403, "需要店铺管理员权限才能同步指令面板", "FORBIDDEN");
+  }
+  const loaded = await loadQqOfficialBotByPublicId(c.env.DB, machine.public_id, encryptionKey(c));
+  if (!loaded) jsonError(400, "请先保存 QQ 官方机器人的 AppID 和 AppSecret", "QQ_BOT_NOT_CONFIGURED");
+  const client = new QqBotOpenApiClient({
+    appId: loaded.qqOfficial.appId,
+    clientSecret: loaded.clientSecret,
+    sandbox: loaded.qqOfficial.sandbox,
+  });
+  try {
+    const panels = await syncQqBotCommandPanels(client, {
+      playerCommands: loaded.bot.config.playerCommands,
+      powerOffStaffOnly: loaded.bot.config.powerOffStaffOnly,
+      commandAliases: loaded.bot.config.commandAliases,
+    });
+    return c.json({ panels });
+  } catch (error) {
+    if (error instanceof QqBotApiError) {
+      jsonError(502, `同步 QQ 指令面板失败：${error.message}`, "QQ_BOT_API_ERROR");
+    }
+    throw error;
+  }
 });
