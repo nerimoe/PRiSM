@@ -1,7 +1,7 @@
 import { BOT_COMMAND_CATALOG, type BotCommandAliasMap } from "@prism/core";
 import { ShopProductsEditor } from "./ShopProductsEditor";
 import type { ShopProduct } from "../../api";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   AirVent,
@@ -2345,7 +2345,9 @@ function BotTokenPanel({
   const { t } = useI18n();
   const [syncingPanels, setSyncingPanels] = useState(false);
   const [syncPanelsNotice, setSyncPanelsNotice] = useState<string | null>(null);
-  const qqEnabled = qqOfficial !== null;
+  const lastQqRef = useRef<typeof qqOfficial>(qqOfficial);
+  if (qqOfficial) lastQqRef.current = qqOfficial;
+  const mode: "koishi" | "qq" = qqOfficial !== null ? "qq" : "koishi";
   const hasQqSecret = !!live?.hasQqOfficialSecret;
 
   async function handleSyncQqPanels() {
@@ -2365,58 +2367,82 @@ function BotTokenPanel({
   }
   return (
     <div className="grid gap-4">
-      <div className="bill-entry !mb-0 grid gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-ink/60">{t("接入凭据（Koishi）")}</span>
-          <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
-            {t(hasBotToken ? "已签发" : "未签发")}
-          </span>
+      <fieldset className="bill-entry !mb-0 grid gap-2.5">
+        <legend className="mb-0.5 text-sm font-medium">{t("接入方式（二选一）")}</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className={`${optionCardClass(mode === "qq")} !items-start`}>
+            <input
+              type="radio"
+              name="bot-connection-mode"
+              className="mt-0.5"
+              checked={mode === "qq"}
+              onChange={() => onChangeQqOfficial(lastQqRef.current ?? { appId: "", sandbox: false })}
+            />
+            <span className="grid gap-0.5">
+              <span className="font-medium text-ink">{t("QQ 官方机器人")}</span>
+              <span className="text-xs text-ink/55">{t("直连 QQ 开放平台，无需部署 Koishi")}</span>
+            </span>
+          </label>
+          <label className={`${optionCardClass(mode === "koishi")} !items-start`}>
+            <input
+              type="radio"
+              name="bot-connection-mode"
+              className="mt-0.5"
+              checked={mode === "koishi"}
+              onChange={() => onChangeQqOfficial(null)}
+            />
+            <span className="grid gap-0.5">
+              <span className="font-medium text-ink">{t("Koishi 插件")}</span>
+              <span className="text-xs text-ink/55">{t("通过自建 Koishi 接入，支持 OneBot 等平台")}</span>
+            </span>
+          </label>
         </div>
-        <p className="text-xs leading-relaxed text-ink/60">
-          {t("凭据自己指明店铺，Koishi 里只需要接口地址和凭据。")}
-        </p>
-        {hasBotToken ? (
-          <RotateTokenConfirm
-            label="轮换 Bot 凭据"
-            warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
-          >
-            <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
-              {t("确认轮换 Bot 凭据")}
-            </button>
-          </RotateTokenConfirm>
-        ) : (
-          <button type="submit" name="intent" value="rotate-bot" className={`${compactActionBtn} justify-self-start`}>
-            {t("签发 Bot 凭据")}
-          </button>
-        )}
-      </div>
+      </fieldset>
 
-      <fieldset className="bill-entry !mb-0 grid gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <legend className="text-sm font-medium">{t("QQ 官方机器人")}</legend>
-          <span className={`${statusPill} ${qqEnabled && hasQqSecret ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
-            {t(qqEnabled && hasQqSecret ? "已配置" : qqEnabled ? "待保存" : "未启用")}
-          </span>
+      {mode === "koishi" ? (
+        <div className="bill-entry !mb-0 grid gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium text-ink">{t("Koishi 接入凭据")}</span>
+            <span className={`${statusPill} ${hasBotToken ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
+              {t(hasBotToken ? "已签发" : "未签发")}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-ink/60">
+            {t("凭据自己指明店铺，Koishi 里只需要接口地址和凭据。")}
+          </p>
+          {hasBotToken ? (
+            <RotateTokenConfirm
+              label="轮换 Bot 凭据"
+              warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
+            >
+              <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
+                {t("确认轮换 Bot 凭据")}
+              </button>
+            </RotateTokenConfirm>
+          ) : (
+            <button type="submit" name="intent" value="rotate-bot" className={`${compactActionBtn} justify-self-start`}>
+              {t("签发 Bot 凭据")}
+            </button>
+          )}
         </div>
-        <p className="text-xs leading-relaxed text-ink/60">
-          {t("直接接入 QQ 开放平台官方机器人，无需额外部署 Koishi；保存后把回调地址填到 QQ 开放平台即可使用。")}
-        </p>
-        <label className={toggleRowClass}>
-          <input
-            type="checkbox"
-            checked={qqEnabled}
-            onChange={(e) => onChangeQqOfficial(e.target.checked ? { appId: "", sandbox: false } : null)}
-          />
-          <span>{t("启用 QQ 官方机器人")}</span>
-        </label>
-        {qqEnabled && (
+      ) : (
+        <fieldset className="bill-entry !mb-0 grid gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <legend className="text-sm font-medium">{t("QQ 官方机器人配置")}</legend>
+            <span className={`${statusPill} ${hasQqSecret ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
+              {t(hasQqSecret ? "已配置" : "待保存")}
+            </span>
+          </div>
+          <p className="text-xs leading-relaxed text-ink/60">
+            {t("填写 QQ 开放平台的 AppID 与 AppSecret，保存后将回调地址填入 QQ 开放平台即可使用。")}
+          </p>
           <div className="grid gap-3 pt-1">
             <Field label="AppID">
               <input
                 className={input}
                 placeholder={t("在 QQ 开放平台「开发设置」中获取")}
-                value={qqOfficial.appId}
-                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, appId: e.target.value })}
+                value={qqOfficial!.appId}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial!, appId: e.target.value })}
               />
             </Field>
             <Field label={hasQqSecret ? "AppSecret（已保存，留空不修改）" : "AppSecret（机器人密钥）"}>
@@ -2432,32 +2458,32 @@ function BotTokenPanel({
             <label className={toggleRowClass}>
               <input
                 type="checkbox"
-                checked={qqOfficial.richMessages !== false}
-                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, richMessages: e.target.checked })}
+                checked={qqOfficial!.richMessages !== false}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial!, richMessages: e.target.checked })}
               />
               <span>{t("启用 Markdown 卡片与气泡交互按钮（无按钮权限时自动降级）")}</span>
             </label>
             <label className={toggleRowClass}>
               <input
                 type="checkbox"
-                checked={qqOfficial.welcomeEnabled !== false}
-                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, welcomeEnabled: e.target.checked })}
+                checked={qqOfficial!.welcomeEnabled !== false}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial!, welcomeEnabled: e.target.checked })}
               />
               <span>{t("进群 / 加好友时自动发送欢迎引导")}</span>
             </label>
             <label className={toggleRowClass}>
               <input
                 type="checkbox"
-                checked={!!qqOfficial.sandbox}
-                onChange={(e) => onChangeQqOfficial({ ...qqOfficial, sandbox: e.target.checked })}
+                checked={!!qqOfficial!.sandbox}
+                onChange={(e) => onChangeQqOfficial({ ...qqOfficial!, sandbox: e.target.checked })}
               />
               <span>{t("使用沙箱环境（仅用于 QQ 开放平台测试）")}</span>
             </label>
-            {qqOfficial.knownGroups && qqOfficial.knownGroups.length > 0 && (
+            {qqOfficial!.knownGroups && qqOfficial!.knownGroups.length > 0 && (
               <div className="grid gap-1.5">
                 <span className="text-xs text-ink/60">{t("已自动收录的 QQ 群（可直接复制到播报组）")}</span>
                 <div className="grid gap-1">
-                  {qqOfficial.knownGroups.map((g) => {
+                  {qqOfficial!.knownGroups.map((g) => {
                     const dest = `qqbot:${g.groupOpenId}`;
                     return (
                       <div key={g.groupOpenId} className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-1.5">
@@ -2505,8 +2531,8 @@ function BotTokenPanel({
               </p>
             )}
           </div>
-        )}
-      </fieldset>
+        </fieldset>
+      )}
     </div>
   );
 }
