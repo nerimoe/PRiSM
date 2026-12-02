@@ -15,6 +15,7 @@ import {
   BOT_COMMAND_CATALOG,
   announcementDeliveries,
   botCommandDisplayLabel,
+  botCommandPanelDesc,
   maskBotMessagePlayers,
   resolveBotCommand,
   type BotCommandAliasMap,
@@ -641,7 +642,7 @@ export function buildPrismQqPanelItems(
       return {
         type: "command" as const,
         name: `/${label}`,
-        desc: entry.desc.slice(0, 30),
+        desc: botCommandPanelDesc(entry),
         only_admin: onlyAdmin,
       };
     });

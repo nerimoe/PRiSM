@@ -493,8 +493,8 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(items.length).toBeLessThanOrEqual(20);
     expect(items.find((i) => i.name === "/上机")?.only_admin).toBe(true);
     expect(items.find((i) => i.name === "/猫粮")?.only_admin).toBe(false);
-    expect(items.find((i) => i.name === "/退场")?.only_admin).toBe(true);
-    expect(items.find((i) => i.name === "/设备")?.only_admin).toBe(false);
+    expect(items.find((i) => i.name === "/logout")?.only_admin).toBe(true);
+    expect(items.find((i) => i.name === "/show")?.only_admin).toBe(false);
 
     // Custom aliases and default Chinese names both resolve to the canonical runtime command
     expect(parseQqCommandText("/上机", undefined, { login: { label: "上机", aliases: ["开玩"] } })?.name).toBe("login");

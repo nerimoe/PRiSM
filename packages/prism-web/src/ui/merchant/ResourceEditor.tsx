@@ -1,4 +1,3 @@
-import { BOT_COMMAND_CATALOG, type BotCommandAliasMap } from "@prism/core";
 import { ShopProductsEditor } from "./ShopProductsEditor";
 import type { ShopProduct } from "../../api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -2002,73 +2001,15 @@ export function ResourceEditor({
             </div>
           </div>
           <div hidden={botPane !== "replies"}>
-            <div className="grid gap-4">
-              <details className="rounded-xl border border-ink/10 bg-panel p-3.5">
-                <summary className="cursor-pointer text-sm font-medium text-ink">
-                  {t("命令名称与别名（自定义中文主命令，自动同步到 QQ / 指令面板）")}
-                </summary>
-                <p className="mt-1.5 text-xs text-ink/55">
-                  {t("留空使用默认中文名；英文规范名与内置常用别名始终保留可用。修改并保存后，在「接入凭据」点「同步指令面板到 QQ」即可生效。")}
-                </p>
-                <div className="mt-3 grid gap-2">
-                  {BOT_COMMAND_CATALOG.filter((entry) => entry.panel).map((entry) => {
-                    const current = bot.commandAliases?.[entry.id];
-                    const updateAlias = (patch: { label?: string; aliases?: string[] }) => {
-                      const nextMap: BotCommandAliasMap = { ...(bot.commandAliases ?? {}) };
-                      const merged = { ...(current ?? {}), ...patch };
-                      const cleanLabel = merged.label?.trim().replace(/^\/+/, "");
-                      const cleanAliases = (merged.aliases ?? [])
-                        .map((s) => s.trim().replace(/^\/+/, ""))
-                        .filter(Boolean);
-                      if (!cleanLabel && cleanAliases.length === 0) {
-                        delete nextMap[entry.id];
-                      } else {
-                        nextMap[entry.id] = {
-                          ...(cleanLabel ? { label: cleanLabel } : {}),
-                          ...(cleanAliases.length > 0 ? { aliases: cleanAliases } : {}),
-                        };
-                      }
-                      changeBot({ commandAliases: nextMap });
-                    };
-                    return (
-                      <div
-                        key={entry.id}
-                        className="grid grid-cols-1 gap-1.5 rounded-lg border border-ink/[0.07] bg-ink/[0.015] p-2 sm:grid-cols-[120px_130px_1fr] sm:items-center"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-mono text-xs font-medium text-ink/80">/{entry.defaultLabel}</div>
-                          <div className="truncate text-[11px] text-ink/50">{entry.id} · {entry.desc}</div>
-                        </div>
-                        <input
-                          className={input}
-                          placeholder={entry.defaultLabel}
-                          maxLength={12}
-                          value={current?.label ?? ""}
-                          onChange={(e) => updateAlias({ label: e.target.value })}
-                        />
-                        <input
-                          className={input}
-                          placeholder={t("额外别名，用逗号分隔（如：签到, 上机）")}
-                          value={(current?.aliases ?? []).join(", ")}
-                          onChange={(e) =>
-                            updateAlias({
-                              aliases: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-                            })
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </details>
-              <BotReplyEditor
-                value={bot.replyTemplates ?? {}}
-                onChange={(replyTemplates) => changeBot({ replyTemplates })}
-                groups={bot.replyGroups ?? []}
-                onGroupsChange={(replyGroups) => changeBot({ replyGroups })}
-                privacyModeEnabled={privacyModeEnabled}
-              />
-            </div>
+            <BotReplyEditor
+              value={bot.replyTemplates ?? {}}
+              onChange={(replyTemplates) => changeBot({ replyTemplates })}
+              groups={bot.replyGroups ?? []}
+              onGroupsChange={(replyGroups) => changeBot({ replyGroups })}
+              commandAliases={bot.commandAliases ?? {}}
+              onCommandAliasesChange={(commandAliases) => changeBot({ commandAliases })}
+              privacyModeEnabled={privacyModeEnabled}
+            />
           </div>
           <div hidden={botPane !== "connection"}>
             <BotTokenPanel
