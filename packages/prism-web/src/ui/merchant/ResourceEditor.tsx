@@ -2393,13 +2393,13 @@ function BotTokenPanel({
 
       <fieldset className="bill-entry !mb-0 grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <legend className="text-sm font-medium">{t("QQ 官方机器人（Webhook）")}</legend>
+          <legend className="text-sm font-medium">{t("QQ 官方机器人")}</legend>
           <span className={`${statusPill} ${qqEnabled && hasQqSecret ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-ink/[0.05] text-ink/60"}`}>
             {t(qqEnabled && hasQqSecret ? "已配置" : qqEnabled ? "待保存" : "未启用")}
           </span>
         </div>
         <p className="text-xs leading-relaxed text-ink/60">
-          {t("通过 QQ 开放平台 HTTP Webhook 接收事件并用 OpenAPI 回复，无需 WebSocket 长连接，不消耗 DO 额度。")}
+          {t("直接接入 QQ 开放平台官方机器人，无需额外部署 Koishi；保存后把回调地址填到 QQ 开放平台即可使用。")}
         </p>
         <label className={toggleRowClass}>
           <input
@@ -2407,7 +2407,7 @@ function BotTokenPanel({
             checked={qqEnabled}
             onChange={(e) => onChangeQqOfficial(e.target.checked ? { appId: "", sandbox: false } : null)}
           />
-          <span>{t("启用 QQ 官方机器人 Webhook")}</span>
+          <span>{t("启用 QQ 官方机器人")}</span>
         </label>
         {qqEnabled && (
           <div className="grid gap-3 pt-1">
@@ -2451,7 +2451,7 @@ function BotTokenPanel({
                 checked={!!qqOfficial.sandbox}
                 onChange={(e) => onChangeQqOfficial({ ...qqOfficial, sandbox: e.target.checked })}
               />
-              <span>{t("使用沙箱环境（sandbox.api.sgroup.qq.com）")}</span>
+              <span>{t("使用沙箱环境（仅用于 QQ 开放平台测试）")}</span>
             </label>
             {qqOfficial.knownGroups && qqOfficial.knownGroups.length > 0 && (
               <div className="grid gap-1.5">
@@ -2477,7 +2477,7 @@ function BotTokenPanel({
             {live?.qqOfficialWebhookUrl ? (
               <div className="grid gap-2">
                 <div className="grid gap-1.5">
-                  <span className="text-xs text-ink/60">{t("Webhook 回调地址（填到 QQ 开放平台 → 开发设置 → 事件订阅）")}</span>
+                  <span className="text-xs text-ink/60">{t("回调地址（填到 QQ 开放平台 → 开发设置 → 事件订阅）")}</span>
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-1.5">
                     <code className="min-w-0 flex-1 break-all font-mono text-xs text-ink/70">{live.qqOfficialWebhookUrl}</code>
                     <CopyButton value={live.qqOfficialWebhookUrl} label="复制" />
@@ -2501,7 +2501,7 @@ function BotTokenPanel({
               </div>
             ) : (
               <p className="text-xs text-ink/55">
-                {t("填写 AppID 和 AppSecret 并点击「保存」后，这里会生成可直接复制的 Webhook 回调地址。")}
+                {t("填写 AppID 和 AppSecret 并点击「保存」后，这里会生成可直接复制的回调地址。")}
               </p>
             )}
           </div>

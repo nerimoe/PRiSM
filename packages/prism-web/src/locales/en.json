@@ -4319,15 +4319,15 @@
   "已同步单聊与群聊指令面板到 QQ 开放平台": "Synced direct and group command panels to QQ Open Platform",
   "同步指令面板失败": "Failed to sync command panel",
   "接入凭据（Koishi）": "Connection credentials (Koishi)",
-  "QQ 官方机器人（Webhook）": "QQ Official Bot (Webhook)",
-  "通过 QQ 开放平台 HTTP Webhook 接收事件并用 OpenAPI 回复，无需 WebSocket 长连接，不消耗 DO 额度。": "Receives events via QQ Open Platform HTTP Webhook and replies through OpenAPI—no persistent WebSocket or Durable Objects quota required.",
-  "启用 QQ 官方机器人 Webhook": "Enable QQ Official Bot Webhook",
+  "QQ 官方机器人": "QQ Official Bot",
+  "直接接入 QQ 开放平台官方机器人，无需额外部署 Koishi；保存后把回调地址填到 QQ 开放平台即可使用。": "Connect a QQ Open Platform official bot directly without deploying Koishi; save to generate the callback URL for QQ Open Platform.",
+  "启用 QQ 官方机器人": "Enable QQ Official Bot",
   "在 QQ 开放平台「开发设置」中获取": "Found in QQ Open Platform → Developer Settings",
   "启用 Markdown 卡片与气泡交互按钮（无按钮权限时自动降级）": "Enable Markdown cards & inline chat bubble buttons (auto-falls back if button permission is unavailable)",
   "进群 / 加好友时自动发送欢迎引导": "Automatically send a welcome guide when added to a group or friend",
-  "使用沙箱环境（sandbox.api.sgroup.qq.com）": "Use sandbox environment (sandbox.api.sgroup.qq.com)",
+  "使用沙箱环境（仅用于 QQ 开放平台测试）": "Use sandbox environment (for QQ Open Platform testing only)",
   "已自动收录的 QQ 群（可直接复制到播报组）": "Auto-discovered QQ groups (ready to copy into broadcast groups)",
   "该群已关闭机器人主动消息推送": "Proactive bot messages are muted in this group",
-  "Webhook 回调地址（填到 QQ 开放平台 → 开发设置 → 事件订阅）": "Webhook callback URL (paste into QQ Open Platform → Developer Settings → Event Subscriptions)",
-  "填写 AppID 和 AppSecret 并点击「保存」后，这里会生成可直接复制的 Webhook 回调地址。": "Enter AppID and AppSecret and click Save to generate a copyable Webhook callback URL here."
+  "回调地址（填到 QQ 开放平台 → 开发设置 → 事件订阅）": "Callback URL (paste into QQ Open Platform → Developer Settings → Event Subscriptions)",
+  "填写 AppID 和 AppSecret 并点击「保存」后，这里会生成可直接复制的回调地址。": "Enter AppID and AppSecret and click Save to generate a copyable callback URL here."
 }
