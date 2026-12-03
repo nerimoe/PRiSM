@@ -284,10 +284,16 @@ export async function listShopIdentityNameSources(
     }
   }
 
-  return [...byKey.values()].sort((a, b) => {
+  const discovered = [...byKey.values()].sort((a, b) => {
     if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
     if (a.scope === DEFAULT_IDENTITY_NAME_SCOPE) return 1;
     if (b.scope === DEFAULT_IDENTITY_NAME_SCOPE) return -1;
     return a.scope.localeCompare(b.scope);
   });
+
+  return [
+    ...discovered,
+    { provider: "*", scope: DEFAULT_IDENTITY_NAME_SCOPE },
+    { provider: "*", scope: "*" },
+  ];
 }

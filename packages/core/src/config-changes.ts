@@ -255,7 +255,6 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   commandAliases: "命令别名",
   qqOfficial: "QQ 官方机器人",
   sources: "名称引用来源",
-  fallbackToNickname: "昵称回退",
   programs: "游戏程序",
   defaultProgram: "默认程序",
   allowedRoots: "允许目录",

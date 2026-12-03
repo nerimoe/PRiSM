@@ -142,17 +142,18 @@ export type PlayerDisplayNameSource = {
 
 /**
  * Shop-level dynamic `defaultName` reference rule (`app_settings` key `player.display_name_rule`).
- * Stores NO copied name string — resolves a player's display name live by referencing
- * the configured identity provider + scope (with optional nickname fallback and PRiSM ID as final fallback).
+ * Stores NO copied name string — resolves a player's display name live by walking
+ * `sources` in priority order and falling back to the canonical PRiSM ID when none match.
  */
 export type PlayerDisplayNameRule = {
   sources: PlayerDisplayNameSource[];
-  fallbackToNickname: boolean;
 };
 
 export const DEFAULT_PLAYER_DISPLAY_NAME_RULE: PlayerDisplayNameRule = {
-  sources: [],
-  fallbackToNickname: true,
+  sources: [
+    { provider: "*", scope: DEFAULT_IDENTITY_NAME_SCOPE },
+    { provider: "*", scope: "*" },
+  ],
 };
 
 const MAX_DISPLAY_NAME_SOURCES = 20;
@@ -160,13 +161,15 @@ const PROVIDER_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 
 export function normalizePlayerDisplayNameRule(value: unknown): PlayerDisplayNameRule {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { sources: [], fallbackToNickname: true };
+    return { sources: DEFAULT_PLAYER_DISPLAY_NAME_RULE.sources.map((s) => ({ ...s })) };
   }
   const record = value as Record<string, unknown>;
-  const rawSources = Array.isArray(record.sources) ? record.sources : [];
+  if (!Array.isArray(record.sources)) {
+    return { sources: DEFAULT_PLAYER_DISPLAY_NAME_RULE.sources.map((s) => ({ ...s })) };
+  }
   const seen = new Set<string>();
   const sources: PlayerDisplayNameSource[] = [];
-  for (const item of rawSources) {
+  for (const item of record.sources) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
     const provider = typeof entry.provider === "string" ? entry.provider.trim().toLowerCase() : "";
@@ -180,8 +183,7 @@ export function normalizePlayerDisplayNameRule(value: unknown): PlayerDisplayNam
     sources.push({ provider, scope });
     if (sources.length >= MAX_DISPLAY_NAME_SOURCES) break;
   }
-  const fallbackToNickname = typeof record.fallbackToNickname === "boolean" ? record.fallbackToNickname : true;
-  return { sources, fallbackToNickname };
+  return { sources };
 }
 
 export type PlayerNameResolutionInput = {
@@ -199,8 +201,6 @@ export type PlayerDefaultNameMatch = {
   name: string;
   via:
     | { kind: "rule"; provider: string; scope: string }
-    | { kind: "fallback_nickname"; provider: string }
-    | { kind: "fallback_scoped"; provider: string; scope: string }
     | { kind: "prism_id" };
 };
 
@@ -225,12 +225,8 @@ function isPlatformIdentity(provider: string): boolean {
 
 /**
  * Resolve a player's display name dynamically by reference (no copied strings, no placeholder heuristics):
- * 1. Walk `rule.sources` in priority order (`{ provider, scope }`).
- * 2. When `rule.fallbackToNickname !== false`:
- *    a. `default` nickname of identities whose provider appears in `rule.sources` (in rule order).
- *    b. `default` nickname of any bound platform identity.
- *    c. First available scoped name of any bound platform identity.
- * 3. Final fallback: PRiSM ID (`playerId`).
+ * 1. Walk `rule.sources` in priority order (`{ provider, scope }`, supporting `*` wildcards).
+ * 2. Final fallback: canonical PRiSM ID (`playerId`).
  */
 export function resolvePlayerDefaultNameMatch(
   player: PlayerNameResolutionInput,
@@ -241,7 +237,6 @@ export function resolvePlayerDefaultNameMatch(
     .filter((id) => isPlatformIdentity(id.provider))
     .map((id) => ({ provider: id.provider, names: identityFlatNames(id) }));
 
-  // 1. Try explicit configured reference sources in order.
   for (const source of effective.sources) {
     for (const id of platformIds) {
       if (source.provider !== "*" && id.provider !== source.provider) continue;
@@ -257,27 +252,6 @@ export function resolvePlayerDefaultNameMatch(
     }
   }
 
-  // 2. Optional nickname fallback (prefer providers listed in rule.sources first).
-  if (effective.fallbackToNickname !== false) {
-    const preferredProviders = [...new Set(effective.sources.map((s) => s.provider).filter((p) => p !== "*"))];
-    for (const provider of preferredProviders) {
-      for (const id of platformIds) {
-        if (id.provider !== provider) continue;
-        const nick = id.names[DEFAULT_IDENTITY_NAME_SCOPE];
-        if (nick) return { name: nick, via: { kind: "fallback_nickname", provider: id.provider } };
-      }
-    }
-    for (const id of platformIds) {
-      const nick = id.names[DEFAULT_IDENTITY_NAME_SCOPE];
-      if (nick) return { name: nick, via: { kind: "fallback_nickname", provider: id.provider } };
-    }
-    for (const id of platformIds) {
-      const firstEntry = Object.entries(id.names)[0];
-      if (firstEntry) return { name: firstEntry[1], via: { kind: "fallback_scoped", provider: id.provider, scope: firstEntry[0] } };
-    }
-  }
-
-  // 3. Final fallback: canonical PRiSM ID.
   return { name: player.playerId, via: { kind: "prism_id" } };
 }
 

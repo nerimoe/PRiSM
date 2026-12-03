@@ -286,10 +286,12 @@ describe("what chat platforms call a shop's players", () => {
       { provider: "qqbot", subject: "QQ_B", names: { default: "QQ昵称B", "group:GRP_OTHER": "副群名片B" } },
     ]);
 
-    // Configure shop `player.display_name_rule`: prefer qqbot main group card -> nickname fallback -> PRiSM ID.
+    // Configure shop `player.display_name_rule`: prefer qqbot main group card -> any platform default nickname -> PRiSM ID.
     const rule = {
-      sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
-      fallbackToNickname: true,
+      sources: [
+        { provider: "qqbot", scope: "group:GRP_MAIN" },
+        { provider: "*", scope: "default" },
+      ],
     };
     sqlite.run(
       "INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
@@ -305,6 +307,8 @@ describe("what chat platforms call a shop's players", () => {
     expect(sources).toContainEqual({ provider: "qqbot", scope: "group:GRP_MAIN", label: "一号店大群" });
     expect(sources).toContainEqual({ provider: "qqbot", scope: "default" });
     expect(sources).toContainEqual({ provider: "onebot", scope: "default" });
+    expect(sources).toContainEqual({ provider: "*", scope: "default" });
+    expect(sources).toContainEqual({ provider: "*", scope: "*" });
 
     const queries = createSqlReadModels({ executor: createD1Executor(db, SHOP), now: () => new Date() });
     const enriched1 = (await withPrismAccountIdentities(db, SHOP, {
@@ -329,8 +333,8 @@ describe("what chat platforms call a shop's players", () => {
     })) as { players: Array<{ id: string; displayName: string; defaultName?: string }> };
     expect(enriched2.players[0]?.defaultName).toBe("主群新名片A");
 
-    // Pure `defaultName` helper: default rule (empty sources, fallbackToNickname=true) live-references
-    // identity nickname without reading stored display_name, and fallbackToNickname=false drops straight to PRiSM ID.
+    // Pure `defaultName` helper: default rule live-references identity nicknames,
+    // while a narrower `sources` list drops straight to PRiSM ID when unmatched.
     expect(
       defaultName({
         playerId: "p-b",
@@ -343,7 +347,7 @@ describe("what chat platforms call a shop's players", () => {
           playerId: "p-b",
           identities: [{ provider: "qqbot", names: { default: "QQ昵称B" } }],
         },
-        { sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }], fallbackToNickname: false },
+        { sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }] },
       ),
     ).toBe("p-b");
     expect(

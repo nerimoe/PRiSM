@@ -133,7 +133,6 @@ export const settingRules = {
     log: "show",
     fields: {
       sources: { log: "show", each: { provider: show, scope: show } },
-      fallbackToNickname: show,
     },
   },
   "cashier.settings": { log: "show", fields: { enabled: show, resourceId: show } },

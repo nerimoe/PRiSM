@@ -483,28 +483,43 @@ function PrivacyModeSettings({
   );
 }
 
-function formatSourceOptionLabel(
-  source: { provider: string; scope: string; label?: string },
+function formatProviderLabel(
+  provider: string,
   t: ReturnType<typeof useI18n>["t"],
 ): string {
-  const providerLabel =
-    source.provider === "*"
-      ? t("任意平台")
-      : source.provider === "qqbot"
-        ? t("QQ 官方机器人 (qqbot)")
-        : source.provider === "cashier"
-          ? t("前台档案 (cashier)")
-          : source.provider;
+  if (provider === "*") return t("任意平台");
+  if (provider === "qqbot") return t("QQ 官方机器人");
+  if (provider === "cashier") return t("前台档案");
+  return provider;
+}
+
+function describeSourceOption(
+  source: { provider: string; scope: string; label?: string },
+  t: ReturnType<typeof useI18n>["t"],
+): { title: string; meta: string } {
+  const providerTitle = formatProviderLabel(source.provider, t);
   if (source.scope === DEFAULT_IDENTITY_NAME_SCOPE) {
-    return `${providerLabel} · ${t("全局昵称")} (default)`;
+    return {
+      title: `${providerTitle} · ${t("全局昵称")}`,
+      meta: `${source.provider} / default`,
+    };
   }
   if (source.scope === "*") {
-    return `${providerLabel} · ${t("任意可用名称")} (*)`;
+    return {
+      title: `${providerTitle} · ${t("任意可用名称")}`,
+      meta: `${source.provider} / *`,
+    };
   }
   if (source.label) {
-    return `${providerLabel} · ${source.label} (${source.scope})`;
+    return {
+      title: `${providerTitle} · ${source.label}`,
+      meta: `${source.provider} / ${source.scope}`,
+    };
   }
-  return `${providerLabel} · ${source.scope}`;
+  return {
+    title: `${providerTitle} · ${source.scope}`,
+    meta: `${source.provider} / ${source.scope}`,
+  };
 }
 
 function PlayerDisplayNameRuleSettings({
@@ -518,14 +533,12 @@ function PlayerDisplayNameRuleSettings({
 }) {
   const { t } = useI18n();
   const [sources, setSources] = useState<PlayerDisplayNameSource[]>(rule.sources);
-  const [fallbackToNickname, setFallbackToNickname] = useState(rule.fallbackToNickname);
-  const [pickedKey, setPickedKey] = useState("");
+  const [showCustom, setShowCustom] = useState(false);
   const [customProvider, setCustomProvider] = useState("qqbot");
   const [customScope, setCustomScope] = useState("");
 
   useEffect(() => {
     setSources(rule.sources);
-    setFallbackToNickname(rule.fallbackToNickname);
   }, [rule]);
 
   const labelByKey = new Map(
@@ -561,141 +574,145 @@ function PlayerDisplayNameRuleSettings({
 
   return (
     <section className="rounded-xl border border-ink/10 bg-panel p-5">
-      <h4 className="mb-1.5 font-semibold">{t("后台玩家默认名称规则")}</h4>
-      <p className="mb-4 text-xs leading-relaxed text-ink/55">
-        {t("玩家唯一识别代号始终为 PRiSM ID；后台展示的默认名称不保存静态副本，而是按以下优先级动态引用对应身份下的群名片或昵称。")}
-      </p>
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <h4 className="font-semibold">{t("后台玩家默认名称规则")}</h4>
+          <p className="mt-1 text-xs text-ink/55">
+            {t("按从上到下的优先级动态引用身份名称，全部未命中时显示 PRiSM ID。")}
+          </p>
+        </div>
+      </div>
       <ActionForm
         label="保存默认名称规则"
         done={() => {}}
-        submit={() => onSave({ sources, fallbackToNickname })}
+        submit={() => onSave({ sources })}
       >
         <div className="grid gap-3">
-          {sources.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-ink/15 px-3 py-2.5 text-xs text-ink/55">
-              {t("未指定优先来源：默认直接引用已绑定身份的全局昵称（或可用别名），无名称时显示 PRiSM ID。")}
-            </p>
-          ) : (
-            <ol className="grid gap-2">
-              {sources.map((source, index) => {
-                const key = `${source.provider}\u0000${source.scope}`;
-                return (
-                  <li
-                    key={key}
-                    className="flex flex-wrap items-center gap-2 rounded-lg border border-ink/10 bg-ink/[0.02] px-3 py-2 text-sm"
-                  >
-                    <span className="w-5 text-xs font-mono text-ink/45">{index + 1}.</span>
-                    <span className="min-w-0 flex-1 truncate font-medium">
-                      {formatSourceOptionLabel(
-                        { ...source, label: labelByKey.get(key) },
-                        t,
-                      )}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        className="rounded border border-ink/15 px-2 py-0.5 text-xs text-ink/70 hover:bg-ink/5 disabled:opacity-35"
-                        disabled={index === 0}
-                        onClick={() => moveSource(index, -1)}
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded border border-ink/15 px-2 py-0.5 text-xs text-ink/70 hover:bg-ink/5 disabled:opacity-35"
-                        disabled={index === sources.length - 1}
-                        onClick={() => moveSource(index, 1)}
-                      >
-                        ↓
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded border border-coral/30 px-2 py-0.5 text-xs text-coral hover:bg-coral/10"
-                        onClick={() => removeSource(index)}
-                      >
-                        {t("移除")}
-                      </button>
+          <ol className="divide-y divide-ink/8 overflow-hidden rounded-lg border border-ink/10 bg-ink/[0.015]">
+            {sources.map((source, index) => {
+              const key = `${source.provider}\u0000${source.scope}`;
+              const info = describeSourceOption(
+                { ...source, label: labelByKey.get(key) },
+                t,
+              );
+              return (
+                <li
+                  key={key}
+                  className="flex items-center gap-3 px-3 py-2.5 text-sm"
+                >
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-ink/8 font-mono text-[11px] font-medium text-ink/65">
+                    {index + 1}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium text-ink">{info.title}</div>
+                    <div className="truncate font-mono text-[11px] text-ink/45">
+                      {info.meta}
                     </div>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-
-          {remainingOptions.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                className={`${input} min-w-[14rem] flex-1`}
-                value={pickedKey}
-                onChange={(e) => setPickedKey(e.target.value)}
-              >
-                <option value="">{t("选择已发现的平台与群名片来源…")}</option>
-                {remainingOptions.map((item) => {
-                  const key = `${item.provider}\u0000${item.scope}`;
-                  return (
-                    <option key={key} value={key}>
-                      {formatSourceOptionLabel(item, t)}
-                    </option>
-                  );
-                })}
-              </select>
-              <button
-                type="button"
-                className={button}
-                disabled={!pickedKey}
-                onClick={() => {
-                  const [provider, scope] = pickedKey.split("\u0000");
-                  if (provider && scope) {
-                    addSource(provider, scope);
-                    setPickedKey("");
-                  }
-                }}
-              >
-                {t("添加来源")}
-              </button>
-            </div>
-          )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      title={t("上移")}
+                      className="rounded-md px-2 py-1 text-xs text-ink/60 hover:bg-ink/8 hover:text-ink disabled:opacity-25"
+                      disabled={index === 0}
+                      onClick={() => moveSource(index, -1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      title={t("下移")}
+                      className="rounded-md px-2 py-1 text-xs text-ink/60 hover:bg-ink/8 hover:text-ink disabled:opacity-25"
+                      disabled={index === sources.length - 1}
+                      onClick={() => moveSource(index, 1)}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      title={t("移除")}
+                      className="rounded-md px-2 py-1 text-xs text-ink/45 hover:bg-coral/10 hover:text-coral"
+                      onClick={() => removeSource(index)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+            <li className="flex items-center gap-3 bg-ink/[0.025] px-3 py-2 text-xs text-ink/50">
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-dashed border-ink/25 font-mono text-[10px]">
+                ∞
+              </span>
+              <span className="font-medium text-ink/65">PRiSM ID</span>
+              <span className="text-ink/45">{t("固定最终兜底")}</span>
+            </li>
+          </ol>
 
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              className={`${input} w-36 font-mono text-xs`}
-              placeholder="provider (如 qqbot / onebot / *)"
-              value={customProvider}
-              onChange={(e) => setCustomProvider(e.target.value)}
-            />
-            <input
-              className={`${input} min-w-[12rem] flex-1 font-mono text-xs`}
-              placeholder={t("作用域（如 group:<群号> 或 default）")}
-              value={customScope}
-              onChange={(e) => setCustomScope(e.target.value)}
-            />
+            {remainingOptions.length > 0 && (
+              <div className="min-w-[14rem] flex-1">
+                <select
+                  className={input}
+                  value=""
+                  onChange={(e) => {
+                    const [provider, scope] = e.target.value.split("\u0000");
+                    if (provider && scope) addSource(provider, scope);
+                  }}
+                >
+                  <option value="">{t("+ 添加来源…")}</option>
+                  {remainingOptions.map((item) => {
+                    const key = `${item.provider}\u0000${item.scope}`;
+                    const info = describeSourceOption(item, t);
+                    return (
+                      <option key={key} value={key}>
+                        {info.title} ({info.meta})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
             <button
               type="button"
-              className={button}
-              disabled={!customProvider.trim() || !customScope.trim()}
-              onClick={() => {
-                addSource(customProvider, customScope);
-                setCustomScope("");
-              }}
+              className="rounded-lg px-2.5 py-2 text-xs text-ink/55 hover:bg-ink/5 hover:text-ink"
+              onClick={() => setShowCustom((prev) => !prev)}
             >
-              {t("添加自定义")}
+              {showCustom ? t("收起自定义") : t("手动填写…")}
             </button>
           </div>
 
-          <label className="mt-1 flex items-start gap-3 text-sm">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-4 accent-[var(--color-mint)]"
-              checked={fallbackToNickname}
-              onChange={(event) => setFallbackToNickname(event.target.checked)}
-            />
-            <span className="grid gap-1">
-              <span className="font-medium">{t("未命中上述来源时回退到身份昵称")}</span>
-              <span className="text-xs leading-relaxed text-ink/55">
-                {t("优先回退到规则内平台的全局昵称（default），再回退到其他已绑定平台昵称，均无名称时显示 PRiSM ID。")}
-              </span>
-            </span>
-          </label>
+          {showCustom && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-ink/15 bg-ink/[0.015] p-2.5">
+              <div className="w-36 shrink-0">
+                <input
+                  className={`${input} font-mono text-xs`}
+                  placeholder="qqbot / onebot / *"
+                  value={customProvider}
+                  onChange={(e) => setCustomProvider(e.target.value)}
+                />
+              </div>
+              <div className="min-w-[12rem] flex-1">
+                <input
+                  className={`${input} font-mono text-xs`}
+                  placeholder={t("作用域（如 group:<群号> / default / *）")}
+                  value={customScope}
+                  onChange={(e) => setCustomScope(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className={button}
+                disabled={!customProvider.trim() || !customScope.trim()}
+                onClick={() => {
+                  addSource(customProvider, customScope);
+                  setCustomScope("");
+                }}
+              >
+                {t("添加")}
+              </button>
+            </div>
+          )}
         </div>
       </ActionForm>
     </section>
