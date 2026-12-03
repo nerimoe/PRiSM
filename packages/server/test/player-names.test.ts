@@ -31,26 +31,25 @@ function fixture() {
   const sqlite = new Database(":memory:");
   initializeLocalDatabase(sqlite);
   sqlite.run("PRAGMA foreign_keys=OFF");
-  const player = (id: string, name: string, identities: Array<[string, string, string?]>) => {
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES (?,?,?,'active','2026-01-01')", [SHOP, id, name]);
+  const player = (id: string, _name: string, identities: Array<[string, string, string?]>) => {
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES (?,?,'active','2026-01-01')", [SHOP, id]);
     identities.forEach(([provider, subject], index) => sqlite.run(
       "INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES (?,?,?,?,?)",
       [SHOP, id, provider, subject, `2026-01-0${index + 1}`],
     ));
   };
-  const name = (id: string) => (sqlite.query("SELECT display_name FROM players WHERE id = ?").get(id) as { display_name: string }).display_name;
   const identityNames = (provider: string, subject: string) => {
     const raw = (sqlite.query("SELECT names_json FROM player_identities WHERE provider = ? AND subject = ?").get(provider, subject) as { names_json: string | null }).names_json;
     return parseIdentityNames(raw);
   };
   const identityName = (provider: string, subject: string) =>
     resolveIdentityName(identityNames(provider, subject), { preferScope: false }) ?? null;
-  return { sqlite, db: createD1DatabaseFromSqlite(sqlite), player, name, identityName, identityNames };
+  return { sqlite, db: createD1DatabaseFromSqlite(sqlite), player, identityName, identityNames };
 }
 
 describe("what chat platforms call a shop's players", () => {
-  it("keeps each platform's name exclusively on its own identity without mutating players.display_name", async () => {
-    const { db, player, name, identityName } = fixture();
+  it("keeps each platform's name exclusively on its own identity without a static players.display_name column", async () => {
+    const { db, player, identityName } = fixture();
     player("imported", "Player 75", [["onebot", "75"]]);
     player("named", "店里叫他阿明", [["onebot", "1"], ["discord", "d1"]]);
     player("idOnly", "onebot:9", [["onebot", "9"]]);
@@ -62,10 +61,6 @@ describe("what chat platforms call a shop's players", () => {
       // Someone the shop does not know is not kept.
       { provider: "onebot", subject: "404", name: "路人" },
     ]);
-    // Static players.display_name is never overwritten by chat name reports; names live only on identities.
-    expect(name("imported")).toBe("Player 75");
-    expect(name("idOnly")).toBe("onebot:9");
-    expect(name("named")).toBe("店里叫他阿明");
     expect(identityName("onebot", "75")).toBe("雾雪");
     expect(identityName("onebot", "1")).toBe("QQ 小明");
     expect(identityName("discord", "d1")).toBe("Ming");
@@ -74,7 +69,6 @@ describe("what chat platforms call a shop's players", () => {
     expect(identityName("onebot", "1")).toBe("QQ 新名字");
     expect(identityName("discord", "d1")).toBe("Ming");
     await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "75", name: "雾雪改名" }]);
-    expect(name("imported")).toBe("Player 75");
     expect(identityName("onebot", "75")).toBe("雾雪改名");
     // Each change is an event of its player's, and a report that changes nothing writes none.
     const renames = () => (db as unknown as { prepare(sql: string): { bind(): { first<T>(): Promise<T> } } })
@@ -109,7 +103,7 @@ describe("what chat platforms call a shop's players", () => {
   });
 
   it("saves the sender's chat name on /bind and exposes it from staffQueries.listPlayers", async () => {
-    const { sqlite, db, player, name, identityName } = fixture();
+    const { sqlite, db, player, identityName } = fixture();
     const now = "2026-01-01T00:00:00.000Z";
     const future = "2099-01-01T00:00:00.000Z";
     const code = "23456789";
@@ -165,7 +159,6 @@ describe("what chat platforms call a shop's players", () => {
     });
 
     expect(identityName("onebot", "1015929452")).toBe("雾雪");
-    expect(name("p1")).toBe("Player 1");
 
     const queries = createSqlReadModels({ executor: createD1Executor(db, SHOP), now: () => new Date() });
     const players = await queries.staffQueries.listPlayers({ playerIds: ["p1"] });
@@ -178,7 +171,7 @@ describe("what chat platforms call a shop's players", () => {
   });
 
   it("stores flat scoped names (default, group, guild, etc.) in names_json and upgrades legacy backups", async () => {
-    const { sqlite, db, player, name, identityNames } = fixture();
+    const { sqlite, db, player, identityNames } = fixture();
     const now = "2026-01-01T00:00:00.000Z";
     sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES ('u2', 'user', ?, ?)", [now, now]);
     player("p2", "Player 2", [["qqbot", "OPENID_2"]]);
@@ -199,8 +192,6 @@ describe("what chat platforms call a shop's players", () => {
       "group:GRP_B": "群B名片",
       "guild:SRV_1": "服名片",
     });
-    // players.display_name is untouched; dynamic defaultName references the identity name live.
-    expect(name("p2")).toBe("Player 2");
 
     // Reporting identical scoped names again writes no extra event.
     const changed2 = await recordChatNames(nameEnv(db), SHOP, [

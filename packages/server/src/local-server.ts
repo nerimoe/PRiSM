@@ -553,13 +553,17 @@ export function initializeLocalDatabase(
       WHERE display_name IS NOT NULL AND TRIM(display_name) <> '' AND names_json IS NULL`);
     db.run("ALTER TABLE player_identities DROP COLUMN display_name");
   }
-  db.run(`INSERT OR IGNORE INTO player_identities (shop_id, player_id, provider, subject, created_at, names_json)
-    SELECT cp.shop_id, cp.player_id, 'cashier', cp.player_id, cp.created_at,
-           CASE WHEN p.display_name IS NOT NULL AND TRIM(p.display_name) <> ''
-                THEN json_object('default', TRIM(p.display_name))
-                ELSE NULL END
-    FROM cashier_profiles cp
-    JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id`);
+  const legacyPlayerDisplayName = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name = 'display_name'").get();
+  if (legacyPlayerDisplayName) {
+    db.run(`INSERT OR IGNORE INTO player_identities (shop_id, player_id, provider, subject, created_at, names_json)
+      SELECT cp.shop_id, cp.player_id, 'cashier', cp.player_id, cp.created_at,
+             CASE WHEN p.display_name IS NOT NULL AND TRIM(p.display_name) <> ''
+                  THEN json_object('default', TRIM(p.display_name))
+                  ELSE NULL END
+      FROM cashier_profiles cp
+      JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id`);
+    db.run("ALTER TABLE players DROP COLUMN display_name");
+  }
 
   // Fine-grained member permissions (migration 20261201171957).
   const memberPermissions = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_members') WHERE name = 'permissions_json'").get();

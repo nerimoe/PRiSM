@@ -50,6 +50,7 @@ import type {
   StaffUser,
   SystemRepository,
 } from "@prism/core";
+import { resolveSqlPlayerDisplayNames } from "./player-display-names";
 
 export type SqlValue = string | number | null;
 
@@ -411,17 +412,20 @@ function createPlayerRepository(executor: SqlExecutor): PlayerRepository {
   return {
     async findById(playerId) {
       const row = await executor.first<PlayerRow>(
-        `SELECT id, display_name, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players WHERE id = ? LIMIT 1`,
+        `SELECT id, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players WHERE id = ? LIMIT 1`,
         [playerId],
       );
-      return row ? toPlayer(row) : null;
+      if (!row) return null;
+      const names = await resolveSqlPlayerDisplayNames(executor, [row.id]);
+      return toPlayer(row, names.get(row.id) ?? row.id);
     },
 
     async listPlayers() {
       const rows = await executor.all<PlayerRow>(
-        `SELECT id, display_name, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players ORDER BY created_at DESC, id`,
+        `SELECT id, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players ORDER BY created_at DESC, id`,
       );
-      return rows.map(toPlayer);
+      const names = await resolveSqlPlayerDisplayNames(executor, rows.map((r) => r.id));
+      return rows.map((row) => toPlayer(row, names.get(row.id) ?? row.id));
     },
   };
 }
@@ -432,7 +436,7 @@ function createPlayerIdentityRepository(
   return {
     async findPlayerByIdentity(provider, subject) {
       const row = await executor.first<PlayerRow>(
-        `SELECT p.id, p.display_name, p.status, p.created_at,
+        `SELECT p.id, p.status, p.created_at,
            EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = p.id) AS cashier
          FROM (SELECT * FROM player_identities WHERE shop_id = ${sqlShop(executor)}) i
          INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) p ON p.id = i.player_id
@@ -440,7 +444,9 @@ function createPlayerIdentityRepository(
          LIMIT 1`,
         [provider, subject],
       );
-      return row ? toPlayer(row) : null;
+      if (!row) return null;
+      const names = await resolveSqlPlayerDisplayNames(executor, [row.id]);
+      return toPlayer(row, names.get(row.id) ?? row.id);
     },
 
     async listByPlayerId(playerId) {
@@ -885,7 +891,6 @@ type SessionRow = {
 type PlayerRow = {
   cashier?: number;
   id: string;
-  display_name: string;
   status: PlayerStatus;
   created_at: string;
 };
@@ -1082,11 +1087,11 @@ function toSession(row: SessionRow): Session {
   };
 }
 
-function toPlayer(row: PlayerRow): Player {
+function toPlayer(row: PlayerRow, displayName: string): Player {
   return {
     ...(row.cashier ? { paymentMode: "cashier" as const } : {}),
     id: row.id,
-    displayName: row.display_name,
+    displayName,
     status: row.status,
     createdAt: new Date(row.created_at),
   };

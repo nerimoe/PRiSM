@@ -18,11 +18,13 @@ import {
   parseIdentityNames,
   renderBotReplyTemplate,
   resolveIdentityName,
+  resolvePlayerDefaultName,
   type BotMessage,
   type IdentityNames,
 } from "@prism/core";
 import type { Env } from "../bindings.js";
 import { sendShopEvent, type HubCalls } from "../durable-objects/shop-hub-client.js";
+import { readPlayerDisplayNameRule } from "./player-names.js";
 import { deliverQqOfficialAnnouncements } from "./qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 
@@ -55,24 +57,26 @@ const NOBODY: Record<string, string> = { "card.consumed": "未绑定的卡" };
 /** The player an event happened to, as a bot needs to name them. */
 export async function eventPlayer(db: D1DatabaseLike, shopId: string, playerId: string | null | undefined): Promise<EventPlayer | null> {
   if (!playerId) return null;
-  const [player, identities] = await Promise.all([
-    db.prepare("SELECT display_name, privacy_mode FROM players WHERE shop_id = ? AND id = ?").bind(shopId, playerId).first<{ display_name: string | null; privacy_mode: number }>(),
+  const [player, identities, rule] = await Promise.all([
+    db.prepare("SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?").bind(shopId, playerId).first<{ privacy_mode: number }>(),
     db.prepare("SELECT provider, subject, names_json FROM player_identities WHERE shop_id = ? AND player_id = ? AND provider NOT IN ('web-account', 'aime')")
       .bind(shopId, playerId).all<{ provider: string; subject: string; names_json: string | null }>(),
+    readPlayerDisplayNameRule(db, shopId),
   ]);
+  const mappedIdentities = identities.results.map((row) => {
+    const names = parseIdentityNames(row.names_json);
+    const defaultName = resolveIdentityName(names, { preferScope: false });
+    return {
+      provider: row.provider,
+      subject: row.subject,
+      ...(defaultName ? { name: defaultName } : {}),
+      ...(Object.keys(names).length ? { names } : {}),
+    };
+  });
   return {
     playerId,
-    displayName: player?.display_name ?? null,
-    identities: identities.results.map((row) => {
-      const names = parseIdentityNames(row.names_json);
-      const defaultName = resolveIdentityName(names, { preferScope: false });
-      return {
-        provider: row.provider,
-        subject: row.subject,
-        ...(defaultName ? { name: defaultName } : {}),
-        ...(Object.keys(names).length ? { names } : {}),
-      };
-    }),
+    displayName: resolvePlayerDefaultName({ playerId, identities: mappedIdentities }, rule),
+    identities: mappedIdentities,
     privacyMode: Boolean(player?.privacy_mode),
   };
 }

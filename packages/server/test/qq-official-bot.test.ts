@@ -799,11 +799,12 @@ describe("QQ Official Bot Webhook adapter", () => {
     const clientSecret = "DG5g3B4j9X2KOErG";
 
     // Bind owner-user as shop staff (with QQ identity) and create two players with the same display_name.
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p-staff','店长','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-staff','active',0,?)", [NOW]);
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','owner-user',?)", [NOW]);
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-staff','qqbot','STAFF_OPENID',?,?)", [JSON.stringify({ default: "店长QQ" }), NOW]);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p-dup-1','同名玩家','active',1,?)", [NOW]);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p-dup-2','同名玩家','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-dup-1','active',1,?)", [NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-dup-2','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-dup-1','qqbot','DUP_1',?,?), ('shop','p-dup-2','qqbot','DUP_2',?,?)", [JSON.stringify({ default: "同名玩家" }), NOW, JSON.stringify({ default: "同名玩家" }), NOW]);
     // Enable shop-wide privacy mode under the real `player.privacy` setting key.
     sqlite.run(
       "INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.privacy',?,?)",

@@ -47,7 +47,7 @@ async function getCashierProfile(
   playerId: string,
 ) {
   const found = await c.env.DB.prepare(
-    `SELECT p.id, p.display_name AS displayName, p.status,
+    `SELECT p.id, p.status,
             cp.card_kind AS kind, cp.card_uid AS uid,
             pi.names_json AS cashierNamesJson
      FROM cashier_profiles cp
@@ -59,7 +59,6 @@ async function getCashierProfile(
     .bind(shop.id, playerId)
     .first<{
       id: string;
-      displayName: string;
       status: string;
       kind: string;
       uid: string;
@@ -78,7 +77,7 @@ async function getCashierProfile(
   const sessions = [...activeSessions, ...unpaidSessions];
 
   const { cashierNamesJson: _ignore, ...profile } = found;
-  return { ...profile, displayName: cashierName ?? profile.displayName, paymentMode: "cashier" as const, sessions };
+  return { ...profile, displayName: cashierName ?? profile.id, paymentMode: "cashier" as const, sessions };
 }
 
 export const cashierRouter = new Hono<AppBindings>();

@@ -7,7 +7,8 @@ export const player = effect<"player">()({
       log: "show",
       fields: {
         id: { log: "omit", column: "id" },
-        displayName: { log: "omit", column: "display_name" },
+        // Display names are never stored statically on `players`; resolved dynamically from `player_identities.names_json`.
+        displayName: { log: "omit", column: null },
         status: { log: "omit", column: "status" },
         createdAt: { log: "omit", column: "created_at" },
         // Told by the cashier profile, not by a column of the player's.

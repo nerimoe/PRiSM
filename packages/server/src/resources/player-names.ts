@@ -17,6 +17,7 @@ import {
   normalizePlayerDisplayNameRule,
   parseIdentityNames,
   resolveIdentityName,
+  resolvePlayerDefaultName,
   type EventEffect,
   type PlayerDisplayNameRule,
 } from "@prism/core";
@@ -200,6 +201,46 @@ export async function readPlayerDisplayNameRule(
   } catch {
     return normalizePlayerDisplayNameRule(null);
   }
+}
+
+/**
+ * Dynamically resolve display names for a batch of players in a shop using
+ * `player_identities.names_json` and `app_settings['player.display_name_rule']`.
+ */
+export async function resolveShopPlayerDisplayNames(
+  db: D1DatabaseLike,
+  shopId: string,
+  playerIds: readonly string[],
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(playerIds.filter((id) => Boolean(id)))];
+  const result = new Map<string, string>();
+  if (!uniqueIds.length) return result;
+  const [rule, identityRows] = await Promise.all([
+    readPlayerDisplayNameRule(db, shopId),
+    db
+      .prepare(
+        `SELECT player_id, provider, names_json
+         FROM player_identities
+         WHERE shop_id = ? AND player_id IN (SELECT value FROM json_each(?))
+         ORDER BY created_at ASC`,
+      )
+      .bind(shopId, JSON.stringify(uniqueIds))
+      .all<{ player_id: string; provider: string; names_json: string | null }>(),
+  ]);
+  const byPlayer = new Map<string, Array<{ provider: string; names: Record<string, string> }>>();
+  for (const row of identityRows.results) {
+    const names = parseIdentityNames(row.names_json);
+    const list = byPlayer.get(row.player_id) ?? [];
+    list.push({ provider: row.provider, names });
+    byPlayer.set(row.player_id, list);
+  }
+  for (const playerId of uniqueIds) {
+    result.set(
+      playerId,
+      resolvePlayerDefaultName({ playerId, identities: byPlayer.get(playerId) ?? [] }, rule),
+    );
+  }
+  return result;
 }
 
 export type ShopIdentityNameSourceOption = {

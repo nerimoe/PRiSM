@@ -20,8 +20,8 @@ function createTestShop() {
     [SHOP, now, now],
   );
   sqlite.run(
-    `INSERT INTO players(shop_id, id, display_name, status, created_at)
-     VALUES (?, 'p-1', 'p-1', 'active', ?)`,
+    `INSERT INTO players(shop_id, id, status, created_at)
+     VALUES (?, 'p-1', 'active', ?)`,
     [SHOP, now],
   );
   sqlite.run(

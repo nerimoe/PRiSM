@@ -32,7 +32,7 @@ import type { Env, PrismAppDependencies, TenantShop } from "../bindings.js";
 import { jsonError } from "../http.js";
 import { domainErrorStatus } from "../http-errors.js";
 import type { ChatIdentity } from "../durable-objects/shop-hub-bot.js";
-import { recordChatNames, type ChatName } from "./player-names.js";
+import { recordChatNames, resolveShopPlayerDisplayNames, type ChatName } from "./player-names.js";
 import { confirmBinding } from "../routes/shops/binding.js";
 import { tableState, moveTable } from "../routes/platform/table.js";
 import { loadScannedResource } from "../routes/platform/resource-ticket.js";
@@ -279,13 +279,15 @@ const isStaff = (view: BotView, identity: ChatIdentity) =>
 /** The staff the sender's chat account may change the shop as. */
 export async function botStaffId(ctx: Pick<BotCommandContext, "env" | "shop" | "from">, permission?: ShopPermission): Promise<string | null> {
   const account = await ctx.env.DB.prepare(
-    `SELECT a.user_id AS id, p.display_name AS displayName
+    `SELECT a.user_id AS id, p.id AS playerId
      FROM player_identities i
      JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id = i.shop_id AND a.player_id = i.player_id
      JOIN players p ON p.shop_id = i.shop_id AND p.id = i.player_id
      WHERE i.shop_id = ? AND i.provider = ? AND i.subject = ?`,
-  ).bind(ctx.shop.id, ctx.from.provider, ctx.from.subject).first<{ id: string; displayName: string }>();
-  return account ? writableStaffOfAccount(ctx.env.DB, ctx.shop.id, account, permission) : null;
+  ).bind(ctx.shop.id, ctx.from.provider, ctx.from.subject).first<{ id: string; playerId: string }>();
+  if (!account) return null;
+  const names = await resolveShopPlayerDisplayNames(ctx.env.DB, ctx.shop.id, [account.playerId]);
+  return writableStaffOfAccount(ctx.env.DB, ctx.shop.id, { id: account.id, displayName: names.get(account.playerId) ?? account.playerId }, permission);
 }
 
 const runtime = (ctx: BotCommandContext) => ({ env: ctx.env, executionCtx: { waitUntil: ctx.waitUntil } });
@@ -916,9 +918,9 @@ type StaffTargetResolution =
   | { kind: "not_found" };
 
 /**
- * Resolve a player by exact `players.id` or unique `display_name` for staff
- * cross-group/C2C operations when `@mention` is unavailable.
- * Refuses ambiguous duplicate display names rather than silently targeting the wrong player.
+ * Resolve a player by exact `players.id` or unique identity name (from `player_identities.names_json`)
+ * for staff cross-group/C2C operations when `@mention` is unavailable.
+ * Refuses ambiguous duplicate names rather than silently targeting the wrong player.
  */
 async function resolveStaffTargetByPrismId(
   db: BotCommandContext["env"]["DB"],
@@ -930,48 +932,52 @@ async function resolveStaffTargetByPrismId(
   if (!ref) return { kind: "not_found" };
   let player = await db
     .prepare(
-      `SELECT id, display_name AS displayName
+      `SELECT id
        FROM players
        WHERE shop_id = ? AND id = ?
        LIMIT 1`,
     )
     .bind(shopId, ref)
-    .first<{ id: string; displayName: string | null }>();
+    .first<{ id: string }>();
   if (!player) {
     const byName = (
       await db
         .prepare(
-          `SELECT id, display_name AS displayName
-           FROM players
-           WHERE shop_id = ? AND LOWER(display_name) = LOWER(?)
+          `SELECT DISTINCT i.player_id AS id
+           FROM player_identities i, json_each(i.names_json) je
+           WHERE i.shop_id = ? AND i.names_json IS NOT NULL AND LOWER(CAST(je.value AS TEXT)) = LOWER(?)
            LIMIT 2`,
         )
         .bind(shopId, ref)
-        .all<{ id: string; displayName: string | null }>()
+        .all<{ id: string }>()
     ).results;
     if (byName.length > 1) {
+      const resolvedNames = await resolveShopPlayerDisplayNames(db, shopId, byName.map((r) => r.id));
       return {
         kind: "ambiguous",
-        matches: byName.map((row) => ({ id: row.id, displayName: row.displayName || row.id })),
+        matches: byName.map((row) => ({ id: row.id, displayName: resolvedNames.get(row.id) ?? row.id })),
       };
     }
     player = byName[0] ?? null;
   }
   if (!player) return { kind: "not_found" };
-  const identities = await db
-    .prepare(
-      `SELECT provider, subject
-       FROM player_identities
-       WHERE shop_id = ? AND player_id = ?`,
-    )
-    .bind(shopId, player.id)
-    .all<{ provider: string; subject: string }>();
+  const [identities, resolvedNames] = await Promise.all([
+    db
+      .prepare(
+        `SELECT provider, subject
+         FROM player_identities
+         WHERE shop_id = ? AND player_id = ?`,
+      )
+      .bind(shopId, player.id)
+      .all<{ provider: string; subject: string }>(),
+    resolveShopPlayerDisplayNames(db, shopId, [player.id]),
+  ]);
   const picked =
     identities.results.find((i) => i.provider === preferredProvider) ??
     identities.results.find((i) => i.provider === "web-account") ??
     identities.results[0];
   if (!picked) return { kind: "not_found" };
-  const displayName = player.displayName || player.id;
+  const displayName = resolvedNames.get(player.id) ?? player.id;
   return {
     kind: "matched",
     identity: { provider: picked.provider, subject: picked.subject, name: displayName },
@@ -987,16 +993,17 @@ async function resolveStaffPlayerRef(
 ): Promise<StaffPlayerRef | null> {
   const row = await db
     .prepare(
-      `SELECT p.id, p.display_name AS displayName
+      `SELECT p.id
        FROM player_identities i
        JOIN players p ON p.shop_id = i.shop_id AND p.id = i.player_id
        WHERE i.shop_id = ? AND i.provider = ? AND i.subject = ?
        LIMIT 1`,
     )
     .bind(shopId, who.provider, who.subject)
-    .first<{ id: string; displayName: string | null }>();
+    .first<{ id: string }>();
   if (!row) return null;
-  return { playerId: row.id, displayName: row.displayName || row.id };
+  const resolvedNames = await resolveShopPlayerDisplayNames(db, shopId, [row.id]);
+  return { playerId: row.id, displayName: resolvedNames.get(row.id) ?? row.id };
 }
 
 function extractChannelGroupId(channel: string, provider: string): string | null {
