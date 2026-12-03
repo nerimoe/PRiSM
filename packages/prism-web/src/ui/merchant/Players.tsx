@@ -1,3 +1,6 @@
+import {
+  formatIdentityDisplayNamesSummary,
+} from "@prism/core";
 import { shopApi } from "../BillingPages";
 import { browserCheckoutPreview } from "../../browser-billing";
 import { BillTotal, BillTimeline } from "../BillTimeline";
@@ -61,10 +64,12 @@ export function Players({ live = false }: { live?: boolean }) {
   const canReadPlayers = can("players.read");
   const canManagePlayers = can("players.manage");
   const canOperateSessions = can("sessions.operate");
-  const identityText = (identity: NonNullable<Player["identities"]>[number]) =>
-    `${identity.provider === "web-account" ? t("PRiSM 账号") : identity.provider}: ${
-      identity.displayName ? `${identity.displayName} · ` : ""
+  const identityText = (identity: NonNullable<Player["identities"]>[number]) => {
+    const label = formatIdentityDisplayNamesSummary(identity.displayName);
+    return `${identity.provider === "web-account" ? t("PRiSM 账号") : identity.provider}: ${
+      label ? `${label} · ` : ""
     }${identity.subject}`;
+  };
   const request = useStaffApi();
   const list = useResource<{ players: Player[] }>(live ? null : "players");
   const onSite = useResource<{ players: LivePlayer[]; billingSnapshot?: unknown }>(live ? "live-players" : null);
@@ -76,8 +81,9 @@ export function Players({ live = false }: { live?: boolean }) {
     id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, status: p.status, walletTotal: p.walletTotal,
     identities: p.identities, activeSessionId: p.sessions.find(s => !s.endedAt)?.id ?? null,
   })) : list.data?.players;
+  const playerParam = params.get("player");
   const selected = players?.find(
-    (p) => p.id === params.get("player"),
+    (p) => p.id === playerParam || (!!playerParam && p.displayName === playerParam),
   );
   const refresh = () => {
     list.reload();

@@ -18,13 +18,25 @@
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { StaffActiveSessionListItem } from "@prism/application";
-import { ANONYMOUS_PLAYER_LABEL, botMessage, buildPricingRelationGraph, isStartablePricingKind, type BotMessage, type BotMessagePlayer, type PricingConfig, type PricingRelationGraph } from "@prism/core";
+import {
+  ANONYMOUS_PLAYER_LABEL,
+  botMessage,
+  buildPricingRelationGraph,
+  isStartablePricingKind,
+  parseIdentityDisplayNames,
+  resolveIdentityDisplayName,
+  type BotMessage,
+  type BotMessagePlayer,
+  type IdentityDisplayNameEntry,
+  type PricingConfig,
+  type PricingRelationGraph,
+} from "@prism/core";
 import type { OccupancyService, ResourceOccupancy } from "./occupancy/service.js";
 
 export type RosterMember = {
   playerId: string;
   displayName: string | null;
-  identities: Array<{ provider: string; subject: string; name?: string }>;
+  identities: Array<{ provider: string; subject: string; name?: string; names?: IdentityDisplayNameEntry[] }>;
   since: Date;
   privacyMode?: boolean;
 };
@@ -114,7 +126,7 @@ export function createRoster(dependencies: {
       .flatMap((occupant) => players.has(occupant.playerId) ? [] : [occupant.playerId]))];
     // Everyone's identities, each with what its platform calls them, for a bot there to say.
     const everyone = [...players.keys(), ...strangers];
-    const identities = new Map<string, Array<{ provider: string; subject: string; name?: string }>>();
+    const identities = new Map<string, Array<{ provider: string; subject: string; name?: string; names?: IdentityDisplayNameEntry[] }>>();
     const privacyById = new Map<string, boolean>();
     if (everyone.length) {
       const [rows, privacyRows] = await Promise.all([
@@ -131,8 +143,15 @@ export function createRoster(dependencies: {
         privacyById.set(row.id, Boolean(row.privacy_mode));
       }
       for (const row of rows.results) {
+        const parsedNames = parseIdentityDisplayNames(row.display_name);
+        const defaultName = resolveIdentityDisplayName(parsedNames);
         identities.set(row.player_id, [...(identities.get(row.player_id) ?? []),
-          { provider: row.provider, subject: row.subject, ...(row.display_name ? { name: row.display_name } : {}) }]);
+          {
+            provider: row.provider,
+            subject: row.subject,
+            ...(defaultName ? { name: defaultName } : {}),
+            ...(parsedNames.length ? { names: parsedNames } : {}),
+          }]);
       }
       // A player billing here is listed with their identities as the sessions read them, now with names.
       for (const player of players.values()) {

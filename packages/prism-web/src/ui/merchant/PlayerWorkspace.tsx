@@ -1,4 +1,5 @@
 import type { StaffReportCheckout } from "@prism/application";
+import { formatIdentityDisplayNamesSummary } from "@prism/core";
 import { browserCheckoutPreview } from "../../browser-billing";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -111,7 +112,8 @@ function identityProviderLabel(provider: string, t: Translate): string {
 }
 
 function identityValueLabel(identity: NonNullable<Player["identities"]>[number]): string {
-  return identity.displayName ? `${identity.displayName} · ${identity.subject}` : identity.subject;
+  const label = formatIdentityDisplayNamesSummary(identity.displayName);
+  return label ? `${label} · ${identity.subject}` : identity.subject;
 }
 
 function formatIdentityText(

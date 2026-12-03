@@ -31,7 +31,9 @@ export type BotCommandId =
   | "add"
   | "addx"
   | "del"
-  | "overwrite";
+  | "overwrite"
+  | "events"
+  | "group.name";
 
 export type BotCommandAliasRule = {
   /** Custom default alias (e.g. "绑定", "上机"), displayed everywhere including QQ `/` command panel. */
@@ -356,6 +358,28 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     panel: false,
     requiresArg: true,
   },
+  {
+    id: "events",
+    runtimeKey: "events",
+    defaultLabel: "events",
+    zhDefaultAlias: "动态",
+    shortDesc: "查看店铺近期动态",
+    fullDesc: "仅限店员使用。列出店铺最近发生的入场、退场结账、余额变动与账号绑定动态，方便在群外快速确认刚刚操作或离开的玩家 PRiSM ID。",
+    args: { zh: "[条数]", en: "[limit]" },
+    builtinAliases: ["动态", "近期动态", "最近动态", "事件"],
+    panel: false,
+  },
+  {
+    id: "group.name",
+    runtimeKey: "group.name",
+    defaultLabel: "group.name",
+    zhDefaultAlias: "群名",
+    shortDesc: "设置当前群备注名",
+    fullDesc: "仅限店员在 QQ 群内使用。为当前 QQ 群设置备注名称，设置后自动切换为正式指令面板并将群名写入操作事件；留空参数时查看当前群备注与群地址。",
+    args: { zh: "[群备注名]", en: "[group_name]" },
+    builtinAliases: ["群名", "设置群名", "群备注"],
+    panel: false,
+  },
 ] as const;
 
 const CATALOG_BY_ID = new Map<BotCommandId, BotCommandCatalogEntry>(
@@ -406,10 +430,35 @@ export function botCommandDisplayLabel(id: BotCommandId, aliases?: BotCommandAli
   return CATALOG_BY_ID.get(id)?.defaultLabel ?? id;
 }
 
-/** Build the QQ `/` command panel description (<= 30 chars) by combining `shortDesc` and `args.zh`. */
+/** Display width matching QQ `/v2/panels` limit (CJK / non-ASCII = 2 units, ASCII = 1 unit). */
+function qqPanelDisplayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    width += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+  }
+  return width;
+}
+
+function truncateQqPanelText(text: string, maxUnits: number): string {
+  let width = 0;
+  let out = "";
+  for (const ch of text) {
+    const w = ch.charCodeAt(0) > 0x7f ? 2 : 1;
+    if (width + w > maxUnits) break;
+    width += w;
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Build the QQ `/` command panel description (<= 30 display units, ~15 Chinese chars)
+ * by combining `shortDesc` and `args.zh`, falling back to `shortDesc` if combined exceeds 30 units.
+ */
 export function botCommandPanelDesc(entry: BotCommandCatalogEntry): string {
   const combined = entry.args?.zh ? `${entry.shortDesc} ${entry.args.zh}` : entry.shortDesc;
-  return combined.slice(0, 30);
+  if (qqPanelDisplayWidth(combined) <= 30) return combined;
+  return truncateQqPanelText(entry.shortDesc, 30);
 }
 
 /** Build a batch alias map setting every catalog command's default alias to its Chinese default, preserving extra aliases. */
@@ -490,3 +539,63 @@ export type BotReplyAction = {
   /** Row hint (0-based) for grouping related buttons cleanly. */
   row?: number;
 };
+
+/** Configurable quick-action inline button IDs for QQ Official Bot replies and broadcasts. */
+export type QqQuickActionId =
+  | "list"
+  | "show"
+  | "table.list"
+  | "login"
+  | "logout"
+  | "billing"
+  | "wallet"
+  | "items"
+  | "history"
+  | "lock"
+  | "events";
+
+export type QqQuickActionSpec = {
+  id: QqQuickActionId;
+  label: string;
+  commandId: BotCommandId;
+  style?: "default" | "primary" | "danger";
+  requiresEffect?: boolean;
+  staffOnly?: boolean;
+  confirm?: { content: string; confirmText?: string; cancelText?: string };
+};
+
+export const QQ_QUICK_ACTION_CATALOG: readonly QqQuickActionSpec[] = [
+  { id: "list", label: "在店名单", commandId: "list", style: "primary" },
+  { id: "show", label: "设备状态", commandId: "show" },
+  { id: "table.list", label: "桌游桌位", commandId: "table.list" },
+  { id: "login", label: "入场打卡", commandId: "login", style: "primary", requiresEffect: true },
+  {
+    id: "logout",
+    label: "退场结账",
+    commandId: "logout",
+    style: "danger",
+    requiresEffect: true,
+    confirm: { content: "确认要退场并结账吗？", confirmText: "确认", cancelText: "取消" },
+  },
+  { id: "billing", label: "预览账单", commandId: "billing", style: "primary" },
+  { id: "wallet", label: "钱包余额", commandId: "wallet" },
+  { id: "items", label: "拥有物品", commandId: "items" },
+  { id: "history", label: "游玩记录", commandId: "history" },
+  { id: "lock", label: "门锁密码", commandId: "lock", requiresEffect: true },
+  { id: "events", label: "近期动态", commandId: "events", staffOnly: true },
+];
+
+export const DEFAULT_QQ_QUICK_ACTIONS: readonly QqQuickActionId[] = [
+  "list",
+  "show",
+  "table.list",
+  "login",
+  "logout",
+  "billing",
+];
+
+const QQ_QUICK_ACTION_ID_SET = new Set<string>(QQ_QUICK_ACTION_CATALOG.map((item) => item.id));
+
+export function isQqQuickActionId(value: string): value is QqQuickActionId {
+  return QQ_QUICK_ACTION_ID_SET.has(value);
+}

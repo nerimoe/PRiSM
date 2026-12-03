@@ -13,25 +13,35 @@ import { createPrivateKey, createPublicKey, sign as cryptoSign, verify as crypto
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import {
   BOT_COMMAND_CATALOG,
+  DEFAULT_IDENTITY_NAME_KEY,
+  DEFAULT_QQ_QUICK_ACTIONS,
+  QQ_QUICK_ACTION_CATALOG,
   announcementDeliveries,
   botCommandDisplayLabel,
   botCommandPanelDesc,
+  botMessage,
+  groupIdentityNameKey,
   maskBotMessagePlayers,
   resolveBotCommand,
+  resolveIdentityDisplayName,
   type BotCommandAliasMap,
   type BotMessage,
   type BotReplyAction,
+  type IdentityDisplayNameEntry,
+  type QqQuickActionId,
 } from "@prism/core";
 import type { Env } from "../bindings.js";
 import { decryptSecret } from "../crypto.js";
 import type { ChatIdentity } from "../durable-objects/shop-hub-bot.js";
+import { fromOrigin } from "../events/event-origin.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
 import { logger } from "../log.js";
 import { getOrCreateShopDependencies, readTenantShop, tenantShop } from "../middleware/tenant.js";
 import { botConfigView, type BotResource } from "./bot.js";
-import { botCommandRecord, botCommands, judgeBotCommand, type BotCommandOutcome } from "./bot-commands.js";
+import { botCommandRecord, botCommands, judgeBotCommand, type BotCommandOutcome, type StaffPlayerRef } from "./bot-commands.js";
 import { capabilities, type QqOfficialBotConfig } from "./capabilities/catalog.js";
 import { createRuntimeBus } from "./capabilities/runtime.js";
+import { recordChatNames } from "./player-names.js";
 import { announcementMessage, type Announcement } from "./shop-events.js";
 
 const log = logger("qq-bot");
@@ -269,9 +279,43 @@ export type QqPanelRecord = {
   target_type: "all" | "specific";
   panel: QqPanelConfig;
   version?: number;
+  user_openids?: string[];
+  group_openids?: string[];
+};
+
+export type QqGroupInfo = {
+  group_openid?: string;
+  group_name?: string;
+  group_member_num?: number;
+};
+
+export type QqPanelTier =
+  | "group_uninitialized"
+  | "group_player"
+  | "group_admin"
+  | "c2c_unbound"
+  | "c2c_player"
+  | "c2c_staff";
+
+export type QqPanelSyncEntry = {
+  scope: QqPanelScope;
+  targetType: "all" | "specific";
+  tier: QqPanelTier;
+  panelId: string;
+  action: "created" | "updated" | "deleted";
+  targetCount?: number;
 };
 
 export const PRISM_QQ_PANEL_REMARK = "PRiSM 指令面板";
+
+export const PRISM_QQ_PANEL_REMARKS: Record<QqPanelTier, string> = {
+  group_uninitialized: "PRiSM 群聊指令（待初始化）",
+  group_player: "PRiSM 群聊指令（玩家）",
+  group_admin: "PRiSM 群聊指令（含管理）",
+  c2c_unbound: "PRiSM 私聊指令（未绑定）",
+  c2c_player: "PRiSM 私聊指令（玩家）",
+  c2c_staff: "PRiSM 私聊指令（店员）",
+};
 
 type QqFetchFn = (
   input: Parameters<typeof globalThis.fetch>[0],
@@ -442,6 +486,21 @@ export class QqBotOpenApiClient {
       });
     } catch (error) {
       if (!(error instanceof QqBotApiError)) throw error;
+      // If Markdown contains external links and QQ rejects (e.g. URL_NOT_ALLOWED before domain whitelisting),
+      // strip external links and retry Markdown once before degrading to plain text.
+      const stripped = stripQqExternalMarkdownLinks(input.markdown);
+      if (stripped !== input.markdown) {
+        try {
+          return await this.postMessage(path, {
+            msgType: 2,
+            markdown: { content: stripped },
+            ...passive,
+            ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
+          });
+        } catch (retryError) {
+          if (!(retryError instanceof QqBotApiError)) throw retryError;
+        }
+      }
       log.warn("QQ Bot markdown send failed; falling back to plain text", {
         event: "qq_bot_markdown_fallback",
         path,
@@ -596,8 +655,24 @@ export class QqBotOpenApiClient {
     return (data ?? {}) as T;
   }
 
+  /**
+   * Fetch basic group info (`GET /v2/groups/{group_openid}/info`).
+   * Note: QQ Open Platform restricts this endpoint to whitelisted bots (returns error code `11253`
+   * otherwise), so permission/API failures return `null` silently.
+   */
+  async getGroupInfo(groupOpenId: string): Promise<QqGroupInfo | null> {
+    try {
+      return await this.requestJson<QqGroupInfo>(
+        "GET",
+        `/v2/groups/${encodeURIComponent(groupOpenId)}/info`,
+      );
+    } catch {
+      return null;
+    }
+  }
+
   /** List command panels for a scope (`GET /v2/panels?scope=...`). */
-  async listCommandPanels(scope: QqPanelScope, limit = 20): Promise<QqPanelRecord[]> {
+  async listCommandPanels(scope: QqPanelScope, limit = 50): Promise<QqPanelRecord[]> {
     const data = await this.requestJson<{ records?: QqPanelRecord[] }>(
       "GET",
       `/v2/panels?scope=${encodeURIComponent(scope)}&limit=${limit}`,
@@ -605,81 +680,577 @@ export class QqBotOpenApiClient {
     return Array.isArray(data.records) ? data.records : [];
   }
 
+  /** Fetch a single command panel including its `user_openids` / `group_openids` (`GET /v2/panels/{panel_id}`). */
+  async getCommandPanel(panelId: string): Promise<QqPanelRecord> {
+    return this.requestJson<QqPanelRecord>("GET", `/v2/panels/${encodeURIComponent(panelId)}`);
+  }
+
   /** Create a command panel (`POST /v2/panels`). */
   async createCommandPanel(input: {
     scope: QqPanelScope;
     target_type?: "all" | "specific";
+    user_openids?: string[];
+    group_openids?: string[];
     panel: QqPanelConfig;
   }): Promise<{ panel_id: string }> {
-    return this.requestJson<{ panel_id: string }>("POST", "/v2/panels", {
+    const body: Record<string, unknown> = {
       scope: input.scope,
       target_type: input.target_type ?? "all",
       panel: input.panel,
-    });
+    };
+    if (input.user_openids?.length) body.user_openids = input.user_openids;
+    if (input.group_openids?.length) body.group_openids = input.group_openids;
+    return this.requestJson<{ panel_id: string }>("POST", "/v2/panels", body);
   }
 
   /** Update an existing command panel (`PUT /v2/panels/{panel_id}`). */
   async updateCommandPanel(panelId: string, panel: QqPanelConfig): Promise<{ version?: number }> {
     return this.requestJson<{ version?: number }>("PUT", `/v2/panels/${encodeURIComponent(panelId)}`, { panel });
   }
+
+  /** Add or remove target users/groups for a `specific` panel (`PUT /v2/panels/{panel_id}/target`). */
+  async updateCommandPanelTargets(
+    panelId: string,
+    input: { op: "add" | "del"; user_openids?: string[]; group_openids?: string[] },
+  ): Promise<void> {
+    const body: Record<string, unknown> = { op: input.op };
+    if (input.user_openids?.length) body.user_openids = input.user_openids;
+    if (input.group_openids?.length) body.group_openids = input.group_openids;
+    await this.requestJson<Record<string, unknown>>(
+      "PUT",
+      `/v2/panels/${encodeURIComponent(panelId)}/target`,
+      body,
+    );
+  }
+
+  /** Delete an existing command panel (`DELETE /v2/panels/{panel_id}`). */
+  async deleteCommandPanel(panelId: string): Promise<void> {
+    await this.requestJson<Record<string, unknown>>("DELETE", `/v2/panels/${encodeURIComponent(panelId)}`);
+  }
 }
 
-/** Build the PRiSM command panel items (<= 20 items, Chinese primary labels or shop-configured aliases). */
-export function buildPrismQqPanelItems(
-  options: {
-    playerCommands?: "all" | "readonly";
-    powerOffStaffOnly?: boolean;
-    commandAliases?: BotCommandAliasMap | null;
-  } = {},
-): QqPanelItem[] {
-  const readonly = options.playerCommands === "readonly";
-  const offAdminOnly = readonly || !!options.powerOffStaffOnly;
-  return BOT_COMMAND_CATALOG.filter((entry) => entry.panel)
-    .slice(0, 20)
-    .map((entry) => {
-      const label = botCommandDisplayLabel(entry.id, options.commandAliases).slice(0, 12);
-      const onlyAdmin = entry.powerOff ? offAdminOnly : entry.requiresEffect ? readonly : false;
-      return {
-        type: "command" as const,
-        name: `/${label}`,
-        desc: botCommandPanelDesc(entry),
-        only_admin: onlyAdmin,
-      };
-    });
+/** Commands allowed for non-staff users in QQ C2C private chat (strictly read-only queries; `/bind` & write ops require group chat). */
+export const QQ_C2C_QUERY_ONLY_COMMANDS = new Set([
+  "billing",
+  "wallet",
+  "items",
+  "history",
+  "list",
+  "show",
+  "table.list",
+  "麻将列表",
+  "桌游列表",
+]);
+
+const C2C_UNBOUND_PANEL_COMMAND_IDS = new Set(["list", "show", "table.list"]);
+const C2C_PLAYER_QUERY_PANEL_COMMAND_IDS = new Set([
+  "billing",
+  "wallet",
+  "items",
+  "history",
+  "list",
+  "show",
+  "table.list",
+]);
+const ADMIN_PANEL_PRIORITY_ORDER: readonly string[] = [
+  "add",
+  "addx",
+  "del",
+  "overwrite",
+  "events",
+  "login",
+  "logout",
+  "billing",
+  "wallet",
+  "list",
+  "show",
+  "on",
+  "off",
+  "keep",
+  "coin",
+  "scan",
+  "lock",
+  "items",
+  "history",
+  "table.list",
+  "bind",
+  "table.join",
+  "table.leave",
+  "redeem",
+];
+
+function stripQqExternalMarkdownLinks(markdown: string): string {
+  return markdown
+    .replace(/\s*·?\s*\[(?:后台|打开后台|打开店铺网页|打开商家后台)\]\(https?:\/\/[^)]+\)/g, "")
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, "$1")
+    .trim();
+}
+
+function isHttpsUrl(url?: string | null): url is string {
+  return typeof url === "string" && /^https:\/\/\S+/i.test(url.trim());
 }
 
 /**
- * Sync PRiSM commands to QQ Official Bot command panels (`c2c` & `group` global panels)
- * via `/v2/panels` so typing `/` in QQ shows the command list.
+ * Build PRiSM command panel items (<= 20 items) for a target audience.
+ * Never sets `only_admin` on QQ panel items; authorization is enforced by PRiSM backend.
+ */
+export function buildPrismQqPanelItems(
+  options: {
+    audience?: "group_init" | "unbound" | "c2c_player" | "player" | "admin";
+    includeBind?: boolean;
+    playerCommands?: "all" | "readonly";
+    powerOffStaffOnly?: boolean;
+    commandAliases?: BotCommandAliasMap | null;
+    linkItem?: { name: string; desc: string; url: string } | null;
+  } = {},
+): QqPanelItem[] {
+  const audience = options.audience ?? "player";
+  const includeBind = options.includeBind ?? true;
+  const readonly = options.playerCommands === "readonly";
+  const offStaffOnly = readonly || !!options.powerOffStaffOnly;
+  const hasLink = !!options.linkItem && isHttpsUrl(options.linkItem.url);
+  const maxCmdItems = hasLink ? 19 : 20;
+
+  let entries = [...BOT_COMMAND_CATALOG];
+  if (audience === "group_init") {
+    entries = entries.filter((entry) => entry.id === "group.name");
+  } else if (audience === "unbound") {
+    entries = entries.filter((entry) => C2C_UNBOUND_PANEL_COMMAND_IDS.has(entry.id));
+  } else if (audience === "c2c_player") {
+    entries = entries.filter((entry) => C2C_PLAYER_QUERY_PANEL_COMMAND_IDS.has(entry.id));
+  } else if (audience === "player") {
+    entries = entries.filter((entry) => {
+      if (!entry.panel) return false;
+      if (!includeBind && entry.id === "bind") return false;
+      if (readonly && entry.requiresEffect) return false;
+      if (offStaffOnly && entry.powerOff) return false;
+      return true;
+    });
+  } else {
+    // Admin / staff panel: prioritize staff commands + `/events` + core operational commands within QQ's 20-item limit.
+    const byId = new Map(entries.map((entry) => [entry.id as string, entry]));
+    entries = ADMIN_PANEL_PRIORITY_ORDER
+      .filter((id) => includeBind || id !== "bind")
+      .map((id) => byId.get(id))
+      .filter((entry): entry is (typeof BOT_COMMAND_CATALOG)[number] => !!entry);
+  }
+
+  const items: QqPanelItem[] = entries.slice(0, maxCmdItems).map((entry) => {
+    const label = botCommandDisplayLabel(entry.id, options.commandAliases).slice(0, 12);
+    return {
+      type: "command" as const,
+      name: `/${label}`,
+      desc: botCommandPanelDesc(entry),
+    };
+  });
+
+  if (hasLink && options.linkItem) {
+    items.push({
+      type: "link",
+      name: options.linkItem.name.slice(0, 14),
+      desc: options.linkItem.desc.slice(0, 30),
+      link: options.linkItem.url.trim(),
+    });
+  }
+  return items;
+}
+
+const QQ_PANEL_TARGET_BATCH_SIZE = 20;
+const QQ_PANEL_MAX_TARGETS = 1000;
+
+function uniqueOpenIds(ids?: readonly string[]): string[] {
+  if (!ids?.length) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= QQ_PANEL_MAX_TARGETS) break;
+  }
+  return out;
+}
+
+function chunkList<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+async function syncSpecificQqPanel(
+  client: QqBotOpenApiClient,
+  existingPanels: readonly QqPanelRecord[],
+  options: {
+    scope: "c2c" | "group";
+    tier: QqPanelTier;
+    remark: string;
+    items: QqPanelItem[];
+    targetIds: readonly string[];
+  },
+): Promise<QqPanelSyncEntry | null> {
+  const { scope, tier, remark, items } = options;
+  const desired = uniqueOpenIds(options.targetIds);
+  const existing = existingPanels.find(
+    (record) => record.target_type === "specific" && record.panel?.remark === remark,
+  );
+
+  if (desired.length === 0) {
+    if (existing?.panel_id) {
+      await client.deleteCommandPanel(existing.panel_id);
+      return { scope, targetType: "specific", tier, panelId: existing.panel_id, action: "deleted", targetCount: 0 };
+    }
+    return null;
+  }
+
+  const targetField = scope === "c2c" ? "user_openids" : "group_openids";
+  const panel: QqPanelConfig = { items, remark };
+
+  if (existing?.panel_id) {
+    await client.updateCommandPanel(existing.panel_id, panel);
+    const detail = await client.getCommandPanel(existing.panel_id);
+    const current = uniqueOpenIds(scope === "c2c" ? detail.user_openids : detail.group_openids);
+    const currentSet = new Set(current);
+    const desiredSet = new Set(desired);
+    const toAdd = desired.filter((id) => !currentSet.has(id));
+    const toDel = current.filter((id) => !desiredSet.has(id));
+    for (const batch of chunkList(toAdd, QQ_PANEL_TARGET_BATCH_SIZE)) {
+      await client.updateCommandPanelTargets(existing.panel_id, { op: "add", [targetField]: batch });
+    }
+    for (const batch of chunkList(toDel, QQ_PANEL_TARGET_BATCH_SIZE)) {
+      await client.updateCommandPanelTargets(existing.panel_id, { op: "del", [targetField]: batch });
+    }
+    return {
+      scope,
+      targetType: "specific",
+      tier,
+      panelId: existing.panel_id,
+      action: "updated",
+      targetCount: desired.length,
+    };
+  }
+
+  const firstBatch = desired.slice(0, QQ_PANEL_TARGET_BATCH_SIZE);
+  const created = await client.createCommandPanel({
+    scope,
+    target_type: "specific",
+    [targetField]: firstBatch,
+    panel,
+  });
+  for (const batch of chunkList(desired.slice(QQ_PANEL_TARGET_BATCH_SIZE), QQ_PANEL_TARGET_BATCH_SIZE)) {
+    await client.updateCommandPanelTargets(created.panel_id, { op: "add", [targetField]: batch });
+  }
+  return {
+    scope,
+    targetType: "specific",
+    tier,
+    panelId: created.panel_id,
+    action: "created",
+    targetCount: desired.length,
+  };
+}
+
+/**
+ * Sync PRiSM commands to QQ Official Bot command panels (`/v2/panels`) with 6-tier granularity:
+ * - `group`:
+ *   - global (`all`): unnamed/uninitialized groups -> only `/group.name`
+ *   - specific (`playerGroupOpenIds`): named non-admin groups -> player commands (hides writes in readonly) + shop web link
+ *   - specific (`adminGroupOpenIds`): named admin groups -> staff + core commands + merchant dashboard link
+ * - `c2c`:
+ *   - global (`all`): unbound users -> public read-only queries (`list`, `show`, `table.list`) + shop web link (no `/bind`)
+ *   - specific (`c2cPlayerOpenIds`): bound non-staff players -> strictly read-only query commands + shop web link
+ *   - specific (`c2cStaffOpenIds`): bound shop staff/owners -> full staff + core commands + merchant dashboard link
  */
 export async function syncQqBotCommandPanels(
   client: QqBotOpenApiClient,
   options: {
     playerCommands?: "all" | "readonly";
+    staffCommands?: boolean;
     powerOffStaffOnly?: boolean;
     commandAliases?: BotCommandAliasMap | null;
     scopes?: readonly QqPanelScope[];
+    playerGroupOpenIds?: readonly string[];
+    adminGroupOpenIds?: readonly string[];
+    c2cPlayerOpenIds?: readonly string[];
+    c2cStaffOpenIds?: readonly string[];
+    shopWebUrl?: string | null;
+    merchantWebUrl?: string | null;
   } = {},
-): Promise<Array<{ scope: QqPanelScope; panelId: string; action: "created" | "updated" }>> {
+): Promise<QqPanelSyncEntry[]> {
   const scopes = options.scopes ?? (["c2c", "group"] as const);
-  const items = buildPrismQqPanelItems(options);
-  const panel: QqPanelConfig = { items, remark: PRISM_QQ_PANEL_REMARK };
-  const results: Array<{ scope: QqPanelScope; panelId: string; action: "created" | "updated" }> = [];
+  const staffEnabled = options.staffCommands !== false;
+  const shopLink = isHttpsUrl(options.shopWebUrl)
+    ? { name: "打开店铺网页", desc: "在网页自助入场、控机与查账", url: options.shopWebUrl.trim() }
+    : null;
+  const merchantLink = isHttpsUrl(options.merchantWebUrl)
+    ? { name: "打开商家后台", desc: "前往 PRiSM 网页管理玩家与账单", url: options.merchantWebUrl.trim() }
+    : null;
+  const results: QqPanelSyncEntry[] = [];
 
   for (const scope of scopes) {
     const existing = await client.listCommandPanels(scope);
-    const target =
-      existing.find((record) => record.target_type === "all" && record.panel?.remark === PRISM_QQ_PANEL_REMARK) ??
-      existing.find((record) => record.target_type === "all");
-    if (target?.panel_id) {
-      await client.updateCommandPanel(target.panel_id, panel);
-      results.push({ scope, panelId: target.panel_id, action: "updated" });
+
+    if (scope === "group") {
+      const initPanel: QqPanelConfig = {
+        items: buildPrismQqPanelItems({
+          audience: "group_init",
+          commandAliases: options.commandAliases,
+        }),
+        remark: PRISM_QQ_PANEL_REMARKS.group_uninitialized,
+      };
+      const globalTarget =
+        existing.find(
+          (record) =>
+            record.target_type === "all" &&
+            (record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_uninitialized ||
+              record.panel?.remark === PRISM_QQ_PANEL_REMARKS.group_player ||
+              record.panel?.remark === PRISM_QQ_PANEL_REMARK),
+        ) ?? existing.find((record) => record.target_type === "all");
+
+      if (globalTarget?.panel_id) {
+        await client.updateCommandPanel(globalTarget.panel_id, initPanel);
+        results.push({
+          scope: "group",
+          targetType: "all",
+          tier: "group_uninitialized",
+          panelId: globalTarget.panel_id,
+          action: "updated",
+        });
+      } else {
+        const created = await client.createCommandPanel({ scope: "group", target_type: "all", panel: initPanel });
+        results.push({
+          scope: "group",
+          targetType: "all",
+          tier: "group_uninitialized",
+          panelId: created.panel_id,
+          action: "created",
+        });
+      }
+
+      const adminGroupIds = staffEnabled ? uniqueOpenIds(options.adminGroupOpenIds) : [];
+      const adminGroupSet = new Set(adminGroupIds);
+      const rawPlayerGroupIds = staffEnabled
+        ? (options.playerGroupOpenIds ?? [])
+        : [...(options.playerGroupOpenIds ?? []), ...(options.adminGroupOpenIds ?? [])];
+      const playerGroupIds = uniqueOpenIds(rawPlayerGroupIds).filter((id) => !adminGroupSet.has(id));
+
+      const playerGroupEntry = await syncSpecificQqPanel(client, existing, {
+        scope: "group",
+        tier: "group_player",
+        remark: PRISM_QQ_PANEL_REMARKS.group_player,
+        items: buildPrismQqPanelItems({
+          audience: "player",
+          includeBind: true,
+          playerCommands: options.playerCommands,
+          powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAliases: options.commandAliases,
+          linkItem: shopLink,
+        }),
+        targetIds: playerGroupIds,
+      });
+      if (playerGroupEntry) results.push(playerGroupEntry);
+
+      const adminGroupEntry = await syncSpecificQqPanel(client, existing, {
+        scope: "group",
+        tier: "group_admin",
+        remark: PRISM_QQ_PANEL_REMARKS.group_admin,
+        items: buildPrismQqPanelItems({
+          audience: "admin",
+          includeBind: true,
+          playerCommands: options.playerCommands,
+          powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAliases: options.commandAliases,
+          linkItem: merchantLink,
+        }),
+        targetIds: adminGroupIds,
+      });
+      if (adminGroupEntry) results.push(adminGroupEntry);
+      continue;
+    }
+
+    if (scope === "c2c") {
+      const unboundPanel: QqPanelConfig = {
+        items: buildPrismQqPanelItems({
+          audience: "unbound",
+          includeBind: false,
+          playerCommands: options.playerCommands,
+          powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAliases: options.commandAliases,
+          linkItem: shopLink,
+        }),
+        remark: PRISM_QQ_PANEL_REMARKS.c2c_unbound,
+      };
+      const globalTarget =
+        existing.find(
+          (record) =>
+            record.target_type === "all" &&
+            (record.panel?.remark === PRISM_QQ_PANEL_REMARKS.c2c_unbound ||
+              record.panel?.remark === PRISM_QQ_PANEL_REMARK),
+        ) ?? existing.find((record) => record.target_type === "all");
+
+      if (globalTarget?.panel_id) {
+        await client.updateCommandPanel(globalTarget.panel_id, unboundPanel);
+        results.push({
+          scope: "c2c",
+          targetType: "all",
+          tier: "c2c_unbound",
+          panelId: globalTarget.panel_id,
+          action: "updated",
+        });
+      } else {
+        const created = await client.createCommandPanel({ scope: "c2c", target_type: "all", panel: unboundPanel });
+        results.push({
+          scope: "c2c",
+          targetType: "all",
+          tier: "c2c_unbound",
+          panelId: created.panel_id,
+          action: "created",
+        });
+      }
+
+      const staffIds = staffEnabled ? uniqueOpenIds(options.c2cStaffOpenIds) : [];
+      const staffSet = new Set(staffIds);
+      const rawPlayerIds = staffEnabled
+        ? (options.c2cPlayerOpenIds ?? [])
+        : [...(options.c2cPlayerOpenIds ?? []), ...(options.c2cStaffOpenIds ?? [])];
+      const playerIds = uniqueOpenIds(rawPlayerIds).filter((id) => !staffSet.has(id));
+
+      const c2cPlayerEntry = await syncSpecificQqPanel(client, existing, {
+        scope: "c2c",
+        tier: "c2c_player",
+        remark: PRISM_QQ_PANEL_REMARKS.c2c_player,
+        items: buildPrismQqPanelItems({
+          audience: "c2c_player",
+          includeBind: false,
+          playerCommands: options.playerCommands,
+          powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAliases: options.commandAliases,
+          linkItem: shopLink,
+        }),
+        targetIds: playerIds,
+      });
+      if (c2cPlayerEntry) results.push(c2cPlayerEntry);
+
+      const c2cStaffEntry = await syncSpecificQqPanel(client, existing, {
+        scope: "c2c",
+        tier: "c2c_staff",
+        remark: PRISM_QQ_PANEL_REMARKS.c2c_staff,
+        items: buildPrismQqPanelItems({
+          audience: "admin",
+          includeBind: false,
+          playerCommands: options.playerCommands,
+          powerOffStaffOnly: options.powerOffStaffOnly,
+          commandAliases: options.commandAliases,
+          linkItem: merchantLink,
+        }),
+        targetIds: staffIds,
+      });
+      if (c2cStaffEntry) results.push(c2cStaffEntry);
+      continue;
+    }
+
+    // Fallback for channel / dm (QQ only supports target_type = "all").
+    const fallbackPanel: QqPanelConfig = {
+      items: buildPrismQqPanelItems({
+        audience: "player",
+        includeBind: true,
+        playerCommands: options.playerCommands,
+        powerOffStaffOnly: options.powerOffStaffOnly,
+        commandAliases: options.commandAliases,
+        linkItem: shopLink,
+      }),
+      remark: PRISM_QQ_PANEL_REMARK,
+    };
+    const globalTarget = existing.find((record) => record.target_type === "all");
+    if (globalTarget?.panel_id) {
+      await client.updateCommandPanel(globalTarget.panel_id, fallbackPanel);
+      results.push({
+        scope,
+        targetType: "all",
+        tier: "group_player",
+        panelId: globalTarget.panel_id,
+        action: "updated",
+      });
     } else {
-      const created = await client.createCommandPanel({ scope, target_type: "all", panel });
-      results.push({ scope, panelId: created.panel_id, action: "created" });
+      const created = await client.createCommandPanel({ scope, target_type: "all", panel: fallbackPanel });
+      results.push({
+        scope,
+        targetType: "all",
+        tier: "group_player",
+        panelId: created.panel_id,
+        action: "created",
+      });
     }
   }
   return results;
+}
+
+/**
+ * Resolve all current shop targets (named player/admin groups, bound C2C players/staff, web links)
+ * from D1 and sync the requested QQ `/v2/panels` scopes.
+ */
+export async function syncQqBotPanelsForShop(
+  env: Env,
+  loaded: LoadedQqOfficialBot,
+  client: QqBotOpenApiClient,
+  options: {
+    scopes?: readonly QqPanelScope[];
+    knownGroupsOverride?: QqOfficialBotConfig["knownGroups"];
+    appOriginOverride?: string;
+  } = {},
+): Promise<QqPanelSyncEntry[]> {
+  const scopes = options.scopes ?? (["c2c", "group"] as const);
+  const needsC2c = scopes.includes("c2c");
+  const [view, boundPlayers, shopRow] = await Promise.all([
+    needsC2c ? botConfigView(env.DB, loaded.shopId, loaded.bot) : Promise.resolve(null),
+    needsC2c
+      ? env.DB.prepare(
+          "SELECT DISTINCT subject FROM player_identities WHERE shop_id=? AND provider=? ORDER BY subject",
+        )
+          .bind(loaded.shopId, QQ_BOT_PROVIDER)
+          .all<{ subject: string }>()
+      : Promise.resolve({ results: [] as { subject: string }[] }),
+    env.DB.prepare("SELECT public_id FROM shops WHERE id=?")
+      .bind(loaded.shopId)
+      .first<{ public_id: string }>(),
+  ]);
+
+  const c2cStaffOpenIds = view
+    ? view.staff.filter((s) => s.provider === QQ_BOT_PROVIDER).map((s) => s.subject)
+    : [];
+  const staffSet = new Set(c2cStaffOpenIds);
+  const c2cPlayerOpenIds = boundPlayers.results
+    .map((row) => row.subject)
+    .filter((subject) => !staffSet.has(subject));
+
+  const groups = options.knownGroupsOverride ?? loaded.qqOfficial.knownGroups ?? [];
+  const namedGroups = groups.filter((g) => !!g.name?.trim());
+  const adminGroupOpenIds = namedGroups.filter((g) => g.showAdminCommands).map((g) => g.groupOpenId);
+  const playerGroupOpenIds = namedGroups.filter((g) => !g.showAdminCommands).map((g) => g.groupOpenId);
+
+  const origin = (options.appOriginOverride ?? env.APP_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  const shopWebUrl = shopRow?.public_id && isHttpsUrl(origin)
+    ? `${origin}/t/${encodeURIComponent(shopRow.public_id)}`
+    : null;
+  const merchantWebUrl = shopRow?.public_id && isHttpsUrl(origin)
+    ? `${origin}/merchant/${encodeURIComponent(shopRow.public_id)}/players`
+    : null;
+
+  return syncQqBotCommandPanels(client, {
+    scopes,
+    playerCommands: loaded.bot.config.playerCommands,
+    staffCommands: loaded.bot.config.staffCommands,
+    powerOffStaffOnly: loaded.bot.config.powerOffStaffOnly,
+    commandAliases: loaded.bot.config.commandAliases,
+    playerGroupOpenIds,
+    adminGroupOpenIds,
+    c2cPlayerOpenIds,
+    c2cStaffOpenIds,
+    shopWebUrl,
+    merchantWebUrl,
+  });
 }
 
 /* ------------------------ destinations & rendering ------------------------ */
@@ -705,16 +1276,109 @@ export function parseQqDestination(destination: string): QqDestination | null {
   return { kind: "group", openId: rest };
 }
 
-/** Render a PRiSM `BotMessage` to plain text suitable for QQ Official Bot `msg_type = 0`. */
-export function renderQqBotMessage(message: BotMessage): string {
+export type QqNameDisplayMode = "group_card" | "nickname";
+
+/** Format an unbound QQ user OpenID as a compact short label instead of leaking a 32-char OpenID. */
+export function shortQqOpenIdLabel(openId: string): string {
+  const clean = openId.trim();
+  const tail = clean.length > 4 ? clean.slice(-4).toUpperCase() : clean.toUpperCase();
+  return tail ? `未绑定QQ用户 (…${tail})` : "未绑定QQ用户";
+}
+
+/**
+ * Render a PRiSM `BotMessage` to plain text suitable for QQ Official Bot `msg_type = 0`.
+ * Resolves the player's per-group card (`group:<groupOpenId>`) or global QQ nickname (`default`)
+ * from their structured identity KV display names, and always keeps their PRiSM ID appended at the end:
+ * e.g. `群A名片 (moons)` or `月 (moons)`.
+ */
+export function renderQqBotMessage(
+  message: BotMessage,
+  options: { nameDisplayMode?: QqNameDisplayMode; groupOpenId?: string } = {},
+): string {
+  const mode = options.nameDisplayMode ?? "group_card";
+  const groupKey = options.groupOpenId?.trim() ? groupIdentityNameKey(options.groupOpenId) : undefined;
+  const preferredKeys =
+    mode === "nickname"
+      ? (groupKey ? [DEFAULT_IDENTITY_NAME_KEY, groupKey] : [DEFAULT_IDENTITY_NAME_KEY])
+      : (groupKey ? [groupKey, DEFAULT_IDENTITY_NAME_KEY] : [DEFAULT_IDENTITY_NAME_KEY]);
+
   return message
     .map((segment) => {
       if ("text" in segment) return segment.text;
       if ("image" in segment) return "[图片]";
-      const identityName = segment.player.identities.find((id) => id.provider === QQ_BOT_PROVIDER)?.name;
-      return identityName || segment.player.displayName || segment.player.playerId;
+      const prismId = segment.player.displayName || segment.player.playerId;
+      const qqIdentity = segment.player.identities?.find((id) => id.provider === QQ_BOT_PROVIDER);
+      const qqLabel = qqIdentity
+        ? resolveIdentityDisplayName(qqIdentity.names ?? qqIdentity.name, preferredKeys)
+        : undefined;
+      if (qqLabel && qqLabel !== prismId) {
+        return `${qqLabel} (${prismId})`;
+      }
+      return prismId;
     })
     .join("");
+}
+
+function merchantPlayerDeepLink(appOrigin: string | undefined, shopCode: string, playerId: string): string | null {
+  const origin = (appOrigin ?? "").trim().replace(/\/+$/, "");
+  if (!isHttpsUrl(origin)) return null;
+  return `${origin}/merchant/${encodeURIComponent(shopCode)}/players?player=${encodeURIComponent(playerId)}`;
+}
+
+function qqInlineCmdTag(commandText: string, showLabel: string, isPrivate: boolean): string {
+  if (isPrivate) {
+    return `<qqbot-cmd-enter text="${encodeURIComponent(commandText)}" />`;
+  }
+  return `<qqbot-cmd-input text="${encodeURIComponent(commandText)}" show="${encodeURIComponent(showLabel)}" />`;
+}
+
+/**
+ * Enrich Markdown replies for staff with Option B inline clickable player tags
+ * (`<qqbot-cmd-enter>` in C2C / `<qqbot-cmd-input>` in group) and `[后台]` deep links.
+ */
+export function formatQqStaffEnrichedMarkdown(options: {
+  baseMarkdown: string;
+  commandName: string;
+  shopName: string;
+  shopCode: string;
+  appOrigin?: string;
+  isPrivate: boolean;
+  commandAliases?: BotCommandAliasMap | null;
+  staffPlayer?: StaffPlayerRef;
+  staffPlayers?: StaffPlayerRef[];
+}): string {
+  const billingCmd = `/${botCommandDisplayLabel("billing", options.commandAliases)}`;
+  const addCmd = `/${botCommandDisplayLabel("add", options.commandAliases)}`;
+  const overwriteCmd = `/${botCommandDisplayLabel("overwrite", options.commandAliases)}`;
+  const logoutCmd = `/${botCommandDisplayLabel("logout", options.commandAliases)}`;
+
+  if (options.staffPlayers?.length && (options.commandName === "list" || options.commandName === "events")) {
+    const title =
+      options.commandName === "events"
+        ? `**📋 近期动态** · ${options.shopName}`
+        : `**👥 在店玩家（${options.staffPlayers.length} 人）** · ${options.shopName}`;
+    const lines = [title];
+    for (const p of options.staffPlayers) {
+      const cmdTag = qqInlineCmdTag(`${billingCmd} ${p.displayName}`, p.displayName, options.isPrivate);
+      const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, p.playerId);
+      const linkPart = link ? ` · [后台](${link})` : "";
+      const detailPart = p.detail ? `（${p.detail}）` : "";
+      lines.push(`${cmdTag}${detailPart}${linkPart}`);
+    }
+    return lines.join("\n");
+  }
+
+  if (options.staffPlayer) {
+    const p = options.staffPlayer;
+    const quickAdd = `<qqbot-cmd-input text="${encodeURIComponent(`${addCmd} ${p.displayName} `)}" show="${encodeURIComponent("加余额")}" />`;
+    const quickOverwrite = `<qqbot-cmd-input text="${encodeURIComponent(`${overwriteCmd} ${p.displayName} `)}" show="${encodeURIComponent("调价")}" />`;
+    const quickLogout = qqInlineCmdTag(`${logoutCmd} ${p.displayName}`, "退场", options.isPrivate);
+    const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, p.playerId);
+    const linkPart = link ? ` · [打开后台](${link})` : "";
+    return `${options.baseMarkdown}\n\n> 店员快捷操作（${p.displayName}）：${quickAdd} · ${quickOverwrite} · ${quickLogout}${linkPart}`;
+  }
+
+  return options.baseMarkdown;
 }
 
 /** Extract image references (`https://...` or `data:image/...;base64,...`) from a PRiSM `BotMessage`. */
@@ -772,7 +1436,7 @@ export function formatQqMarkdownReply(
   const headerTitle =
     options.title ??
     (options.commandName && COMMAND_TITLES[options.commandName]
-      ? `${options.shopName ? `${options.shopName} · ` : ""}${COMMAND_TITLES[options.commandName]}`
+      ? `${COMMAND_TITLES[options.commandName]}${options.shopName ? ` · ${options.shopName}` : ""}`
       : options.shopName || undefined);
 
   const lines = trimmed.split(/\r?\n/);
@@ -786,7 +1450,7 @@ export function formatQqMarkdownReply(
     .join("\n");
 
   if (!headerTitle) return formattedBody;
-  return `### ${headerTitle}\n${formattedBody}`;
+  return `**${headerTitle}**\n${formattedBody}`;
 }
 
 function callbackButton(
@@ -998,16 +1662,91 @@ export function buildQqKeyboardFromActions(
   return { content: { rows } };
 }
 
+const QQ_QUICK_ACTION_BY_ID = new Map(QQ_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
+
+/**
+ * Build a QQ inline `keyboard` from the merchant's ordered `quickActions` list
+ * (defaulting to `DEFAULT_QQ_QUICK_ACTIONS` when omitted; empty array disables quick buttons).
+ * Optionally prepends entity-specific `prefixButtons` (e.g. per-machine or per-table actions) on row 0.
+ */
+export function buildQqQuickActionsKeyboard(options: {
+  quickActions?: readonly QqQuickActionId[] | null;
+  isPrivate: boolean;
+  playerCommands?: "all" | "readonly";
+  isStaff?: boolean;
+  isAdminGroup?: boolean;
+  commandAliases?: BotCommandAliasMap | null;
+  prefixButtons?: readonly QqKeyboardButton[];
+}): QqKeyboardPayload | undefined {
+  const readonly = options.playerCommands === "readonly";
+  const allowStaffButtons = Boolean(options.isStaff || options.isAdminGroup);
+  const allowEffectButtons = (!readonly || allowStaffButtons) && (!options.isPrivate || Boolean(options.isStaff));
+
+  const configured =
+    options.quickActions === undefined || options.quickActions === null
+      ? DEFAULT_QQ_QUICK_ACTIONS
+      : options.quickActions;
+
+  const seen = new Set<string>();
+  const actionButtons: QqKeyboardButton[] = [];
+  for (const id of configured) {
+    if (seen.has(id)) continue;
+    const spec = QQ_QUICK_ACTION_BY_ID.get(id);
+    if (!spec) continue;
+    if (spec.staffOnly && !allowStaffButtons) continue;
+    if (spec.requiresEffect && !allowEffectButtons) continue;
+    seen.add(id);
+    const style: 0 | 1 | 3 | 4 =
+      spec.style === "primary" ? 1 : spec.style === "danger" ? 3 : 0;
+    const cmdText = `/${botCommandDisplayLabel(spec.commandId, options.commandAliases)}`;
+    actionButtons.push(
+      callbackButton(spec.id, spec.label, cmdText, {
+        style,
+        ...(spec.confirm
+          ? {
+              modal: {
+                content: spec.confirm.content.slice(0, 40),
+                confirm_text: (spec.confirm.confirmText ?? "确认").slice(0, 4),
+                cancel_text: (spec.confirm.cancelText ?? "取消").slice(0, 4),
+              },
+            }
+          : {}),
+      }),
+    );
+    if (actionButtons.length >= 10) break;
+  }
+
+  const rows: QqKeyboardRow[] = [];
+  if (options.prefixButtons && options.prefixButtons.length > 0) {
+    rows.push({ buttons: options.prefixButtons.slice(0, 5) });
+  }
+  // Pack configured quick actions cleanly at up to 3 buttons per row (QQ allows up to 5 rows × 5 cols).
+  for (let i = 0; i < actionButtons.length && rows.length < 5; i += 3) {
+    rows.push({ buttons: actionButtons.slice(i, i + 3) });
+  }
+  if (!rows.length) return undefined;
+  return { content: { rows } };
+}
+
+function isEntitySpecificReplyAction(action: BotReplyAction): boolean {
+  return (
+    action.id.startsWith("dev_") ||
+    action.id.startsWith("tbl_join_") ||
+    action.id === "tbl_leave"
+  );
+}
+
 /** Build the welcome Markdown + plain text message for `GROUP_ADD_ROBOT` / `FRIEND_ADD`. */
 export function buildQqWelcomeReply(options: {
   shopName: string;
   isPrivate: boolean;
   playerCommands?: "all" | "readonly";
   commandAliases?: BotCommandAliasMap | null;
+  quickActions?: readonly QqQuickActionId[] | null;
 }): {
   text: string;
   markdown: string;
-  keyboard: QqKeyboardPayload;
+  keyboard?: QqKeyboardPayload;
 } {
   const readonly = options.playerCommands === "readonly";
   const prefix = options.isPrivate ? "" : "@我 并";
@@ -1032,7 +1771,12 @@ export function buildQqWelcomeReply(options: {
   return {
     text,
     markdown,
-    keyboard: buildQqCommandKeyboard({ isPrivate: options.isPrivate, playerCommands: options.playerCommands }),
+    keyboard: buildQqQuickActionsKeyboard({
+      quickActions: options.quickActions,
+      isPrivate: options.isPrivate,
+      playerCommands: options.playerCommands,
+      commandAliases: options.commandAliases,
+    }),
   };
 }
 
@@ -1379,6 +2123,9 @@ async function executeQqCommandAndReply(input: {
   sendTypingIndicator?: boolean;
 }): Promise<void> {
   const { env, loaded, client, parsed, isPrivate, userOpenId, groupOpenId, authorName, msgId, eventId } = input;
+  const groupName = !isPrivate
+    ? loaded.qqOfficial.knownGroups?.find((g) => g.groupOpenId === groupOpenId)?.name?.trim() || undefined
+    : undefined;
   const from: ChatIdentity = {
     provider: QQ_BOT_PROVIDER,
     subject: userOpenId,
@@ -1392,6 +2139,7 @@ async function executeQqCommandAndReply(input: {
   if (!shopRow) return;
   const shop = tenantShop(shopRow);
   const view = await botConfigView(env.DB, loaded.shopId, loaded.bot);
+  const isStaffUser = view.staff.some((s) => s.provider === QQ_BOT_PROVIDER && s.subject === userOpenId);
 
   let seq = 1;
   const nextSeq = () => seq++;
@@ -1409,72 +2157,237 @@ async function executeQqCommandAndReply(input: {
   const origin: FactOrigin = {
     via: { channel: "bot", resourceId: loaded.bot.id },
     botChannel: channel,
+    botChannelName: isPrivate ? "私聊" : (groupName ?? null),
     defer,
   };
 
   let outcome: BotCommandOutcome = { status: "failed" };
-  let says: Array<{ to?: string; message: BotMessage; markdown?: string; actions?: BotReplyAction[] }> = [];
-  try {
-    const result = await judgeBotCommand({
-      env,
-      waitUntil: defer,
-      shop,
-      deps: withOrigin(
-        getOrCreateShopDependencies(env.DB, shop, env.URL_ENCRYPTION_KEY, env),
-        { db: env.DB, env, shopId: loaded.shopId },
-        origin,
-      ),
-      bot: loaded.bot,
-      view,
-      from,
-      channel,
-      name: parsed.name,
-      args: parsed.args,
-      ...(parsed.target ? { target: parsed.target } : {}),
-    });
-    says = result.says;
-    outcome = result.outcome;
-  } catch (error) {
-    log.error(`qq bot command ${parsed.name} failed`, {
-      event: "qq_bot_command_failed",
-      shopId: loaded.shopId,
-      botId: loaded.bot.id,
-      command: parsed.name,
-      error,
-    });
-    says = [{ message: [{ text: "操作失败，请稍后再试。" }] }];
+  let says: Array<{
+    to?: string;
+    message: BotMessage;
+    player?: import("./bot-replies.js").Addressee;
+    markdown?: string;
+    actions?: BotReplyAction[];
+    staffPlayer?: StaffPlayerRef;
+    staffPlayers?: StaffPlayerRef[];
+  }> = [];
+
+  // QQ Official Bot adapter policy: non-staff users in C2C may only execute read-only query commands;
+  // side-effect commands (including `/bind`) must be run in a shop QQ group or on the web.
+  if (isPrivate && !isStaffUser && !QQ_C2C_QUERY_ONLY_COMMANDS.has(parsed.name)) {
+    const isBind = parsed.name === "bind" || parsed.name === "prism.bind";
+    says = [
+      {
+        message: [
+          {
+            text: isBind
+              ? "账号绑定仅支持在店铺 QQ 群内使用，请在店铺群里 @我 发送绑定命令。"
+              : "私聊仅支持查询类指令；入场、结账、绑定或操作设备请前往店铺 QQ 群或店铺网页。",
+          },
+        ],
+      },
+    ];
+    outcome = { status: "refused", code: "QQ_C2C_QUERY_ONLY" };
+  } else if (parsed.name === "group.name") {
+    // QQ Official Bot adapter-specific command: set or inspect the current group's remark name
+    // and automatically refresh the group command panels so the group switches from init -> active panel.
+    if (!view.settings.staffCommands) {
+      says = [{ message: [{ text: "员工命令未启用" }] }];
+      outcome = { status: "refused", code: "BOT_STAFF_COMMANDS_OFF" };
+    } else if (!isStaffUser) {
+      says = [{ message: [{ text: "权限不足" }] }];
+      outcome = { status: "refused", code: "FORBIDDEN" };
+    } else if (isPrivate || !groupOpenId) {
+      says = [{ message: [{ text: "该命令仅支持在 QQ 群内使用。" }] }];
+      outcome = { status: "refused", code: "QQ_GROUP_ONLY" };
+    } else {
+      const nextName = parsed.args.join(" ").trim().slice(0, 64);
+      if (!nextName) {
+        const currentName = groupName || "未设置";
+        says = [
+          {
+            message: [
+              {
+                text: `当前群备注：${currentName}\n群地址：qqbot:${groupOpenId}\n发送 /${botCommandDisplayLabel("group.name", loaded.bot.config.commandAliases)} <群备注名> 即可修改。`,
+              },
+            ],
+          },
+        ];
+        outcome = { status: "answered" };
+      } else {
+        let updatedGroups = loaded.qqOfficial.knownGroups ?? [];
+        await updateQqBotKnownGroups(env.DB, loaded.shopId, loaded.bot.id, (groups) => {
+          const prev = groups.find((g) => g.groupOpenId === groupOpenId);
+          const rest = groups.filter((g) => g.groupOpenId !== groupOpenId);
+          updatedGroups = [
+            {
+              groupOpenId,
+              name: nextName,
+              joinedAt: prev?.joinedAt ?? new Date().toISOString(),
+              rejectProactive: prev?.rejectProactive ?? false,
+              showAdminCommands: prev?.showAdminCommands ?? false,
+            },
+            ...rest,
+          ];
+          return updatedGroups;
+        });
+        defer(
+          syncQqBotPanelsForShop(env, loaded, client, {
+            scopes: ["group"],
+            knownGroupsOverride: updatedGroups,
+          }).catch((error) =>
+            log.warn("failed to auto-sync group panels after /group.name", {
+              event: "qq_bot_group_panel_autosync_failed",
+              groupOpenId,
+              error,
+            }),
+          ),
+        );
+        says = [
+          {
+            message: [
+              {
+                text: `已将当前群备注设为「${nextName}」，并已自动刷新本群的指令面板。`,
+              },
+            ],
+          },
+        ];
+        outcome = { status: "answered" };
+      }
+    }
+  } else {
+    try {
+      const result = await fromOrigin(origin, () =>
+        judgeBotCommand({
+          env,
+          waitUntil: defer,
+          shop,
+          deps: withOrigin(
+            getOrCreateShopDependencies(env.DB, shop, env.URL_ENCRYPTION_KEY, env),
+            { db: env.DB, env, shopId: loaded.shopId },
+            origin,
+          ),
+          bot: loaded.bot,
+          view,
+          from,
+          channel,
+          name: parsed.name,
+          args: parsed.args,
+          ...(parsed.target ? { target: parsed.target } : {}),
+        }),
+      );
+      says = result.says;
+      outcome = result.outcome;
+      // After a successful `/bind`, automatically refresh C2C panels so the user immediately
+      // transitions from `c2c_unbound` to `c2c_player` or `c2c_staff`.
+      if (outcome.status === "answered" && (parsed.name === "bind" || parsed.name === "prism.bind")) {
+        defer(
+          syncQqBotPanelsForShop(env, loaded, client, { scopes: ["c2c"] }).catch((error) =>
+            log.warn("failed to auto-sync c2c panels after /bind", {
+              event: "qq_bot_c2c_panel_autosync_failed",
+              userOpenId,
+              error,
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      log.error(`qq bot command ${parsed.name} failed`, {
+        event: "qq_bot_command_failed",
+        shopId: loaded.shopId,
+        botId: loaded.bot.id,
+        command: parsed.name,
+        error,
+      });
+      says = [{ message: [{ text: "操作失败，请稍后再试。" }] }];
+    }
   }
 
   const useRich = loaded.qqOfficial.richMessages !== false;
-  const fallbackKeyboard = useRich
-    ? buildQqCommandKeyboard({
-        commandName: parsed.name,
+  const isAdminGroup = !isPrivate
+    ? Boolean(loaded.qqOfficial.knownGroups?.find((g) => g.groupOpenId === groupOpenId)?.showAdminCommands)
+    : false;
+  const defaultQuickKeyboard = useRich
+    ? buildQqQuickActionsKeyboard({
+        quickActions: loaded.qqOfficial.quickActions,
         isPrivate,
         playerCommands: loaded.bot.config.playerCommands,
+        isStaff: isStaffUser,
+        isAdminGroup,
+        commandAliases: loaded.bot.config.commandAliases,
       })
     : undefined;
 
+  const nameDisplayMode = loaded.qqOfficial.nameDisplayMode ?? "group_card";
   for (let i = 0; i < says.length; i++) {
     const say = says[i]!;
-    const text = renderQqBotMessage(say.message).trim();
+    const targetDest = say.to ? parseQqDestination(say.to) : null;
+    const renderGroupOpenId = targetDest
+      ? (targetDest.kind === "group" ? targetDest.openId : undefined)
+      : (!isPrivate ? groupOpenId : undefined);
+    const text = renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId }).trim();
     const images = extractQqBotImages(say.message);
     const isLastSay = i === says.length - 1;
     const sameChannel = !say.to || say.to === channel;
     const passiveMsgId = sameChannel ? msgId : undefined;
     const passiveEventId = sameChannel && !passiveMsgId ? eventId : undefined;
-    const dynamicKeyboard =
-      useRich && say.actions?.length ? buildQqKeyboardFromActions(say.actions, isPrivate) : undefined;
-    const keyboard = dynamicKeyboard ?? (isLastSay && sameChannel ? fallbackKeyboard : undefined);
+    const entityActions = useRich && say.actions?.length
+      ? say.actions.filter(isEntitySpecificReplyAction)
+      : [];
+    const entityKeyboard = entityActions.length > 0
+      ? buildQqKeyboardFromActions(entityActions, isPrivate)
+      : undefined;
+    const prefixButtons =
+      entityKeyboard && "content" in entityKeyboard
+        ? entityKeyboard.content.rows.flatMap((row) => row.buttons)
+        : undefined;
+    const keyboard = !useRich || !sameChannel
+      ? undefined
+      : prefixButtons && prefixButtons.length > 0
+        ? buildQqQuickActionsKeyboard({
+            quickActions: loaded.qqOfficial.quickActions,
+            isPrivate,
+            playerCommands: loaded.bot.config.playerCommands,
+            isStaff: isStaffUser,
+            isAdminGroup,
+            commandAliases: loaded.bot.config.commandAliases,
+            prefixButtons,
+          })
+        : isLastSay
+          ? defaultQuickKeyboard
+          : undefined;
 
     if (text) {
       try {
         if (useRich) {
-          const markdown =
-            say.markdown?.trim() ||
+          const renderedPlayerLabel = say.player?.player
+            ? renderQqBotMessage(botMessage(say.player.player), {
+                nameDisplayMode,
+                groupOpenId: renderGroupOpenId,
+              })
+            : (say.player?.subject ? shortQqOpenIdLabel(say.player.subject) : "");
+          const resolvedSayMarkdown = say.markdown?.trim()
+            ? say.markdown.trim().replaceAll("{{PLAYER}}", renderedPlayerLabel)
+            : "";
+          const baseMarkdown =
+            resolvedSayMarkdown ||
             formatQqMarkdownReply(text, {
               shopName: shop.name,
               commandName: parsed.name,
             });
+          const markdown = isStaffUser && (say.staffPlayer || say.staffPlayers?.length)
+            ? formatQqStaffEnrichedMarkdown({
+                baseMarkdown,
+                commandName: parsed.name,
+                shopName: shop.name,
+                shopCode: shop.public_id,
+                appOrigin: env.APP_ORIGIN,
+                isPrivate,
+                commandAliases: loaded.bot.config.commandAliases,
+                staffPlayer: say.staffPlayer,
+                staffPlayers: say.staffPlayers,
+              })
+            : baseMarkdown;
           const richInput: QqRichMessageInput = {
             text,
             markdown,
@@ -1539,7 +2452,14 @@ async function executeQqCommandAndReply(input: {
       capability: "bot",
       name: "bot.command",
       payload: botCommandRecord(
-        { name: parsed.name, args: parsed.args, from, ...(parsed.target ? { target: parsed.target } : {}), channel },
+        {
+          name: parsed.name,
+          args: parsed.args,
+          from: { ...from, ...(from.name ? {} : { name: shortQqOpenIdLabel(userOpenId) }) },
+          ...(parsed.target ? { target: parsed.target } : {}),
+          channel,
+          ...(groupName ? { groupName } : {}),
+        },
         outcome,
       ),
     })
@@ -1585,19 +2505,18 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
     const dedupKey = `${loaded.bot.id}:interaction:${rawInteractionId || payload.id || ""}`;
     if ((rawInteractionId || payload.id) && !markEventSeen(dedupKey)) return;
 
-    // Immediately acknowledge within QQ's 3-second window so the button stops loading.
-    if (rawInteractionId) {
-      try {
-        await client.respondInteraction(rawInteractionId, 0);
-      } catch (error) {
-        log.warn("failed to acknowledge QQ Bot interaction", {
-          event: "qq_bot_interaction_ack_failed",
-          botId: loaded.bot.id,
-          interactionId: rawInteractionId,
-          error,
-        });
-      }
-    }
+    // Immediately acknowledge within QQ's 3-second window so the button stops loading,
+    // running concurrently with command execution to minimize end-to-end latency.
+    const ackPromise = rawInteractionId
+      ? client.respondInteraction(rawInteractionId, 0).catch((error) => {
+          log.warn("failed to acknowledge QQ Bot interaction", {
+            event: "qq_bot_interaction_ack_failed",
+            botId: loaded.bot.id,
+            interactionId: rawInteractionId,
+            error,
+          });
+        })
+      : Promise.resolve();
 
     const innerData = data.data && typeof data.data === "object" ? (data.data as Record<string, unknown>) : {};
     const resolved =
@@ -1610,7 +2529,10 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
       (typeof data.button_data === "string" ? data.button_data : "");
     const commandText = rawButtonData.startsWith("cmd:") ? rawButtonData.slice(4).trim() : rawButtonData.trim();
     const parsed = commandText ? parseQqCommandText(commandText, undefined, loaded.bot.config.commandAliases) : null;
-    if (!parsed) return;
+    if (!parsed) {
+      await ackPromise;
+      return;
+    }
 
     const scene = typeof data.scene === "string" ? data.scene : "";
     const chatType = typeof data.chat_type === "number" ? data.chat_type : undefined;
@@ -1623,19 +2545,25 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
           : typeof data.user_openid === "string"
             ? data.user_openid
             : "");
-    if (!userOpenId || (!isPrivate && !groupOpenId)) return;
+    if (!userOpenId || (!isPrivate && !groupOpenId)) {
+      await ackPromise;
+      return;
+    }
 
-    await executeQqCommandAndReply({
-      env,
-      loaded,
-      client,
-      parsed,
-      isPrivate,
-      userOpenId,
-      groupOpenId,
-      eventId: payload.id,
-      waitUntil: options.waitUntil,
-    });
+    await Promise.all([
+      ackPromise,
+      executeQqCommandAndReply({
+        env,
+        loaded,
+        client,
+        parsed,
+        isPrivate,
+        userOpenId,
+        groupOpenId,
+        eventId: payload.id,
+        waitUntil: options.waitUntil,
+      }),
+    ]);
     return;
   }
 
@@ -1653,9 +2581,21 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
 
     const nowIso = new Date().toISOString();
     if (eventType === "GROUP_ADD_ROBOT") {
+      const groupInfo = await client.getGroupInfo(groupOpenId);
+      const fetchedName = groupInfo?.group_name?.trim() || undefined;
       await updateQqBotKnownGroups(env.DB, loaded.shopId, loaded.bot.id, (groups) => {
+        const prev = groups.find((g) => g.groupOpenId === groupOpenId);
         const rest = groups.filter((g) => g.groupOpenId !== groupOpenId);
-        return [{ groupOpenId, joinedAt: nowIso, rejectProactive: false }, ...rest];
+        return [
+          {
+            groupOpenId,
+            ...(prev?.name || fetchedName ? { name: prev?.name || fetchedName } : {}),
+            joinedAt: nowIso,
+            rejectProactive: false,
+            showAdminCommands: prev?.showAdminCommands ?? false,
+          },
+          ...rest,
+        ];
       }).catch((error) =>
         log.warn("failed to record known QQ group", { event: "qq_bot_known_group_failed", groupOpenId, error }),
       );
@@ -1668,6 +2608,7 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
           isPrivate: false,
           playerCommands: loaded.bot.config.playerCommands,
           commandAliases: loaded.bot.config.commandAliases,
+          quickActions: loaded.qqOfficial.quickActions,
         });
         let seq = 1;
         try {
@@ -1704,7 +2645,7 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
       if (exists) {
         return groups.map((g) => (g.groupOpenId === groupOpenId ? { ...g, rejectProactive } : g));
       }
-      return [{ groupOpenId, joinedAt: nowIso, rejectProactive }, ...groups];
+      return [{ groupOpenId, joinedAt: nowIso, rejectProactive, showAdminCommands: false }, ...groups];
     }).catch(() => {});
     return;
   }
@@ -1738,6 +2679,7 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
         isPrivate: true,
         playerCommands: loaded.bot.config.playerCommands,
         commandAliases: loaded.bot.config.commandAliases,
+        quickActions: loaded.qqOfficial.quickActions,
       });
       let seq = 1;
       try {
@@ -1776,9 +2718,6 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
 
   const content = typeof data.content === "string" ? data.content : "";
   const mentions = Array.isArray(data.mentions) ? (data.mentions as QqEventMention[]) : undefined;
-  const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commandAliases);
-  if (!parsed) return;
-
   const author = (data.author && typeof data.author === "object" ? data.author : {}) as QqEventAuthor;
   const isPrivate = eventType === "C2C_MESSAGE_CREATE";
   const userOpenId = isPrivate
@@ -1787,12 +2726,38 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
   const groupOpenId = !isPrivate && typeof data.group_openid === "string" ? data.group_openid : "";
   if (!userOpenId || (!isPrivate && !groupOpenId)) return;
 
+  const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commandAliases);
+  if (!parsed) {
+    if (isPrivate && content.trim()) {
+      await client
+        .sendPrivateMessage(userOpenId, {
+          content: "我是自动服务机器人，私聊仅支持查询指令（发送 / 查看）；入场、绑定或联系店员请前往店铺 QQ 群或店铺网页。",
+          ...(msgId ? { msgId, msgSeq: 1 } : {}),
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
   // Opportunistically record any group we receive commands from if not already in `knownGroups`.
   if (!isPrivate && groupOpenId && !loaded.qqOfficial.knownGroups?.some((g) => g.groupOpenId === groupOpenId)) {
-    const recordGroup = updateQqBotKnownGroups(env.DB, loaded.shopId, loaded.bot.id, (groups) => {
-      if (groups.some((g) => g.groupOpenId === groupOpenId)) return groups;
-      return [{ groupOpenId, joinedAt: new Date().toISOString(), rejectProactive: false }, ...groups];
-    }).catch(() => {});
+    const recordGroup = (async () => {
+      const groupInfo = await client.getGroupInfo(groupOpenId);
+      const fetchedName = groupInfo?.group_name?.trim() || undefined;
+      await updateQqBotKnownGroups(env.DB, loaded.shopId, loaded.bot.id, (groups) => {
+        if (groups.some((g) => g.groupOpenId === groupOpenId)) return groups;
+        return [
+          {
+            groupOpenId,
+            ...(fetchedName ? { name: fetchedName } : {}),
+            joinedAt: new Date().toISOString(),
+            rejectProactive: false,
+            showAdminCommands: false,
+          },
+          ...groups,
+        ];
+      });
+    })().catch(() => {});
     if (options.waitUntil) {
       options.waitUntil(recordGroup);
     } else {
@@ -1800,7 +2765,14 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
     }
   }
 
-  const authorName = (!isPrivate ? author.member_nickname : undefined) || author.username;
+  const rawGroupCard = !isPrivate ? author.member_nickname?.trim() || undefined : undefined;
+  const rawNickname = author.username?.trim() || undefined;
+  const identityNameEntries: IdentityDisplayNameEntry[] = [];
+  if (rawNickname) identityNameEntries.push({ key: DEFAULT_IDENTITY_NAME_KEY, value: rawNickname });
+  if (rawGroupCard && groupOpenId) {
+    identityNameEntries.push({ key: groupIdentityNameKey(groupOpenId), value: rawGroupCard });
+  }
+  const authorName = rawNickname || rawGroupCard;
   await executeQqCommandAndReply({
     env,
     loaded,
@@ -1814,6 +2786,19 @@ export async function handleQqWebhookDispatch(options: HandleQqDispatchOptions):
     waitUntil: options.waitUntil,
     sendTypingIndicator: isPrivate,
   });
+
+  // Record both global QQ nickname (`default`) and per-group card (`group:<groupOpenId>`) after command execution
+  // so a `/bind` command immediately persists both keys into `player_identities.display_name`.
+  if (identityNameEntries.length > 0) {
+    const persistNames = recordChatNames(env, loaded.shopId, [
+      { provider: QQ_BOT_PROVIDER, subject: userOpenId, entries: identityNameEntries },
+    ]).catch(() => {});
+    if (options.waitUntil) {
+      options.waitUntil(persistNames);
+    } else {
+      await persistNames;
+    }
+  }
 }
 
 /* ------------------------ proactive announcements ------------------------- */
@@ -1870,6 +2855,11 @@ export async function deliverQqOfficialAnnouncements(
         .filter((g) => g.rejectProactive)
         .map((g) => g.groupOpenId),
     );
+    const adminGroupIds = new Set(
+      (loaded.qqOfficial.knownGroups ?? [])
+        .filter((g) => g.showAdminCommands)
+        .map((g) => g.groupOpenId),
+    );
 
     const client = new QqBotOpenApiClient({
       appId: loaded.qqOfficial.appId,
@@ -1878,6 +2868,16 @@ export async function deliverQqOfficialAnnouncements(
       fetch: fetchImpl,
     });
     const useRich = loaded.qqOfficial.richMessages !== false;
+    const attachBroadcastQuickActions = useRich && loaded.qqOfficial.broadcastQuickActions !== false;
+    let staffOpenIds: Set<string> | null = null;
+    if (attachBroadcastQuickActions) {
+      const view = await botConfigView(env.DB, shopId, loaded.bot).catch(() => null);
+      staffOpenIds = new Set(
+        (view?.staff ?? [])
+          .filter((s) => s.provider === QQ_BOT_PROVIDER)
+          .map((s) => s.subject),
+      );
+    }
 
     for (const { to, templates, ignorePrivacyMode } of deliveries) {
       const destinations = to.filter((dest) => {
@@ -1893,15 +2893,30 @@ export async function deliverQqOfficialAnnouncements(
       const message = privacyActive && !ignorePrivacyMode && announcement.player
         ? maskBotMessagePlayers(rawMessage, (player) => player.playerId === announcement.player!.playerId)
         : rawMessage;
-      const content = renderQqBotMessage(message).trim();
-      if (!content) continue;
 
       for (const destination of destinations) {
+        const parsedDest = parseQqDestination(destination);
+        const content = renderQqBotMessage(message, {
+          nameDisplayMode: loaded.qqOfficial.nameDisplayMode,
+          groupOpenId: parsedDest?.kind === "group" ? parsedDest.openId : undefined,
+        }).trim();
+        if (!content) continue;
+        const keyboard = attachBroadcastQuickActions && parsedDest
+          ? buildQqQuickActionsKeyboard({
+              quickActions: loaded.qqOfficial.quickActions,
+              isPrivate: parsedDest.kind === "private",
+              playerCommands: loaded.bot.config.playerCommands,
+              isStaff: parsedDest.kind === "private" && Boolean(staffOpenIds?.has(parsedDest.openId)),
+              isAdminGroup: parsedDest.kind === "group" && adminGroupIds.has(parsedDest.openId),
+              commandAliases: loaded.bot.config.commandAliases,
+            })
+          : undefined;
         try {
           if (useRich) {
             await client.sendRichToDestination(destination, {
               text: content,
-              markdown: formatQqMarkdownReply(content, { title: "店铺播报" }),
+              markdown: formatQqMarkdownReply(content, { title: "📢 店铺播报" }),
+              ...(keyboard ? { keyboard } : {}),
             });
           } else {
             await client.sendToDestination(destination, { content });

@@ -106,7 +106,7 @@ import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
 import { botTokenRelease, botTokenRevocation } from "../../resources/bot.js";
-import { QqBotApiError, QqBotOpenApiClient, loadQqOfficialBotByPublicId, syncQqBotCommandPanels } from "../../resources/qq-official-bot.js";
+import { QqBotApiError, QqBotOpenApiClient, loadQqOfficialBotByPublicId, syncQqBotPanelsForShop } from "../../resources/qq-official-bot.js";
 
 /** Restore pre-fork merchant machine discovery and audit-history contracts. */
 export const merchantResourceRouter = new Hono<AppBindings>();
@@ -1636,13 +1636,39 @@ async function nextBot(
       ? before?.qqOfficial
       : body.bot.qqOfficial === null
         ? null
-        : {
-            ...body.bot.qqOfficial,
-            knownGroups:
-              body.bot.qqOfficial.knownGroups?.length
-                ? body.bot.qqOfficial.knownGroups
-                : before?.qqOfficial?.knownGroups ?? [],
-          };
+        : (() => {
+            const existingGroups = before?.qqOfficial?.knownGroups ?? [];
+            const incomingGroups = body.bot.qqOfficial.knownGroups;
+            let knownGroups = existingGroups;
+            if (incomingGroups) {
+              const incomingById = new Map(incomingGroups.map((g) => [g.groupOpenId, g]));
+              const merged = existingGroups.map((prev) => {
+                const edited = incomingById.get(prev.groupOpenId);
+                if (!edited) return prev;
+                const cleanName = edited.name?.trim() || undefined;
+                return {
+                  ...prev,
+                  ...(cleanName ? { name: cleanName } : { name: undefined }),
+                  showAdminCommands: !!edited.showAdminCommands,
+                };
+              });
+              const seen = new Set(merged.map((g) => g.groupOpenId));
+              for (const g of incomingGroups) {
+                if (!seen.has(g.groupOpenId)) {
+                  merged.push({
+                    ...g,
+                    ...(g.name?.trim() ? { name: g.name.trim() } : { name: undefined }),
+                    showAdminCommands: !!g.showAdminCommands,
+                  });
+                }
+              }
+              knownGroups = merged;
+            }
+            return {
+              ...body.bot.qqOfficial,
+              knownGroups,
+            };
+          })();
   const config = capabilities.bot.config.parse({
     ...before,
     ...body.bot,
@@ -1880,10 +1906,9 @@ merchantResourceRouter.post("/machines/:id/qq-bot/sync-commands", async (c) => {
     sandbox: loaded.qqOfficial.sandbox,
   });
   try {
-    const panels = await syncQqBotCommandPanels(client, {
-      playerCommands: loaded.bot.config.playerCommands,
-      powerOffStaffOnly: loaded.bot.config.powerOffStaffOnly,
-      commandAliases: loaded.bot.config.commandAliases,
+    const origin = (c.env.APP_ORIGIN || new URL(c.req.url).origin).replace(/\/+$/, "");
+    const panels = await syncQqBotPanelsForShop(c.env, loaded, client, {
+      appOriginOverride: origin,
     });
     return c.json({ panels });
   } catch (error) {

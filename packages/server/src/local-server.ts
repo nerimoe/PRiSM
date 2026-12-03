@@ -543,9 +543,16 @@ export function initializeLocalDatabase(
     if (!exists) db.run(`ALTER TABLE machines ADD COLUMN ${column} ${type}`);
   }
 
-  // What each chat platform calls a player (migration 0057).
+  // What each chat platform calls a player (migration 0057 + KV object migration 20261203064000).
   const identityNamed = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'display_name'").get();
   if (!identityNamed) db.run("ALTER TABLE player_identities ADD COLUMN display_name TEXT");
+  db.run(
+    `UPDATE player_identities
+     SET display_name = json_object('default', TRIM(display_name))
+     WHERE display_name IS NOT NULL
+       AND TRIM(display_name) <> ''
+       AND (json_valid(display_name) = 0 OR json_type(display_name) <> 'object')`,
+  );
 
   // Fine-grained member permissions (migration 20261201171957).
   const memberPermissions = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_members') WHERE name = 'permissions_json'").get();
@@ -759,11 +766,17 @@ export function createLocalServer(
 
   // Device software connects through the embedded relay on the Worker; this
   // local runtime only serves the HTTP API.
+  const localExecutionCtx = {
+    waitUntil(promise: Promise<unknown>) {
+      Promise.resolve(promise).catch(() => undefined);
+    },
+    passThroughOnException() {},
+  };
   const server = Bun.serve({
     port,
     hostname: options.hostname,
     fetch(request) {
-      return app.fetch(request, env);
+      return app.fetch(request, env, localExecutionCtx as unknown as ExecutionContext);
     },
   });
 

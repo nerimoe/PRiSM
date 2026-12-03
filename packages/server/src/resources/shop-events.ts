@@ -9,7 +9,17 @@
  * shop's template would only replace.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { announcementEntry, announcementWhere, attemptReason, botMessage, renderBotReplyTemplate, type BotMessage } from "@prism/core";
+import {
+  announcementEntry,
+  announcementWhere,
+  attemptReason,
+  botMessage,
+  parseIdentityDisplayNames,
+  renderBotReplyTemplate,
+  resolveIdentityDisplayName,
+  type BotMessage,
+  type IdentityDisplayNameEntry,
+} from "@prism/core";
 import type { Env } from "../bindings.js";
 import { sendShopEvent, type HubCalls } from "../durable-objects/shop-hub-client.js";
 import { deliverQqOfficialAnnouncements } from "./qq-official-bot.js";
@@ -19,7 +29,7 @@ export type EventPlayer = {
   playerId: string;
   displayName: string | null;
   /** `name`: what that platform calls them, for a bot there to say. */
-  identities: Array<{ provider: string; subject: string; name?: string }>;
+  identities: Array<{ provider: string; subject: string; name?: string; names?: IdentityDisplayNameEntry[] }>;
   privacyMode?: boolean;
 };
 
@@ -39,6 +49,7 @@ export type Announcement = {
   via?: string | null;
   botId?: string;
   botChannel?: string;
+  botChannelName?: string;
   values?: Record<string, string | BotMessage>;
 };
 
@@ -54,7 +65,16 @@ export async function eventPlayer(db: D1DatabaseLike, shopId: string, playerId: 
   return {
     playerId,
     displayName: player?.display_name ?? null,
-    identities: identities.results.map((row) => ({ provider: row.provider, subject: row.subject, ...(row.display_name ? { name: row.display_name } : {}) })),
+    identities: identities.results.map((row) => {
+      const parsedNames = parseIdentityDisplayNames(row.display_name);
+      const defaultName = resolveIdentityDisplayName(parsedNames);
+      return {
+        provider: row.provider,
+        subject: row.subject,
+        ...(defaultName ? { name: defaultName } : {}),
+        ...(parsedNames.length ? { names: parsedNames } : {}),
+      };
+    }),
     privacyMode: Boolean(player?.privacy_mode),
   };
 }
@@ -75,7 +95,7 @@ export function announcementMessage(announcement: Announcement, templates?: Reco
   const values = {
     player: announcement.player ?? NOBODY[announcement.key] ?? "店员",
     device: announcement.resourceName || announcement.resourceId,
-    where: announcementWhere(announcement.via),
+    where: announcementWhere(announcement.via, announcement.botChannelName),
     ...announcement.values,
   };
   const fallback = renderBotReplyTemplate(template, { [template]: entry?.text ?? announcement.key }, botMessage(entry?.text ?? announcement.key), values);

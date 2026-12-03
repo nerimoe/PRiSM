@@ -598,7 +598,16 @@ export type QqOfficialBotSettings = {
   sandbox?: boolean;
   richMessages?: boolean;
   welcomeEnabled?: boolean;
-  knownGroups?: Array<{ groupOpenId: string; joinedAt: string; rejectProactive?: boolean }>;
+  nameDisplayMode?: "group_card" | "nickname";
+  quickActions?: import("@prism/core").QqQuickActionId[];
+  broadcastQuickActions?: boolean;
+  knownGroups?: Array<{
+    groupOpenId: string;
+    name?: string;
+    joinedAt: string;
+    rejectProactive?: boolean;
+    showAdminCommands?: boolean;
+  }>;
 };
 
 export type BotSettings = {

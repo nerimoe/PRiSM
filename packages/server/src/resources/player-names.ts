@@ -8,14 +8,28 @@
  * "Player 75", `isPlaceholderPlayerName`); after that it is the shop's or the
  * player's, and no chat changes it.
  */
-import { chatName, type EventEffect } from "@prism/core";
+import {
+  DEFAULT_IDENTITY_NAME_KEY,
+  chatName,
+  mergeIdentityDisplayNames,
+  resolveIdentityDisplayName,
+  type EventEffect,
+  type IdentityDisplayNameEntry,
+} from "@prism/core";
 import type { Env } from "../bindings.js";
 import { shopRepositories } from "../events/shop-repositories.js";
 import { logger } from "../log.js";
 
 const log = logger("player-names");
 
-export type ChatName = { provider: string; subject: string; name: string };
+export type ChatName = {
+  provider: string;
+  subject: string;
+  /** Default single name (maps to `{ key: "default", value: name }`). */
+  name?: string;
+  /** Optional multi-key entries (e.g. `default` + per-group `group:<groupOpenId>`). */
+  entries?: readonly IdentityDisplayNameEntry[];
+};
 
 /** At most this many names are taken from one report; a bot sends a large group in several. */
 export const CHAT_NAMES_PER_REPORT = 500;
@@ -39,23 +53,71 @@ export function chatNames(value: unknown): ChatName[] {
 /** Events written in one batch: a first report of a large group renames hundreds. */
 const RENAMES_PER_BATCH = 40;
 
+function entriesOfChatName(item: ChatName): IdentityDisplayNameEntry[] {
+  const out: IdentityDisplayNameEntry[] = [];
+  if (item.name) {
+    const cleaned = chatName(item.name);
+    if (cleaned) out.push({ key: DEFAULT_IDENTITY_NAME_KEY, value: cleaned });
+  }
+  if (item.entries?.length) {
+    for (const entry of item.entries) {
+      const k = entry.key?.trim();
+      const v = chatName(entry.value);
+      if (k && v) out.push({ key: k, value: v });
+    }
+  }
+  return out;
+}
+
 /**
  * Keep what the chat calls these people, on the shop's identities that are
  * theirs (anyone the shop does not know is left out), and give a player with
- * a stand-in name the name of their earliest bound identity that has one.
+ * a stand-in name the default name of their earliest bound identity that has one.
  * Each player whose names actually change is one `player.renamed` event.
  * Returns how many identities' names changed.
  */
 export async function recordChatNames(env: Env, shopId: string, names: readonly ChatName[]): Promise<number> {
-  if (!names.length) return 0;
+  const normalized = names
+    .map((item) => ({
+      provider: item.provider,
+      subject: item.subject,
+      entries: entriesOfChatName(item),
+    }))
+    .filter((item) => item.entries.length > 0);
+  if (!normalized.length) return 0;
   const db = env.DB;
-  type Renamed = { playerId: string; provider: string; subject: string; name: string };
-  const renamed = (await db.prepare(
-    `SELECT i.player_id AS playerId, i.provider, i.subject, json_extract(n.value, '$.name') AS name
+  const keyOf = (row: { provider: string; subject: string }) => `${row.provider}\u0000${row.subject}`;
+  const updatesByKey = new Map<string, IdentityDisplayNameEntry[]>();
+  for (const item of normalized) {
+    const k = keyOf(item);
+    updatesByKey.set(k, [...(updatesByKey.get(k) ?? []), ...item.entries]);
+  }
+  const lookupPayload = [...updatesByKey.keys()].map((k) => {
+    const [provider, subject] = k.split("\u0000");
+    return { provider, subject };
+  });
+  const currentRows = (await db.prepare(
+    `SELECT i.player_id AS playerId, i.provider, i.subject, i.display_name AS currentDisplayName
      FROM json_each(?) n JOIN player_identities i ON i.shop_id = ?
-       AND i.provider = json_extract(n.value, '$.provider') AND i.subject = json_extract(n.value, '$.subject')
-     WHERE i.display_name IS NOT json_extract(n.value, '$.name')`,
-  ).bind(JSON.stringify(names), shopId).all<Renamed>()).results;
+       AND i.provider = json_extract(n.value, '$.provider') AND i.subject = json_extract(n.value, '$.subject')`,
+  ).bind(JSON.stringify(lookupPayload), shopId).all<{
+    playerId: string;
+    provider: string;
+    subject: string;
+    currentDisplayName: string | null;
+  }>()).results;
+
+  type Renamed = { playerId: string; provider: string; subject: string; name: string };
+  const renamed: Renamed[] = [];
+  for (const row of currentRows) {
+    const incoming = updatesByKey.get(keyOf(row));
+    if (!incoming?.length) continue;
+    const merged = mergeIdentityDisplayNames(row.currentDisplayName, incoming);
+    if (merged && merged !== row.currentDisplayName) {
+      renamed.push({ playerId: row.playerId, provider: row.provider, subject: row.subject, name: merged });
+    }
+  }
+
   // A stand-in name: empty, generic, an imported "Player 75", or the chat id it was registered under.
   const standIns = (await db.prepare(
     `SELECT p.id AS playerId, p.display_name AS current, i.provider, i.subject, i.display_name AS name
@@ -68,16 +130,16 @@ export async function recordChatNames(env: Env, shopId: string, names: readonly 
      ORDER BY p.id, i.created_at, i.provider, i.subject`,
   ).bind(shopId).all<{ playerId: string; current: string | null; provider: string; subject: string; name: string | null }>()).results;
 
-  const keyOf = (row: { provider: string; subject: string }) => `${row.provider}\u0000${row.subject}`;
   const newNames = new Map(renamed.map((row) => [keyOf(row), row.name]));
   const filled = new Map<string, string>();
   const settled = new Set<string>();
   for (const row of standIns) {
-    const name = newNames.get(keyOf(row)) ?? row.name;
-    if (name === null || settled.has(row.playerId)) continue;
+    const rawStored = newNames.get(keyOf(row)) ?? row.name;
+    const resolved = resolveIdentityDisplayName(rawStored, [DEFAULT_IDENTITY_NAME_KEY]);
+    if (!resolved || settled.has(row.playerId)) continue;
     // The earliest identity that has a name decides, whether or not it changes anything.
     settled.add(row.playerId);
-    if (name !== row.current) filled.set(row.playerId, name);
+    if (resolved !== row.current) filled.set(row.playerId, resolved);
   }
 
   const players = [...new Set([...renamed.map((row) => row.playerId), ...filled.keys()])];

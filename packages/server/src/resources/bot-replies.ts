@@ -200,7 +200,7 @@ export function receiptMessage(view: R, options: { title: string; preview: boole
  */
 export function receiptMarkdown(
   view: R,
-  options: { shopName: string; title: string; preview: boolean; currency: string; timeZone: string; now?: Date },
+  options: { shopName: string; title: string; preview: boolean; currency: string; timeZone: string; playerLabel?: string; now?: Date },
 ): string {
   const { currency, preview: isPreview } = options;
   const time = clock(options.timeZone);
@@ -212,7 +212,8 @@ export function receiptMarkdown(
   const balanceAfter = toNumber(view.wallet?.balanceAfter);
   const nowIso = (options.now ?? new Date()).toISOString();
 
-  const header = `### ${isPreview ? "🧾" : "✅"} ${options.shopName} · ${options.title}`;
+  const header = `**${isPreview ? "🧾" : "✅"} ${options.title}** · ${options.shopName}`;
+  const playerLine = options.playerLabel ? `> **玩家**：${options.playerLabel}` : null;
   const charged = sessions.some((session) => toNumber(session.total) !== 0);
   const adjusted = checkoutAdjustments.some((adjustment) => toNumber(adjustment.amount) !== 0)
     || sessions.some((session) => ((session.adjustments ?? []) as R[]).some((adjustment) => toNumber(adjustment.amount) !== 0));
@@ -220,8 +221,9 @@ export function receiptMarkdown(
   if (!charged && !adjusted) {
     return [
       header,
+      ...(playerLine ? [playerLine] : []),
       `> **本次未产生费用**`,
-      `- 当前余额：**${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}**`,
+      `当前余额：**${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}**`,
     ].join("\n");
   }
 
@@ -237,14 +239,14 @@ export function receiptMarkdown(
 
   const lines: string[] = [header];
   const quoteLines: string[] = [
-    `> **${isPreview ? "预计合计" : "本次实付"}：${amount(finalPrice)} ${currency}**` +
-      (cappedTotal !== finalPrice ? `（计费总价 ${amount(cappedTotal)} ${currency}）` : ""),
+    ...(playerLine ? [playerLine] : []),
+    `> **${isPreview ? "预计合计" : "本次实付"}**：**${amount(finalPrice)} ${currency}**` +
+      (cappedTotal !== finalPrice ? `（原价 ${amount(cappedTotal)} ${currency}）` : ""),
   ];
   if (starts.length) {
     const start = starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b));
     const end = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : nowIso;
-    const tz = [...new Set([time.offset(start), time.offset(end)])].join(" / ");
-    quoteLines.push(`> ⏰ 游玩时间：**${time.hm(start)}–${time.hm(end)}**（${tz}）`);
+    quoteLines.push(`> **游玩时段**：${time.hm(start)}–${time.hm(end)}`);
   }
   lines.push(...quoteLines);
 
@@ -255,15 +257,15 @@ export function receiptMarkdown(
       const end = valid(session.endedAt) ? session.endedAt : session.status === "active" ? (preview.previewedAt ?? nowIso) : null;
       if (valid(session.startedAt) && end) {
         const minutes = Math.floor((Date.parse(end) - Date.parse(session.startedAt)) / 60_000);
-        lines.push(`- **${label}** · ${time.hm(session.startedAt)}–${time.hm(end)}（${duration(minutes)}）· **${amount(session.total)} ${currency}**`);
+        lines.push(`${label} · ${time.hm(session.startedAt)}–${time.hm(end)}（${duration(minutes)}）· **${amount(session.total)} ${currency}**`);
       } else if (valid(session.startedAt)) {
-        lines.push(`- **${label}** · 入场 ${time.hm(session.startedAt)}（${(session.status ?? "active") === "active" ? "计费中" : "已关闭"}）`);
+        lines.push(`${label} · 入场 ${time.hm(session.startedAt)}（${(session.status ?? "active") === "active" ? "计费中" : "已关闭"}）`);
       } else {
-        lines.push(`- **${label}** · **${amount(session.total)} ${currency}**`);
+        lines.push(`${label} · **${amount(session.total)} ${currency}**`);
       }
       for (const adjustment of (session.adjustments ?? []) as R[]) {
         if (toNumber(adjustment.amount) === 0) continue;
-        lines.push(`  - ${adjustment.label || adjustment.source || "优惠"}：${amount(adjustment.amount)} ${currency}`);
+        lines.push(`  · ${adjustment.label || adjustment.source || "优惠"}：${amount(adjustment.amount)} ${currency}`);
       }
     }
   }
@@ -275,25 +277,25 @@ export function receiptMarkdown(
       const label = window.ruleLabel || "封顶时段";
       const dated = valid(window.windowStartedAt) ? `${time.md(window.windowStartedAt)} ${label}` : label;
       const details = [`上限 ${amount(window.priceCap)}`, ...(toNumber(window.paidBefore) > 0 ? [`已计 ${amount(window.paidBefore)}`] : [])];
-      lines.push(`- ${dated}：${amount(window.currentAmount)} → **${amount(window.amountApplied)} ${currency}**（${details.join("，")}）`);
+      lines.push(`${dated}：${amount(window.currentAmount)} → **${amount(window.amountApplied)} ${currency}**（${details.join("，")}）`);
     }
   }
 
   if (shown.length) {
     lines.push("", "**优惠与调整**");
     for (const adjustment of shown) {
-      lines.push(`- ${adjustment.label || adjustment.source || "优惠"}：${amount(adjustment.amount)} ${currency}`);
+      lines.push(`${adjustment.label || adjustment.source || "优惠"}：${amount(adjustment.amount)} ${currency}`);
     }
   }
 
   lines.push("", "**余额变动**");
   if (isPreview) {
-    lines.push(`- 当前余额：**${amount(balanceBefore)} ${currency}**`);
+    lines.push(`当前余额：**${amount(balanceBefore)} ${currency}**`);
     lines.push(balanceAfter >= 0
-      ? `- 预计结账后余额：**${amount(balanceAfter)} ${currency}**`
-      : `- 预计结账后余额：**余额不足（还差 ${amount(-balanceAfter)} ${currency}）**`);
+      ? `预计结账后余额：**${amount(balanceAfter)} ${currency}**`
+      : `预计结账后余额：**余额不足（还差 ${amount(-balanceAfter)} ${currency}）**`);
   } else {
-    lines.push(`- 扣款后余额：**${amount(balanceAfter)} ${currency}**`);
+    lines.push(`扣款后余额：**${amount(balanceAfter)} ${currency}**`);
   }
 
   return lines.join("\n");

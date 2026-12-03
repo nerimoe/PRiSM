@@ -12,15 +12,20 @@ import type { Env } from "../src/bindings.js";
 import { groupsOf } from "./announce-groups.js";
 import {
   PRISM_QQ_PANEL_REMARK,
+  PRISM_QQ_PANEL_REMARKS,
   QqBotApiError,
   QqBotOpenApiClient,
   buildPrismQqPanelItems,
+  buildQqQuickActionsKeyboard,
   clearQqSeenEvents,
   clearQqTokenCache,
   deliverQqOfficialAnnouncements,
   deriveQqEd25519Seed,
+  formatQqStaffEnrichedMarkdown,
   parseQqCommandText,
   parseQqDestination,
+  renderQqBotMessage,
+  shortQqOpenIdLabel,
   signQqValidation,
   syncQqBotCommandPanels,
   verifyQqWebhookSignature,
@@ -278,6 +283,9 @@ describe("QQ Official Bot Webhook adapter", () => {
       if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
         return new Response(JSON.stringify({ access_token: "qq-test-token", expires_in: "7200" }), { status: 200 });
       }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "应用无接口访问权限" }), { status: 403 });
+      }
       const headers = new Headers(init?.headers);
       sent.push({
         url,
@@ -429,7 +437,40 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(announceMsgs.length).toBe(1);
     expect(announceMsgs[0]!.url).toBe("https://api.bot.qq.com/v2/users/STAFF_OPENID/messages");
     expect(announceMsgs[0]!.body.msg_id).toBeUndefined();
-    expect(announceMsgs[0]!.body.markdown.content).toContain("QQ小明");
+    expect(announceMsgs[0]!.body.markdown.content).toContain("QQ小明 (小明)");
+
+    // 5. Non-staff C2C side-effect commands (e.g. /bind) are refused, and non-command C2C gets auto-reply.
+    const beforeC2cGuard = sent.length;
+    const c2cBindRes = await sendSigned({
+      op: 0,
+      id: "evt-c2c-bind",
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "MSG_C2C_BIND",
+        content: "/bind 123456",
+        author: { id: "USER_OPENID_1", user_openid: "USER_OPENID_1" },
+      },
+    });
+    expect(c2cBindRes.status).toBe(200);
+    const c2cBindReplies = sent.slice(beforeC2cGuard).filter((m) => m.body?.msg_type !== 6);
+    expect(c2cBindReplies.length).toBe(1);
+    expect(c2cBindReplies[0]!.body.markdown.content).toContain("仅支持在店铺 QQ 群内使用");
+
+    const beforeC2cChat = sent.length;
+    const c2cChatRes = await sendSigned({
+      op: 0,
+      id: "evt-c2c-chat",
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "MSG_C2C_CHAT",
+        content: "老板在吗，机台卡币了",
+        author: { id: "USER_OPENID_1", user_openid: "USER_OPENID_1" },
+      },
+    });
+    expect(c2cChatRes.status).toBe(200);
+    const c2cChatReplies = sent.slice(beforeC2cChat);
+    expect(c2cChatReplies.length).toBe(1);
+    expect(c2cChatReplies[0]!.body.content).toContain("自动服务机器人");
   });
 
   it("gracefully degrades keyboard -> markdown -> plain text and supports rich media & wakeup", async () => {
@@ -481,8 +522,10 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(calls.at(-1)!.body).toMatchObject({ msg_type: 0, content: "余额提醒", is_wakeup: true });
   });
 
-  it("syncs PRiSM command panels to QQ /v2/panels with Chinese primary labels and shop aliases", async () => {
-    const items = buildPrismQqPanelItems({
+  it("syncs fine-grained QQ /v2/panels for groups (player/admin) and c2c (unbound/player/staff) without only_admin", async () => {
+    // Player panel in readonly mode hides effect commands and never emits only_admin.
+    const readonlyItems = buildPrismQqPanelItems({
+      audience: "player",
       playerCommands: "readonly",
       powerOffStaffOnly: true,
       commandAliases: {
@@ -490,11 +533,104 @@ describe("QQ Official Bot Webhook adapter", () => {
         wallet: { label: "猫粮" },
       },
     });
-    expect(items.length).toBeLessThanOrEqual(20);
-    expect(items.find((i) => i.name === "/上机")?.only_admin).toBe(true);
-    expect(items.find((i) => i.name === "/猫粮")?.only_admin).toBe(false);
-    expect(items.find((i) => i.name === "/logout")?.only_admin).toBe(true);
-    expect(items.find((i) => i.name === "/show")?.only_admin).toBe(false);
+    expect(readonlyItems.length).toBeLessThanOrEqual(20);
+    expect(readonlyItems.every((i) => i.only_admin === undefined)).toBe(true);
+    expect(readonlyItems.some((i) => i.name === "/上机")).toBe(false);
+    expect(readonlyItems.some((i) => i.name === "/logout")).toBe(false);
+    expect(readonlyItems.some((i) => i.name === "/猫粮")).toBe(true);
+    expect(readonlyItems.some((i) => i.name === "/show")).toBe(true);
+
+    // Unbound C2C panel shows public read-only queries (no /bind); group_init shows only /group.name;
+    // c2c_player shows strictly read-only queries; admin includes staff commands + /events <= 20 items.
+    const groupInitItems = buildPrismQqPanelItems({ audience: "group_init" });
+    expect(groupInitItems.map((i) => i.name)).toEqual(["/group.name"]);
+
+    const unboundItems = buildPrismQqPanelItems({
+      audience: "unbound",
+      linkItem: { name: "打开店铺网页", desc: "网页自助入场", url: "https://prism.test/t/shop1" },
+    });
+    expect(unboundItems.map((i) => i.name)).toEqual(["/list", "/show", "/table.list", "打开店铺网页"]);
+    expect(unboundItems.at(-1)).toMatchObject({ type: "link", link: "https://prism.test/t/shop1" });
+
+    const c2cPlayerItems = buildPrismQqPanelItems({ audience: "c2c_player" });
+    expect(c2cPlayerItems.map((i) => i.name)).toEqual([
+      "/billing",
+      "/wallet",
+      "/items",
+      "/history",
+      "/list",
+      "/show",
+      "/table.list",
+    ]);
+
+    const adminItems = buildPrismQqPanelItems({
+      audience: "admin",
+      includeBind: false,
+      linkItem: { name: "打开商家后台", desc: "管理玩家与账单", url: "https://prism.test/merchant/shop1/players" },
+    });
+    expect(adminItems.length).toBeLessThanOrEqual(20);
+    expect(adminItems.every((i) => i.only_admin === undefined)).toBe(true);
+    expect(adminItems.some((i) => i.name === "/add")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/addx")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/del")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/overwrite")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/events")).toBe(true);
+    expect(adminItems.some((i) => i.name === "/bind")).toBe(false);
+    expect(adminItems.at(-1)).toMatchObject({ type: "link", name: "打开商家后台" });
+
+    // QQ identity rendering resolves per-group cards (`group:<id>`) vs global nickname (`default`)
+    // from the KV array and always keeps PRiSM ID appended at the end.
+    const kvIdentityMsg = [
+      {
+        player: {
+          playerId: "p_1",
+          displayName: "alice",
+          identities: [
+            {
+              provider: "qqbot",
+              subject: "OPENID_1234",
+              name: "QQ昵称B",
+              names: [
+                { key: "default", value: "QQ昵称B" },
+                { key: "group:GRP_A", value: "群A名片" },
+                { key: "group:GRP_B", value: "群B名片" },
+              ],
+            },
+          ],
+        },
+      },
+      { text: " 已退场" },
+    ];
+    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 (alice) 已退场");
+    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (alice) 已退场");
+    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (alice) 已退场");
+    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (alice) 已退场");
+    expect(shortQqOpenIdLabel("A1B2C3D4E5F6")).toBe("未绑定QQ用户 (…E5F6)");
+
+    // Option B staff Markdown enrichment: C2C uses <qqbot-cmd-enter>, group uses <qqbot-cmd-input>, both carry [后台] link.
+    const c2cStaffMd = formatQqStaffEnrichedMarkdown({
+      baseMarkdown: "",
+      commandName: "list",
+      shopName: "测试店",
+      shopCode: "shop1",
+      appOrigin: "https://prism.test",
+      isPrivate: true,
+      staffPlayers: [{ playerId: "p_1", displayName: "alice", detail: "1h20m" }],
+    });
+    expect(c2cStaffMd).toContain("<qqbot-cmd-enter");
+    expect(c2cStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
+
+    const groupStaffMd = formatQqStaffEnrichedMarkdown({
+      baseMarkdown: "",
+      commandName: "events",
+      shopName: "测试店",
+      shopCode: "shop1",
+      appOrigin: "https://prism.test",
+      isPrivate: false,
+      staffPlayers: [{ playerId: "p_1", displayName: "alice", detail: "14:22 退场" }],
+    });
+    expect(groupStaffMd).toContain("<qqbot-cmd-input");
+    expect(groupStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
 
     // Custom aliases and default Chinese names both resolve to the canonical runtime command
     expect(parseQqCommandText("/上机", undefined, { login: { label: "上机", aliases: ["开玩"] } })?.name).toBe("login");
@@ -503,6 +639,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(parseQqCommandText("/设备")?.name).toBe("show");
     expect(parseQqCommandText("/桌游")?.name).toBe("麻将列表");
 
+    let createdSeq = 0;
     const calls: Array<{ method: string; url: string; body: any }> = [];
     const client = new QqBotOpenApiClient({
       appId: "11111111",
@@ -515,31 +652,140 @@ describe("QQ Official Bot Webhook adapter", () => {
           return new Response(JSON.stringify({ access_token: "panel-tok", expires_in: 7200 }), { status: 200 });
         }
         calls.push({ method, url, body });
-        if (method === "GET" && url.includes("scope=c2c")) {
-          return new Response(JSON.stringify({ records: [], is_end: true }), { status: 200 });
+        if (method === "GET" && url.includes("/v2/groups/GRP_WL/info")) {
+          return new Response(JSON.stringify({ group_openid: "GRP_WL", group_name: "白名单测试群" }), { status: 200 });
         }
-        if (method === "GET" && url.includes("scope=group")) {
+        if (method === "GET" && url.includes("/v2/groups/GRP_NO_WL/info")) {
+          return new Response(JSON.stringify({ code: 11253, message: "应用无接口访问权限" }), { status: 403 });
+        }
+        if (method === "GET" && url.includes("scope=c2c")) {
           return new Response(JSON.stringify({
-            records: [{ panel_id: "p_existing", scope: "group", target_type: "all", panel: { items: [], remark: PRISM_QQ_PANEL_REMARK } }],
+            records: [
+              {
+                panel_id: "p_c2c_player_old",
+                scope: "c2c",
+                target_type: "specific",
+                panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.c2c_player },
+              },
+            ],
             is_end: true,
           }), { status: 200 });
         }
-        if (method === "POST" && url.endsWith("/v2/panels")) {
-          return new Response(JSON.stringify({ panel_id: "p_created" }), { status: 200 });
+        if (method === "GET" && url.includes("scope=group")) {
+          return new Response(JSON.stringify({
+            records: [
+              { panel_id: "p_group_all", scope: "group", target_type: "all", panel: { items: [], remark: PRISM_QQ_PANEL_REMARK } },
+              { panel_id: "p_group_admin", scope: "group", target_type: "specific", panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.group_admin } },
+            ],
+            is_end: true,
+          }), { status: 200 });
         }
-        if (method === "PUT" && url.endsWith("/v2/panels/p_existing")) {
+        if (method === "GET" && url.endsWith("/v2/panels/p_c2c_player_old")) {
+          return new Response(JSON.stringify({
+            panel_id: "p_c2c_player_old",
+            scope: "c2c",
+            target_type: "specific",
+            user_openids: ["U_OLD", "U_KEEP"],
+            panel: { items: [], remark: PRISM_QQ_PANEL_REMARKS.c2c_player },
+          }), { status: 200 });
+        }
+        if (method === "POST" && url.endsWith("/v2/panels")) {
+          createdSeq += 1;
+          return new Response(JSON.stringify({ panel_id: `p_created_${createdSeq}` }), { status: 200 });
+        }
+        if (method === "PUT" && url.includes("/v2/panels/")) {
           return new Response(JSON.stringify({ version: 2 }), { status: 200 });
+        }
+        if (method === "DELETE" && url.endsWith("/v2/panels/p_group_admin")) {
+          return new Response(JSON.stringify({}), { status: 200 });
         }
         return new Response("not found", { status: 404 });
       }) as unknown as typeof fetch,
     });
 
-    const synced = await syncQqBotCommandPanels(client, { playerCommands: "all" });
+    // getGroupInfo returns group_name when whitelisted, and null silently on 11253.
+    expect((await client.getGroupInfo("GRP_WL"))?.group_name).toBe("白名单测试群");
+    expect(await client.getGroupInfo("GRP_NO_WL")).toBeNull();
+
+    const synced = await syncQqBotCommandPanels(client, {
+      playerCommands: "all",
+      staffCommands: true,
+      playerGroupOpenIds: ["GRP_NAMED_1"],
+      adminGroupOpenIds: [], // triggers deletion of stale p_group_admin
+      c2cPlayerOpenIds: ["U_KEEP", "U_NEW", "U_STAFF"], // U_STAFF should be deduplicated into staff panel only
+      c2cStaffOpenIds: ["U_STAFF"],
+      shopWebUrl: "https://prism.test/t/shop1",
+      merchantWebUrl: "https://prism.test/merchant/shop1/players",
+    });
     expect(synced).toEqual([
-      { scope: "c2c", panelId: "p_created", action: "created" },
-      { scope: "group", panelId: "p_existing", action: "updated" },
+      { scope: "c2c", targetType: "all", tier: "c2c_unbound", panelId: "p_created_1", action: "created" },
+      { scope: "c2c", targetType: "specific", tier: "c2c_player", panelId: "p_c2c_player_old", action: "updated", targetCount: 2 },
+      { scope: "c2c", targetType: "specific", tier: "c2c_staff", panelId: "p_created_2", action: "created", targetCount: 1 },
+      { scope: "group", targetType: "all", tier: "group_uninitialized", panelId: "p_group_all", action: "updated" },
+      { scope: "group", targetType: "specific", tier: "group_player", panelId: "p_created_3", action: "created", targetCount: 1 },
+      { scope: "group", targetType: "specific", tier: "group_admin", panelId: "p_group_admin", action: "deleted", targetCount: 0 },
     ]);
-    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/v2/panels") && c.body.scope === "c2c")).toBe(true);
-    expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/v2/panels/p_existing"))).toBe(true);
+
+    // Verify target diffing on existing c2c_player panel: adds U_NEW, removes U_OLD.
+    expect(calls.some((c) =>
+      c.method === "PUT" &&
+      c.url.endsWith("/v2/panels/p_c2c_player_old/target") &&
+      c.body.op === "add" &&
+      JSON.stringify(c.body.user_openids) === JSON.stringify(["U_NEW"]),
+    )).toBe(true);
+    expect(calls.some((c) =>
+      c.method === "PUT" &&
+      c.url.endsWith("/v2/panels/p_c2c_player_old/target") &&
+      c.body.op === "del" &&
+      JSON.stringify(c.body.user_openids) === JSON.stringify(["U_OLD"]),
+    )).toBe(true);
+    // Verify staff panel was created with U_STAFF and without only_admin.
+    const staffCreate = calls.find((c) => c.method === "POST" && c.url.endsWith("/v2/panels") && c.body.target_type === "specific");
+    expect(staffCreate?.body.user_openids).toEqual(["U_STAFF"]);
+    expect(staffCreate?.body.panel.items.every((item: any) => item.only_admin === undefined)).toBe(true);
+    expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/v2/panels/p_group_admin"))).toBe(true);
+  });
+
+  it("buildQqQuickActionsKeyboard respects defaults, custom ordering, empty disable, and role/mode filters", () => {
+    // Default preset: 6 buttons packed 3 per row (2 rows).
+    const def = buildQqQuickActionsKeyboard({ isPrivate: false, playerCommands: "all" });
+    expect(def && "content" in def).toBe(true);
+    if (def && "content" in def) {
+      expect(def.content.rows.map((r) => r.buttons.map((b) => b.id))).toEqual([
+        ["list", "show", "table.list"],
+        ["login", "logout", "billing"],
+      ]);
+    }
+
+    // Custom selection & ordering + staff-only filtering.
+    const customPlayer = buildQqQuickActionsKeyboard({
+      quickActions: ["billing", "events", "wallet", "login"],
+      isPrivate: true,
+      isStaff: false,
+      playerCommands: "all",
+    });
+    if (customPlayer && "content" in customPlayer) {
+      // Non-staff C2C hides both `events` (staffOnly) and `login` (requiresEffect).
+      expect(customPlayer.content.rows.map((r) => r.buttons.map((b) => b.id))).toEqual([
+        ["billing", "wallet"],
+      ]);
+    }
+
+    const customStaff = buildQqQuickActionsKeyboard({
+      quickActions: ["billing", "events", "wallet", "login"],
+      isPrivate: true,
+      isStaff: true,
+      playerCommands: "readonly",
+    });
+    if (customStaff && "content" in customStaff) {
+      // Staff DM keeps both `events` and `login` in exact configured order.
+      expect(customStaff.content.rows.map((r) => r.buttons.map((b) => b.id))).toEqual([
+        ["billing", "events", "wallet"],
+        ["login"],
+      ]);
+    }
+
+    // Empty array disables quick action buttons completely.
+    expect(buildQqQuickActionsKeyboard({ quickActions: [], isPrivate: false })).toBeUndefined();
   });
 });

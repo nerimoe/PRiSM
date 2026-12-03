@@ -20,7 +20,14 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { botReplyTemplateError, keyTextFromVk, vkFromKeyText } from "@prism/core";
+import {
+  DEFAULT_QQ_QUICK_ACTIONS,
+  QQ_QUICK_ACTION_CATALOG,
+  botReplyTemplateError,
+  keyTextFromVk,
+  vkFromKeyText,
+  type QqQuickActionId,
+} from "@prism/core";
 import {
   Api,
   api,
@@ -720,6 +727,22 @@ export function ResourceEditor({
                         sandbox: !!bot.qqOfficial.sandbox,
                         richMessages: bot.qqOfficial.richMessages !== false,
                         welcomeEnabled: bot.qqOfficial.welcomeEnabled !== false,
+                        nameDisplayMode: bot.qqOfficial.nameDisplayMode ?? "group_card",
+                        ...(bot.qqOfficial.quickActions !== undefined
+                          ? { quickActions: bot.qqOfficial.quickActions }
+                          : {}),
+                        broadcastQuickActions: bot.qqOfficial.broadcastQuickActions !== false,
+                        ...(bot.qqOfficial.knownGroups?.length
+                          ? {
+                              knownGroups: bot.qqOfficial.knownGroups.map((g) => ({
+                                groupOpenId: g.groupOpenId,
+                                ...(g.name?.trim() ? { name: g.name.trim() } : {}),
+                                joinedAt: g.joinedAt,
+                                rejectProactive: !!g.rejectProactive,
+                                showAdminCommands: !!g.showAdminCommands,
+                              })),
+                            }
+                          : {}),
                       }
                     : null,
                 }
@@ -2271,7 +2294,16 @@ function BotTokenPanel({
     sandbox?: boolean;
     richMessages?: boolean;
     welcomeEnabled?: boolean;
-    knownGroups?: Array<{ groupOpenId: string; joinedAt: string; rejectProactive?: boolean }>;
+    nameDisplayMode?: "group_card" | "nickname";
+    quickActions?: QqQuickActionId[];
+    broadcastQuickActions?: boolean;
+    knownGroups?: Array<{
+      groupOpenId: string;
+      name?: string;
+      joinedAt: string;
+      rejectProactive?: boolean;
+      showAdminCommands?: boolean;
+    }>;
   } | null;
   onChangeQqOfficial: (
     next: {
@@ -2279,7 +2311,16 @@ function BotTokenPanel({
       sandbox?: boolean;
       richMessages?: boolean;
       welcomeEnabled?: boolean;
-      knownGroups?: Array<{ groupOpenId: string; joinedAt: string; rejectProactive?: boolean }>;
+      nameDisplayMode?: "group_card" | "nickname";
+      quickActions?: QqQuickActionId[];
+      broadcastQuickActions?: boolean;
+      knownGroups?: Array<{
+        groupOpenId: string;
+        name?: string;
+        joinedAt: string;
+        rejectProactive?: boolean;
+        showAdminCommands?: boolean;
+      }>;
     } | null,
   ) => void;
   qqOfficialSecret: string;
@@ -2298,10 +2339,26 @@ function BotTokenPanel({
     setSyncingPanels(true);
     setSyncPanelsNotice(null);
     try {
-      await api(`/api/v1/merchant/machines/${encodeURIComponent(live.id)}/qq-bot/sync-commands`, {
+      const res = await api<{
+        panels?: Array<{
+          tier?: string;
+          action?: string;
+          targetCount?: number;
+        }>;
+      }>(`/api/v1/merchant/machines/${encodeURIComponent(live.id)}/qq-bot/sync-commands`, {
         method: "POST",
       });
-      setSyncPanelsNotice(t("已同步单聊与群聊指令面板到 QQ 开放平台"));
+      const activePanels = (res.panels ?? []).filter((p) => p.action !== "deleted");
+      const groupAdmin = activePanels.find((p) => p.tier === "group_admin")?.targetCount ?? 0;
+      const c2cPlayers = activePanels.find((p) => p.tier === "c2c_player")?.targetCount ?? 0;
+      const c2cStaff = activePanels.find((p) => p.tier === "c2c_staff")?.targetCount ?? 0;
+      setSyncPanelsNotice(
+        t("已同步指令面板（管理群 {groups} 个，私聊已绑定玩家 {players} 人、店员 {staff} 人）", {
+          groups: groupAdmin,
+          players: c2cPlayers,
+          staff: c2cStaff,
+        }),
+      );
     } catch (error) {
       setSyncPanelsNotice(error instanceof Error ? error.message : t("同步指令面板失败"));
     } finally {
@@ -2406,6 +2463,136 @@ function BotTokenPanel({
               />
               <span>{t("启用 Markdown 卡片与气泡交互按钮（无按钮权限时自动降级）")}</span>
             </label>
+            {qqOfficial!.richMessages !== false && (() => {
+              const activeActions: QqQuickActionId[] = qqOfficial!.quickActions !== undefined
+                ? qqOfficial!.quickActions
+                : [...DEFAULT_QQ_QUICK_ACTIONS];
+              const isCustomActions = qqOfficial!.quickActions !== undefined;
+              const catalogMap = new Map(QQ_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
+              const unselectedActions = QQ_QUICK_ACTION_CATALOG.filter((item) => !activeActions.includes(item.id));
+              const setQuickActions = (next: QqQuickActionId[] | undefined) => {
+                const updated = { ...qqOfficial! };
+                if (next === undefined) {
+                  delete updated.quickActions;
+                } else {
+                  updated.quickActions = next;
+                }
+                onChangeQqOfficial(updated);
+              };
+              const moveAction = (index: number, delta: -1 | 1) => {
+                const target = index + delta;
+                if (target < 0 || target >= activeActions.length) return;
+                const next = [...activeActions];
+                const [moved] = next.splice(index, 1);
+                next.splice(target, 0, moved!);
+                setQuickActions(next);
+              };
+              const removeAction = (id: QqQuickActionId) => {
+                setQuickActions(activeActions.filter((item) => item !== id));
+              };
+              const addAction = (id: QqQuickActionId) => {
+                if (activeActions.includes(id) || activeActions.length >= 10) return;
+                setQuickActions([...activeActions, id]);
+              };
+              return (
+                <div className="grid gap-2.5 rounded-xl border border-ink/10 bg-ink/[0.02] p-3">
+                  <label className={toggleRowClass}>
+                    <input
+                      type="checkbox"
+                      checked={qqOfficial!.broadcastQuickActions !== false}
+                      onChange={(e) => onChangeQqOfficial({ ...qqOfficial!, broadcastQuickActions: e.target.checked })}
+                    />
+                    <span>{t("店铺播报也附带快捷操作按钮")}</span>
+                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-ink/75">{t("快捷操作按钮与排序")}</span>
+                    {isCustomActions && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickActions(undefined)}
+                        className="text-xs text-ink/60 underline-offset-2 hover:text-ink hover:underline"
+                      >
+                        {t("恢复默认预设")}
+                      </button>
+                    )}
+                  </div>
+                  {activeActions.length > 0 ? (
+                    <div className="grid gap-1.5">
+                      {activeActions.map((id, index) => {
+                        const spec = catalogMap.get(id);
+                        if (!spec) return null;
+                        return (
+                          <div
+                            key={id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-white/80 dark:bg-ink/[0.06] px-2.5 py-1.5 text-xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-ink/[0.06] font-mono text-[11px] text-ink/65">
+                                {index + 1}
+                              </span>
+                              <span className="truncate font-medium text-ink">{t(spec.label)}</span>
+                              {spec.staffOnly && (
+                                <span className="rounded bg-ink/[0.06] px-1.5 py-0.5 text-[10px] text-ink/60">
+                                  {t("仅店员")}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={index === 0}
+                                onClick={() => moveAction(index, -1)}
+                                className="rounded border border-ink/10 px-1.5 py-0.5 text-[11px] text-ink/70 hover:bg-ink/[0.05] disabled:opacity-30"
+                                title={t("上移")}
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                disabled={index === activeActions.length - 1}
+                                onClick={() => moveAction(index, 1)}
+                                className="rounded border border-ink/10 px-1.5 py-0.5 text-[11px] text-ink/70 hover:bg-ink/[0.05] disabled:opacity-30"
+                                title={t("下移")}
+                              >
+                                ↓
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeAction(id)}
+                                className="rounded border border-ink/10 px-1.5 py-0.5 text-[11px] text-coral hover:bg-coral/10"
+                                title={t("移除")}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-ink/50">{t("当前已关闭所有快捷操作按钮，点击下方可重新添加。")}</p>
+                  )}
+                  {unselectedActions.length > 0 && activeActions.length < 10 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {unselectedActions.map((spec) => (
+                        <button
+                          key={spec.id}
+                          type="button"
+                          onClick={() => addAction(spec.id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-dashed border-ink/20 px-2.5 py-1 text-xs text-ink/70 hover:border-ink/40 hover:bg-ink/[0.04] hover:text-ink"
+                        >
+                          <span>+</span>
+                          <span>{t(spec.label)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] leading-relaxed text-ink/50">
+                    {t("每行最多排布 3 个按钮；只读模式或非店员私聊会自动隐藏入场/退场/门锁按钮，「近期动态」仅在店员私聊和管理群展示。")}
+                  </p>
+                </div>
+              );
+            })()}
             <label className={toggleRowClass}>
               <input
                 type="checkbox"
@@ -2414,6 +2601,21 @@ function BotTokenPanel({
               />
               <span>{t("进群 / 加好友时自动发送欢迎引导")}</span>
             </label>
+            <Field label="回复中的玩家称呼（末尾常驻 PRiSM ID）">
+              <select
+                className={input}
+                value={qqOfficial!.nameDisplayMode ?? "group_card"}
+                onChange={(e) =>
+                  onChangeQqOfficial({
+                    ...qqOfficial!,
+                    nameDisplayMode: e.target.value === "nickname" ? "nickname" : "group_card",
+                  })
+                }
+              >
+                <option value="group_card">{t("优先群名片（无群名片时回退 QQ 昵称）")}</option>
+                <option value="nickname">{t("优先 QQ 昵称（无昵称时回退群名片）")}</option>
+              </select>
+            </Field>
             <label className={toggleRowClass}>
               <input
                 type="checkbox"
@@ -2424,23 +2626,51 @@ function BotTokenPanel({
             </label>
             {qqOfficial!.knownGroups && qqOfficial!.knownGroups.length > 0 && (
               <div className="grid gap-1.5">
-                <span className="text-xs text-ink/60">{t("已自动收录的 QQ 群（可直接复制到播报组）")}</span>
-                <div className="grid gap-1">
-                  {qqOfficial!.knownGroups.map((g) => {
+                <span className="text-xs text-ink/60">
+                  {t("已自动收录的 QQ 群（可填写备注名、配置是否展示管理命令，或复制地址到播报组）")}
+                </span>
+                <div className="grid gap-1.5">
+                  {qqOfficial!.knownGroups.map((g, index) => {
                     const dest = `qqbot:${g.groupOpenId}`;
+                    const updateGroup = (patch: Partial<typeof g>) => {
+                      const nextGroups = (qqOfficial!.knownGroups ?? []).map((item, idx) =>
+                        idx === index ? { ...item, ...patch } : item,
+                      );
+                      onChangeQqOfficial({ ...qqOfficial!, knownGroups: nextGroups });
+                    };
                     return (
-                      <div key={g.groupOpenId} className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-1.5">
-                        <div className="min-w-0 flex-1">
-                          <code className="block truncate font-mono text-xs text-ink/75">{dest}</code>
+                      <div key={g.groupOpenId} className="grid gap-1.5 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            className={`${input} !min-h-8 !py-1 !text-xs flex-1 min-w-[140px]`}
+                            placeholder={t("群备注名（选填，便于识别）")}
+                            value={g.name ?? ""}
+                            maxLength={64}
+                            onChange={(e) => updateGroup({ name: e.target.value })}
+                          />
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink/80 select-none">
+                            <input
+                              type="checkbox"
+                              checked={!!g.showAdminCommands}
+                              onChange={(e) => updateGroup({ showAdminCommands: e.target.checked })}
+                            />
+                            <span>{t("展示管理命令")}</span>
+                          </label>
+                          <CopyButton value={dest} label="复制" />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink/60">{dest}</code>
                           {g.rejectProactive && (
                             <span className="text-[11px] text-coral">{t("该群已关闭机器人主动消息推送")}</span>
                           )}
                         </div>
-                        <CopyButton value={dest} label="复制" />
                       </div>
                     );
                   })}
                 </div>
+                <p className="text-[11px] leading-relaxed text-ink/50">
+                  {t("QQ 开放平台仅对白名单机器人开放自动获取群名，普通机器人可在这里手动备注群名。勾选「展示管理命令」并保存后，点击下方「同步指令面板到 QQ」生效；私聊面板会自动按未绑定 / 已绑定玩家 / 店员区分展示。")}
+                </p>
               </div>
             )}
             {live?.qqOfficialWebhookUrl ? (

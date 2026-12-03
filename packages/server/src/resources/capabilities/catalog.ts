@@ -15,7 +15,7 @@
  *             Assistant itself, without recording the answer (see `device-state.ts`)
  */
 import { z } from "zod";
-import { botReplyTemplateError, isAnnouncementKey, isBotCommandId, isShopAnnouncementSource } from "@prism/core";
+import { botReplyTemplateError, isAnnouncementKey, isBotCommandId, isQqQuickActionId, isShopAnnouncementSource, type QqQuickActionId } from "@prism/core";
 import { launcherProgramSchema, launcherRootSchema, programNameSchema } from "../../hardware/node-protocol.js";
 
 export const botReplyTemplatesSchema = z.record(z.string(), z.string()).superRefine((templates, ctx) => {
@@ -630,8 +630,10 @@ export const replyGroupSchema = z.object({
 
 export const qqKnownGroupSchema = z.object({
   groupOpenId: z.string().trim().min(1).max(128),
+  name: z.string().trim().max(64).optional(),
   joinedAt: z.string().trim().min(1).max(64),
   rejectProactive: z.boolean().default(false),
+  showAdminCommands: z.boolean().default(false),
 });
 export type QqKnownGroup = z.infer<typeof qqKnownGroupSchema>;
 
@@ -642,6 +644,12 @@ export const qqOfficialBotConfigSchema = z.object({
   richMessages: z.boolean().default(true),
   /** Send an automatic welcome card with quick buttons when added to a group or by a friend. */
   welcomeEnabled: z.boolean().default(true),
+  /** Whether QQ bot replies show the player's group card or QQ nickname before their PRiSM ID. */
+  nameDisplayMode: z.enum(["group_card", "nickname"]).default("group_card"),
+  /** Ordered quick-action inline buttons shown on replies & broadcasts; omitted uses default preset, empty array hides them. */
+  quickActions: z.array(z.string().refine((value): value is QqQuickActionId => isQqQuickActionId(value), "未知的快捷操作")).max(10).optional(),
+  /** Attach quick-action inline buttons to proactive shop broadcasts (when richMessages is enabled). */
+  broadcastQuickActions: z.boolean().default(true),
   /** Groups discovered via `GROUP_ADD_ROBOT` / `GROUP_MSG_REJECT` lifecycle webhooks. */
   knownGroups: z.array(qqKnownGroupSchema).max(100).default([]),
 });
