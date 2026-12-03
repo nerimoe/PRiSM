@@ -17,6 +17,9 @@ SELECT cp.shop_id, cp.player_id, 'cashier', cp.player_id, cp.created_at,
 FROM cashier_profiles cp
 JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id;
 
+-- Drop the redundant static `players.display_name` column now that all names live on `player_identities.names_json`.
+ALTER TABLE players DROP COLUMN display_name;
+
 -- Atomic cross-isolate webhook event deduplication table for stateless bot adapters (e.g. QQ Official Bot).
 CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
   bot_id TEXT NOT NULL,
