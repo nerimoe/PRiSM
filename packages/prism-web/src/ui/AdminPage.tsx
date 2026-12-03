@@ -264,19 +264,25 @@ function AdminConsole() {
         ["暂停名单", String(bans.length)],
       ]}
       statusOk={!error}
-      topbarExtra={
-        <button
-          type="button"
-          className={`${button} !min-h-8 !px-3 !py-1 !text-xs`}
-          disabled={refreshing}
-          onClick={() => void reloadAll()}
-        >
-          <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
-          {t("刷新")}
-        </button>
-      }
     >
       <div className="flex flex-col gap-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="hidden items-center gap-2 lg:flex">
+            <span className="text-[17px] font-medium tracking-tight text-[var(--admin-text)]">
+              {t(sectionTitles[section])}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`${button} ml-auto !min-h-8 !px-3.5 !py-1 !text-xs`}
+            disabled={refreshing}
+            onClick={() => void reloadAll()}
+          >
+            <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
+            {t("刷新")}
+          </button>
+        </div>
+
         {error && (
           <p
             role="alert"

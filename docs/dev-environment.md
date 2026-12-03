@@ -60,7 +60,7 @@ bun run check:platform
 店铺后台（`/merchant/*`）与平台管理后台（`/admin`）共享统一的管理外壳 [AdminShell.tsx](../packages/prism-web/src/ui/AdminShell.tsx)，样式作用域限定在 `.admin-shell` 与 `.admin-modal`（位于 [styles.css](../packages/prism-web/src/styles.css)），不影响玩家端扫码页面（`/m/*`、`/t/*`）与 App Clip 区块呈现：
 
 - **配色与表面层次**：参考 Material 3 / Gemini 浅色与深色 tonal 层次（亮色画布 `#F8FAFD` + 无描边纯白 `16px` 圆角卡片与柔和阴影；暗色画布 `#13151A` + `#1E2025` 卡片），主选中态采用 `#D3E3FD` / `#0B57D0`（暗色 `#1E3A5F` / `#A8C7FA`），表单输入采用 tonal 填充并在聚焦时切为卡片底色与蓝色高亮边框。
-- **可折叠侧栏与吸顶顶栏**：桌面端左侧导航与画布同底色、无竖向分割线，支持一键收起/展开（状态持久化在 `localStorage` 的 `prism.admin.sidebarCollapsed`），底部保留店铺状态摘要、快捷入口与退出按钮；顶栏仅展示当前页面标题、中英文切换与运行状态灯，不重复展示侧栏已有信息；移动端自动切换为紧凑顶栏与抽屉导航。
+- **可折叠侧栏与移动端顶栏**：宽屏/横屏下（`lg` 及以上）无顶栏，所有状态与操作归入与画布同底色、无竖向分割线的左侧可折叠导航栏（状态持久化在 `localStorage` 的 `prism.admin.sidebarCollapsed`），侧栏底部统一收拢运行状态灯、中英文切换、店铺状态摘要、快捷入口与退出按钮；竖屏/窄屏下（`< lg`）显示紧凑吸顶顶栏（含菜单按钮、当前页面标题、中英文切换与运行状态灯）与滑出抽屉导航。
 - **统一控件原语**：[shared.tsx](../packages/prism-web/src/ui/merchant/shared.tsx) 提供胶囊按钮（`button` / `primary` / `buttonSolid` / `buttonDanger` / `buttonQuiet`）、tonal 输入框、`28px` 圆角弹窗与无外框表格；仪表板、玩家、资源、计费、资产、历史与平台管理页统一使用胶囊筛选与语义状态徽章。
 
 ## 商户设置页

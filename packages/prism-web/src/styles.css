@@ -389,15 +389,13 @@ input::placeholder {
   margin-inline: auto;
 }
 
-/* Sticky Topbar */
+/* Sticky Topbar (portrait / narrow viewports only) */
 .admin-topbar {
   height: var(--admin-topbar-h);
   flex: none;
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 24px;
   position: sticky;
   top: 0;
   z-index: 20;
