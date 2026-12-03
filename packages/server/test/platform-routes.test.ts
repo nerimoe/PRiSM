@@ -801,6 +801,8 @@ describe("Platform & System Routes", () => {
       expect(isAssetEligiblePath("/health")).toBe(false);
       expect(isAssetEligiblePath("/version")).toBe(false);
       expect(isAssetEligiblePath("/t/shop1/mach1")).toBe(false);
+      expect(isAssetEligiblePath("/node/launcher/update.json")).toBe(false);
+      expect(isAssetEligiblePath("/node/launcher/download/0.3.8/prism-launcher.exe")).toBe(false);
     });
 
     it("has Cloudflare run the Worker first on every path it answers itself", async () => {
@@ -817,7 +819,9 @@ describe("Platform & System Routes", () => {
       const patterns = config.assets.run_worker_first.map((glob) =>
         new RegExp(`^${glob.split("*").map(literal).join(".*")}$`));
       const workerPaths = [
-        "/api/v1/shops/x", "/mcp", "/oauth/mcp/authorize", "/rpc/integration/bot", "/io/ws", "/node/ws", "/integration/ws", "/.well-known/assetlinks.json",
+        "/api/v1/shops/x", "/mcp", "/oauth/mcp/authorize", "/rpc/integration/bot", "/io/ws", "/node/ws",
+        "/node/launcher/update.json", "/node/launcher/download/0.3.8/prism-launcher.exe",
+        "/integration/ws", "/.well-known/assetlinks.json",
         "/callback", "/health", "/version", "/t/shop/resource",
       ];
       for (const path of workerPaths) {
@@ -880,6 +884,27 @@ describe("Platform & System Routes", () => {
       const apiRes = await assetApp.request("https://prism.test/api/ping", {}, customEnv);
       expect(apiRes.status).toBe(200);
       expect(await apiRes.text()).toBe("pong");
+    });
+
+    it("caches hashed /assets/* via _headers without affecting Worker 404/503 no-store responses", async () => {
+      const headersText = await Bun.file(
+        new URL("../../../packages/prism-web/public/_headers", import.meta.url),
+      ).text();
+      const rules = new Map<string, string[]>();
+      let currentPath: string | null = null;
+      for (const rawLine of headersText.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        if (!/^\s/.test(rawLine)) {
+          currentPath = trimmed;
+          if (!rules.has(currentPath)) rules.set(currentPath, []);
+        } else if (currentPath) {
+          rules.get(currentPath)!.push(trimmed);
+        }
+      }
+
+      expect(rules.get("/*")).toContain("Referrer-Policy: no-referrer");
+      expect(rules.get("/assets/*")).toContain("Cache-Control: public, max-age=31536000, immutable");
     });
   });
 });

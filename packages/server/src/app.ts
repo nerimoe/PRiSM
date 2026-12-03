@@ -17,6 +17,7 @@ import { adminManagementRouter } from "./routes/platform/admin-management.js";
 import { merchantMembersRouter } from "./routes/platform/merchant-members.js";
 import { merchantResourceRouter } from "./routes/platform/merchant-resources.js";
 import { merchantNodeRouter } from "./routes/platform/merchant-nodes.js";
+import { launcherUpdatesRouter } from "./routes/platform/launcher-updates.js";
 import { merchantResourceGroupRouter } from "./routes/platform/merchant-resource-groups.js";
 import { merchantHaRouter } from "./routes/platform/merchant-ha.js";
 import { merchantTtlockRouter, ttlockWebhookRouter } from "./routes/platform/merchant-ttlock.js";
@@ -128,6 +129,7 @@ export function createApp(): Hono<AppBindings> {
   app.route("/integration", integrationSocketRouter);
   // QQ Official Bot stateless HTTP Webhook callback (outside /api/v1 envelope).
   app.route("/integration/qq-bot", qqBotWebhookRouter);
+  app.route("/node/launcher", launcherUpdatesRouter);
 
   // Multi-tenant shop routes (/api/v1/shops/:shopCode)
   app.route("/api/v1/shops/:shopCode/player", createShopPlayerPageRouter(dispatch));
