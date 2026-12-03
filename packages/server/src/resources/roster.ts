@@ -23,11 +23,11 @@ import {
   botMessage,
   buildPricingRelationGraph,
   isStartablePricingKind,
-  parseIdentityDisplayNames,
-  resolveIdentityDisplayName,
+  parseIdentityNames,
+  resolveIdentityName,
   type BotMessage,
   type BotMessagePlayer,
-  type IdentityDisplayNameEntry,
+  type IdentityNames,
   type PricingConfig,
   type PricingRelationGraph,
 } from "@prism/core";
@@ -36,7 +36,7 @@ import type { OccupancyService, ResourceOccupancy } from "./occupancy/service.js
 export type RosterMember = {
   playerId: string;
   displayName: string | null;
-  identities: Array<{ provider: string; subject: string; name?: string; names?: IdentityDisplayNameEntry[] }>;
+  identities: Array<{ provider: string; subject: string; name?: string; names?: IdentityNames }>;
   since: Date;
   privacyMode?: boolean;
 };
@@ -126,14 +126,14 @@ export function createRoster(dependencies: {
       .flatMap((occupant) => players.has(occupant.playerId) ? [] : [occupant.playerId]))];
     // Everyone's identities, each with what its platform calls them, for a bot there to say.
     const everyone = [...players.keys(), ...strangers];
-    const identities = new Map<string, Array<{ provider: string; subject: string; name?: string; names?: IdentityDisplayNameEntry[] }>>();
+    const identities = new Map<string, Array<{ provider: string; subject: string; name?: string; names?: IdentityNames }>>();
     const privacyById = new Map<string, boolean>();
     if (everyone.length) {
       const [rows, privacyRows] = await Promise.all([
         db.prepare(
-          `SELECT player_id, provider, subject, display_name FROM player_identities
+          `SELECT player_id, provider, subject, names_json FROM player_identities
            WHERE shop_id = ? AND player_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, provider, subject`,
-        ).bind(shopId, JSON.stringify(everyone)).all<{ player_id: string; provider: string; subject: string; display_name: string | null }>(),
+        ).bind(shopId, JSON.stringify(everyone)).all<{ player_id: string; provider: string; subject: string; names_json: string | null }>(),
         db.prepare(
           `SELECT id, privacy_mode FROM players
            WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))`,
@@ -143,14 +143,14 @@ export function createRoster(dependencies: {
         privacyById.set(row.id, Boolean(row.privacy_mode));
       }
       for (const row of rows.results) {
-        const parsedNames = parseIdentityDisplayNames(row.display_name);
-        const defaultName = resolveIdentityDisplayName(parsedNames);
+        const names = parseIdentityNames(row.names_json);
+        const defaultName = resolveIdentityName(names, { preferScope: false });
         identities.set(row.player_id, [...(identities.get(row.player_id) ?? []),
           {
             provider: row.provider,
             subject: row.subject,
             ...(defaultName ? { name: defaultName } : {}),
-            ...(parsedNames.length ? { names: parsedNames } : {}),
+            ...(Object.keys(names).length ? { names } : {}),
           }]);
       }
       // A player billing here is listed with their identities as the sessions read them, now with names.

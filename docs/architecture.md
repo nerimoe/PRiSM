@@ -123,7 +123,7 @@ APNs 实时活动推送由 `@prism/server` 的 `durable-objects` 模块协调。
   | `claim` | 写礼物领取记录（`present_claims`）：谁领了哪个礼物，每人限领按它计算；只有用兑换码领取时才记兑换码，购买等其他方式为空 | 礼物编号与兑换码编号（可空） |
   | `player` | 建玩家（含带赠礼建档与普通建档） | 仅类型 |
   | `player_update` | 改玩家状态、昵称、报表排除或隐私模式（`players`） | 实际改动的字段值 |
-  | `player_identity` | 为玩家绑定或解绑外部身份（`player_identities`） | `bind`／`unbind`、平台与主体编号 |
+  | `player_identity` | 为玩家绑定、解绑外部身份，或更新该身份的扁平多作用域名称表（`player_identities.names_json`） | `bind`／`unbind`／`rename`、平台与主体编号（`namesJson` 不记进事件日志） |
   | `payment` | 用掉一笔转账：写入付款订单号查重表，同一笔不能付两次 | 平台与订单号 |
   | `visit` | 停止（只作用于仍在计费的）、开始、标记已付 `sessions`；唯一索引和版本触发器拒绝时整次提交失败 | 每条场次一条：`closed`／`opened`／`paid`、场次与方案编号 |
   | `seat` | 玩家现在坐在哪张桌（`table_seats`），或不再在座 | 现在的桌、离开的桌 |

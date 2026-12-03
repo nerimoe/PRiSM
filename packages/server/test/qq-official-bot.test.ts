@@ -20,6 +20,8 @@ import {
   clearQqSeenEvents,
   clearQqTokenCache,
   deliverQqOfficialAnnouncements,
+  deliverQqOfficialIdleReminders,
+  deliverQqOfficialMaintenance,
   deriveQqEd25519Seed,
   formatQqStaffEnrichedMarkdown,
   parseQqCommandText,
@@ -29,7 +31,7 @@ import {
   signQqValidation,
   syncQqBotCommandPanels,
   verifyQqWebhookSignature,
-} from "../src/resources/qq-official-bot.js";
+} from "../src/resources/qq-bot/index.js";
 
 const NOW = new Date().toISOString();
 const OWNER = "owner-token";
@@ -225,6 +227,8 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(created.status).toBe(201);
     const machine = created.body.machine;
     expect(machine.hasQqOfficialSecret).toBe(true);
+    // Stateless QQ Official Bots must NOT mint an unused Koishi integration token.
+    expect(machine.hasBotToken).toBe(false);
     expect(machine.qqOfficialWebhookUrl).toBe(`https://prism.test/integration/qq-bot/${machine.publicId}`);
 
     const webhookPath = `/integration/qq-bot/${machine.publicId}`;
@@ -578,9 +582,9 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(adminItems.some((i) => i.name === "/bind")).toBe(false);
     expect(adminItems.at(-1)).toMatchObject({ type: "link", name: "打开商家后台" });
 
-    // QQ identity rendering resolves per-group cards (`group:<id>`) vs global nickname (`default`)
-    // from the KV array and always keeps PRiSM ID appended at the end.
-    const kvIdentityMsg = [
+    // QQ identity rendering resolves flat scoped names (`default`, `group:<id>`, etc.)
+    // and always keeps PRiSM ID appended at the end.
+    const groupIdentityMsg = [
       {
         player: {
           playerId: "p_1",
@@ -590,21 +594,21 @@ describe("QQ Official Bot Webhook adapter", () => {
               provider: "qqbot",
               subject: "OPENID_1234",
               name: "QQ昵称B",
-              names: [
-                { key: "default", value: "QQ昵称B" },
-                { key: "group:GRP_A", value: "群A名片" },
-                { key: "group:GRP_B", value: "群B名片" },
-              ],
+              names: {
+                default: "QQ昵称B",
+                "group:GRP_A": "群A名片",
+                "group:GRP_B": "群B名片",
+              },
             },
           ],
         },
       },
       { text: " 已退场" },
     ];
-    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 (alice) 已退场");
-    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (alice) 已退场");
-    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (alice) 已退场");
-    expect(renderQqBotMessage(kvIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (alice) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 (alice) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (alice) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (alice) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (alice) 已退场");
     expect(shortQqOpenIdLabel("A1B2C3D4E5F6")).toBe("未绑定QQ用户 (…E5F6)");
 
     // Option B staff Markdown enrichment: C2C uses <qqbot-cmd-enter>, group uses <qqbot-cmd-input>, both carry [后台] link.
@@ -787,5 +791,213 @@ describe("QQ Official Bot Webhook adapter", () => {
 
     // Empty array disables quick action buttons completely.
     expect(buildQqQuickActionsKeyboard({ quickActions: [], isPrivate: false })).toBeUndefined();
+  });
+
+  it("deduplicates across isolates via D1, separates device_state from config, audits /group.name, respects privacy mode, delivers idle/maintenance, and refuses ambiguous staff targets", async () => {
+    const { sqlite, app, env, call } = await fixture();
+    const appId = "33333333";
+    const clientSecret = "DG5g3B4j9X2KOErG";
+
+    // Bind owner-user as shop staff (with QQ identity) and create two players with the same display_name.
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p-staff','店长','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','owner-user',?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-staff','qqbot','STAFF_OPENID',?,?)", [JSON.stringify({ default: "店长QQ" }), NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p-dup-1','同名玩家','active',1,?)", [NOW]);
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,privacy_mode,created_at) VALUES ('shop','p-dup-2','同名玩家','active',0,?)", [NOW]);
+    // Enable shop-wide privacy mode under the real `player.privacy` setting key.
+    sqlite.run(
+      "INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','player.privacy',?,?)",
+      [JSON.stringify({ enabled: true }), NOW],
+    );
+
+    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "审计测试机器人",
+      bot: {
+        qqOfficial: { appId, sandbox: false },
+        announceGroups: [
+          {
+            id: "group-privacy",
+            name: "玩家播报群",
+            to: ["qqbot:GROUP_PRIVACY"],
+            events: {
+              "session.started": { on: true, sources: ["page", "system"] },
+              "idle.reminder": { on: true, sources: ["page", "system"] },
+              "platform.maintenance": { on: true, sources: ["page", "system"] },
+            },
+            templates: {},
+            ignorePrivacyMode: false,
+          },
+          {
+            id: "group-staff",
+            name: "店员播报群",
+            to: ["qqbot:GROUP_STAFF_UNMASKED"],
+            events: {
+              "session.started": { on: true, sources: ["page"] },
+            },
+            templates: {},
+            ignorePrivacyMode: true,
+          },
+        ],
+      },
+      qqOfficialSecret: clientSecret,
+    });
+    expect(created.status).toBe(201);
+    const machine = created.body.machine;
+    const webhookPath = `/integration/qq-bot/${machine.publicId}`;
+
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "audit-tok", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      if (url.includes("/v2/panels")) {
+        return new Response(JSON.stringify({ records: [], is_end: true, panel_id: "p_1" }), { status: 200 });
+      }
+      sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ id: "msg-ok", timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const sendSigned = async (payload: Record<string, unknown>) => {
+      const raw = JSON.stringify(payload);
+      const ts = "1725442341";
+      const sig = signTestWebhook(clientSecret, ts, raw);
+      return app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": ts,
+            "x-signature-ed25519": sig,
+          },
+          body: raw,
+        }),
+        env,
+      );
+    };
+
+    // 1. Cross-isolate deduplication: clear in-memory cache between retries — D1 still blocks the duplicate.
+    const pingEvent = {
+      op: 0,
+      id: "evt-dedup-1",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_DEDUP_1",
+        group_openid: "GROUP_OBSERVED_1",
+        content: "/list",
+        author: { id: "STAFF_OPENID", member_openid: "STAFF_OPENID" },
+      },
+    };
+    expect((await sendSigned(pingEvent)).status).toBe(200);
+    const countAfterFirst = sent.length;
+    expect(countAfterFirst).toBe(1);
+    clearQqSeenEvents(); // simulate a different Worker isolate
+    expect((await sendSigned(pingEvent)).status).toBe(200);
+    expect(sent.length).toBe(countAfterFirst);
+
+    // 2. Runtime observed group lives in `device_state` (bot/qq_groups), NOT in `device_capabilities.config_json`,
+    //    yet is merged into GET /api/v1/merchant/machines.
+    const capRowBefore = sqlite
+      .query("SELECT config_json FROM device_capabilities WHERE shop_id = 'shop' AND device_id = ? AND capability = 'bot'")
+      .get(machine.id) as { config_json: string };
+    expect(JSON.parse(capRowBefore.config_json).qqOfficial.knownGroups ?? []).toEqual([]);
+    const stateRow = sqlite
+      .query("SELECT value_json FROM device_state WHERE shop_id = 'shop' AND device_id = ? AND capability = 'bot' AND key = 'qq_groups'")
+      .get(machine.id) as { value_json: string } | null;
+    expect(stateRow).not.toBeNull();
+    expect(JSON.parse(stateRow!.value_json).groups.some((g: { groupOpenId: string }) => g.groupOpenId === "GROUP_OBSERVED_1")).toBe(true);
+
+    const listed = await call("GET", "/api/v1/merchant/machines?shopId=shop", OWNER);
+    const presented = listed.body.machines.find((m: { id: string }) => m.id === machine.id);
+    expect(presented.bot.qqOfficial.knownGroups.some((g: { groupOpenId: string }) => g.groupOpenId === "GROUP_OBSERVED_1")).toBe(true);
+    expect(presented.botLastUsedAt).toBeTruthy();
+
+    // 3. `/group.name` commits merchant config through `commitConfig`, writing an audited `resource.updated` event.
+    const beforeRenameEvents = (
+      sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'resource.updated'").get() as { n: number }
+    ).n;
+    const renameRes = await sendSigned({
+      op: 0,
+      id: "evt-group-name-1",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_GROUP_NAME_1",
+        group_openid: "GROUP_OBSERVED_1",
+        content: "/group.name 一号店大群",
+        author: { id: "STAFF_OPENID", member_openid: "STAFF_OPENID" },
+      },
+    });
+    expect(renameRes.status).toBe(200);
+    const afterRenameEvents = (
+      sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE shop_id = 'shop' AND name = 'resource.updated'").get() as { n: number }
+    ).n;
+    expect(afterRenameEvents).toBe(beforeRenameEvents + 1);
+    const capRowAfter = sqlite
+      .query("SELECT config_json FROM device_capabilities WHERE shop_id = 'shop' AND device_id = ? AND capability = 'bot'")
+      .get(machine.id) as { config_json: string };
+    expect(JSON.parse(capRowAfter.config_json).qqOfficial.knownGroups).toEqual([
+      { groupOpenId: "GROUP_OBSERVED_1", name: "一号店大群", showAdminCommands: false },
+    ]);
+
+    // 4. Privacy mode (`player.privacy`) masks player names unless `ignorePrivacyMode` is true.
+    const beforePrivacy = sent.length;
+    await deliverQqOfficialAnnouncements(env, "shop", {
+      key: "session.started",
+      resourceId: "res-1",
+      resourceName: "门口二维码",
+      player: {
+        playerId: "p-dup-1",
+        displayName: "同名玩家",
+        identities: [{ provider: "qqbot", subject: "SECRET_USER", name: "隐私昵称" }],
+        privacyMode: true,
+      },
+      via: "page",
+      values: { plan: "基础方案" },
+    });
+    const privacyMsgs = sent.slice(beforePrivacy);
+    const maskedMsg = privacyMsgs.find((m) => m.url.includes("/GROUP_PRIVACY/"));
+    const unmaskedMsg = privacyMsgs.find((m) => m.url.includes("/GROUP_STAFF_UNMASKED/"));
+    expect(maskedMsg?.body.markdown.content).not.toContain("同名玩家");
+    expect(maskedMsg?.body.markdown.content).not.toContain("隐私昵称");
+    expect(maskedMsg?.body.markdown.content).toContain("玩家");
+    expect(unmaskedMsg?.body.markdown.content).toContain("隐私昵称 (同名玩家)");
+
+    // 5. Idle reminder & platform maintenance delivery.
+    const beforeSys = sent.length;
+    await deliverQqOfficialIdleReminders(env, "shop", [
+      { reason: "device_idle", at: Date.now() + 5 * 60_000, devices: [{ name: "舞萌1号" }] },
+    ]);
+    await deliverQqOfficialMaintenance(env, "shop", {
+      stage: "ahead",
+      minutes: 5,
+      expectedMinutes: 10,
+    });
+    const sysMsgs = sent.slice(beforeSys);
+    expect(sysMsgs.some((m) => m.body.markdown.content.includes("舞萌1号"))).toBe(true);
+    expect(sysMsgs.some((m) => m.body.markdown.content.includes("维护"))).toBe(true);
+
+    // 6. Staff command targeting an ambiguous display_name refuses with clear guidance instead of picking an arbitrary player.
+    const beforeAmbig = sent.length;
+    const ambigRes = await sendSigned({
+      op: 0,
+      id: "evt-ambig-1",
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "MSG_AMBIG_1",
+        content: "/add 同名玩家 10",
+        author: { id: "STAFF_OPENID", user_openid: "STAFF_OPENID" },
+      },
+    });
+    expect(ambigRes.status).toBe(200);
+    const ambigReplies = sent.slice(beforeAmbig).filter((m) => m.body?.msg_type !== 6);
+    expect(ambigReplies.length).toBe(1);
+    expect(ambigReplies[0]!.body.markdown.content).toContain("存在多位同名玩家");
+    expect(ambigReplies[0]!.body.markdown.content).toContain("p-dup-1");
+    expect(ambigReplies[0]!.body.markdown.content).toContain("p-dup-2");
   });
 });

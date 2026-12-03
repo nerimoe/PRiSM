@@ -57,6 +57,7 @@ export const player_identity = effect<"player_identity">()({
     provider: { log: "show" },
     subject: { log: "show" },
     displayName: { log: "show" },
+    namesJson: { log: "omit" },
     createdAt: { log: "omit" },
   },
   record: kept,
@@ -65,7 +66,10 @@ export const player_identity = effect<"player_identity">()({
   label: "外部身份",
   describe: (record): { template: string; params: Record<string, string> } => {
     const params = { provider: record.provider, subject: record.subject, action: record.action === "bind" ? "绑定" : record.action === "unbind" ? "解绑" : "改名" };
-    if (record.action === "rename") return { template: "{provider}:{subject} 昵称改为 {name}", params: { ...params, name: record.displayName } };
+    if (record.action === "rename") {
+      if (record.displayName) return { template: "{provider}:{subject} 称呼更新为 {name}", params: { ...params, name: record.displayName } };
+      return { template: "{provider}:{subject} 更新了身份名称", params };
+    }
     // A web account is known by an id nobody reads.
     if (record.provider === "web-account") return { template: record.action === "bind" ? "关联网页账号" : "解除网页账号关联", params };
     return { template: record.action === "bind" ? "绑定 {provider}:{subject}" : "解绑 {provider}:{subject}", params };

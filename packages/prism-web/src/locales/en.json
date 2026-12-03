@@ -4413,5 +4413,10 @@
   "游玩记录": "Play history",
   "门锁密码": "Door code",
   "近期动态": "Recent events",
+  "+{count} 个别名": "+{count} more names",
+  "查看小卖铺库存": "View kiosk stock",
+  "查看店铺内各小卖铺每件商品的当前剩余数量、不限量或已售罄状态；可附带小卖铺名称筛选。": "View remaining stock, unlimited, or sold-out status for each item across shop kiosks; optionally filter by kiosk name.",
+  "店员小卖铺补货": "Restock kiosk items (staff)",
+  "仅限有写权限的店员使用。为指定小卖铺计数商品增加库存数量，操作会记入店铺审计日志。": "Staff with write permission only. Adds inventory to a tracked kiosk product and logs the change.",
   "??": "Commands"
 }

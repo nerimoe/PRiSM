@@ -599,7 +599,7 @@ export type QqOfficialBotSettings = {
   richMessages?: boolean;
   welcomeEnabled?: boolean;
   nameDisplayMode?: "group_card" | "nickname";
-  quickActions?: import("@prism/core").QqQuickActionId[];
+  quickActions?: import("@prism/core").BotQuickActionId[];
   broadcastQuickActions?: boolean;
   knownGroups?: Array<{
     groupOpenId: string;

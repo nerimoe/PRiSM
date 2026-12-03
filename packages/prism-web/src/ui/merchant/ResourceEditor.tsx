@@ -21,12 +21,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
-  DEFAULT_QQ_QUICK_ACTIONS,
-  QQ_QUICK_ACTION_CATALOG,
+  BOT_QUICK_ACTION_CATALOG,
+  DEFAULT_BOT_QUICK_ACTIONS,
   botReplyTemplateError,
   keyTextFromVk,
   vkFromKeyText,
-  type QqQuickActionId,
+  type BotQuickActionId,
 } from "@prism/core";
 import {
   Api,
@@ -737,8 +737,6 @@ export function ResourceEditor({
                               knownGroups: bot.qqOfficial.knownGroups.map((g) => ({
                                 groupOpenId: g.groupOpenId,
                                 ...(g.name?.trim() ? { name: g.name.trim() } : {}),
-                                joinedAt: g.joinedAt,
-                                rejectProactive: !!g.rejectProactive,
                                 showAdminCommands: !!g.showAdminCommands,
                               })),
                             }
@@ -2295,7 +2293,7 @@ function BotTokenPanel({
     richMessages?: boolean;
     welcomeEnabled?: boolean;
     nameDisplayMode?: "group_card" | "nickname";
-    quickActions?: QqQuickActionId[];
+    quickActions?: BotQuickActionId[];
     broadcastQuickActions?: boolean;
     knownGroups?: Array<{
       groupOpenId: string;
@@ -2312,7 +2310,7 @@ function BotTokenPanel({
       richMessages?: boolean;
       welcomeEnabled?: boolean;
       nameDisplayMode?: "group_card" | "nickname";
-      quickActions?: QqQuickActionId[];
+      quickActions?: BotQuickActionId[];
       broadcastQuickActions?: boolean;
       knownGroups?: Array<{
         groupOpenId: string;
@@ -2464,13 +2462,13 @@ function BotTokenPanel({
               <span>{t("启用 Markdown 卡片与气泡交互按钮（无按钮权限时自动降级）")}</span>
             </label>
             {qqOfficial!.richMessages !== false && (() => {
-              const activeActions: QqQuickActionId[] = qqOfficial!.quickActions !== undefined
+              const activeActions: BotQuickActionId[] = qqOfficial!.quickActions !== undefined
                 ? qqOfficial!.quickActions
-                : [...DEFAULT_QQ_QUICK_ACTIONS];
+                : [...DEFAULT_BOT_QUICK_ACTIONS];
               const isCustomActions = qqOfficial!.quickActions !== undefined;
-              const catalogMap = new Map(QQ_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
-              const unselectedActions = QQ_QUICK_ACTION_CATALOG.filter((item) => !activeActions.includes(item.id));
-              const setQuickActions = (next: QqQuickActionId[] | undefined) => {
+              const catalogMap = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
+              const unselectedActions = BOT_QUICK_ACTION_CATALOG.filter((item) => !activeActions.includes(item.id));
+              const setQuickActions = (next: BotQuickActionId[] | undefined) => {
                 const updated = { ...qqOfficial! };
                 if (next === undefined) {
                   delete updated.quickActions;
@@ -2487,10 +2485,10 @@ function BotTokenPanel({
                 next.splice(target, 0, moved!);
                 setQuickActions(next);
               };
-              const removeAction = (id: QqQuickActionId) => {
+              const removeAction = (id: BotQuickActionId) => {
                 setQuickActions(activeActions.filter((item) => item !== id));
               };
-              const addAction = (id: QqQuickActionId) => {
+              const addAction = (id: BotQuickActionId) => {
                 if (activeActions.includes(id) || activeActions.length >= 10) return;
                 setQuickActions([...activeActions, id]);
               };

@@ -1,5 +1,4 @@
 import type { StaffReportCheckout } from "@prism/application";
-import { formatIdentityDisplayNamesSummary } from "@prism/core";
 import { browserCheckoutPreview } from "../../browser-billing";
 import { billTime, groupByDate, shortDateLabel } from "../bill-time";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -18,6 +17,7 @@ import {
   buttonQuiet,
   date,
   Field,
+  formatIdentityDisplayName,
   input,
   Modal,
   money,
@@ -111,8 +111,8 @@ function identityProviderLabel(provider: string, t: Translate): string {
   return provider === "web-account" ? t("PRiSM 账号") : provider;
 }
 
-function identityValueLabel(identity: NonNullable<Player["identities"]>[number]): string {
-  const label = formatIdentityDisplayNamesSummary(identity.displayName);
+function identityValueLabel(identity: NonNullable<Player["identities"]>[number], t: Translate): string {
+  const label = formatIdentityDisplayName(identity, t);
   return label ? `${label} · ${identity.subject}` : identity.subject;
 }
 
@@ -120,7 +120,7 @@ function formatIdentityText(
   identity: NonNullable<Player["identities"]>[number],
   t: Translate,
 ): string {
-  return `${identityProviderLabel(identity.provider, t)}: ${identityValueLabel(identity)}`;
+  return `${identityProviderLabel(identity.provider, t)}: ${identityValueLabel(identity, t)}`;
 }
 
 function shortfallAmount(player: Row, livePlayer: LivePlayer | null): number {
@@ -1989,7 +1989,8 @@ function PlayerPanel({
               {identities.length ? (
                 identities.map((identity) => {
                   const provider = identityProviderLabel(identity.provider, t);
-                  const { displayName, subject } = identity;
+                  const displayName = formatIdentityDisplayName(identity, t);
+                  const { subject } = identity;
                   return (
                     <div
                       key={JSON.stringify([identity.provider, subject])}

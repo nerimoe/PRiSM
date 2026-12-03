@@ -2,7 +2,7 @@ import type { Env } from "../src/bindings.js";
 import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createD1Executor } from "@prism/adapter-d1";
-import { isPlaceholderPlayerName } from "@prism/core";
+import { isPlaceholderPlayerName, parseIdentityNames, resolveIdentityName } from "@prism/core";
 import { createSqlReadModels } from "@prism/storage-sql";
 import { sha256 } from "../src/crypto.js";
 import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/local-server.js";
@@ -10,6 +10,8 @@ import { getOrCreateShopDependencies } from "../src/middleware/tenant.js";
 import { runBotCommand } from "../src/resources/bot-commands.js";
 import { capabilities } from "../src/resources/capabilities/catalog.js";
 import { chatNames, recordChatNames } from "../src/resources/player-names.js";
+import { listAccountPlatformIdentities } from "../src/resources/platform-identities.js";
+import { validateRows } from "../src/routes/shops/data/shop-data-v2-format.js";
 import { parseBotFrame } from "../src/durable-objects/shop-hub-bot.js";
 import { eventPlayer } from "../src/resources/shop-events.js";
 
@@ -30,9 +32,13 @@ function fixture() {
     ));
   };
   const name = (id: string) => (sqlite.query("SELECT display_name FROM players WHERE id = ?").get(id) as { display_name: string }).display_name;
+  const identityNames = (provider: string, subject: string) => {
+    const raw = (sqlite.query("SELECT names_json FROM player_identities WHERE provider = ? AND subject = ?").get(provider, subject) as { names_json: string | null }).names_json;
+    return parseIdentityNames(raw);
+  };
   const identityName = (provider: string, subject: string) =>
-    (sqlite.query("SELECT display_name FROM player_identities WHERE provider = ? AND subject = ?").get(provider, subject) as { display_name: string | null }).display_name;
-  return { sqlite, db: createD1DatabaseFromSqlite(sqlite), player, name, identityName };
+    resolveIdentityName(identityNames(provider, subject), { preferScope: false }) ?? null;
+  return { sqlite, db: createD1DatabaseFromSqlite(sqlite), player, name, identityName, identityNames };
 }
 
 describe("what chat platforms call a shop's players", () => {
@@ -83,7 +89,7 @@ describe("what chat platforms call a shop's players", () => {
     player("p", "Player 75", [["onebot", "75"], ["discord", "d"]]);
     await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "75", name: "雾雪" }]);
     expect((await eventPlayer(db, SHOP, "p"))!.identities).toEqual([
-      { provider: "onebot", subject: "75", name: "雾雪" },
+      { provider: "onebot", subject: "75", name: "雾雪", names: { default: "雾雪" } },
       { provider: "discord", subject: "d" },
     ]);
   });
@@ -167,6 +173,91 @@ describe("what chat platforms call a shop's players", () => {
       { provider: "web-account", subject: "u1", displayName: undefined },
       { provider: "onebot", subject: "1015929452", displayName: "雾雪" },
     ]);
+    sqlite.close();
+  });
+
+  it("stores flat scoped names (default, group, guild, etc.) in names_json and upgrades legacy backups", async () => {
+    const { sqlite, db, player, name, identityNames } = fixture();
+    const now = "2026-01-01T00:00:00.000Z";
+    sqlite.run("INSERT INTO users(id, role, created_at, updated_at) VALUES ('u2', 'user', ?, ?)", [now, now]);
+    player("p2", "Player 2", [["qqbot", "OPENID_2"]]);
+    sqlite.run(
+      "INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES (?, 'u2', 'p2', ?, 'web-account')",
+      [SHOP, now],
+    );
+
+    // Record default name + multiple arbitrary scopes in one flat map.
+    const changed1 = await recordChatNames(nameEnv(db), SHOP, [
+      { provider: "qqbot", subject: "OPENID_2", names: { default: "全局昵称", "group:GRP_A": "群A名片" } },
+      { provider: "qqbot", subject: "OPENID_2", names: { "group:GRP_B": "群B名片", "guild:SRV_1": "服名片" } },
+    ]);
+    expect(changed1).toBe(1);
+    expect(identityNames("qqbot", "OPENID_2")).toEqual({
+      default: "全局昵称",
+      "group:GRP_A": "群A名片",
+      "group:GRP_B": "群B名片",
+      "guild:SRV_1": "服名片",
+    });
+    // Stand-in player name is filled from default scope.
+    expect(name("p2")).toBe("全局昵称");
+
+    // Reporting identical scoped names again writes no extra event.
+    const changed2 = await recordChatNames(nameEnv(db), SHOP, [
+      { provider: "qqbot", subject: "OPENID_2", names: { "group:GRP_A": "群A名片" } },
+    ]);
+    expect(changed2).toBe(0);
+
+    // eventPlayer, staffQueries.listPlayers, and listAccountPlatformIdentities all surface flat `names` + derived plain-text name.
+    const expectedFlat = {
+      default: "全局昵称",
+      "group:GRP_A": "群A名片",
+      "group:GRP_B": "群B名片",
+      "guild:SRV_1": "服名片",
+    };
+    expect((await eventPlayer(db, SHOP, "p2"))?.identities).toEqual([
+      {
+        provider: "qqbot",
+        subject: "OPENID_2",
+        name: "全局昵称",
+        names: expectedFlat,
+      },
+    ]);
+
+    const queries = createSqlReadModels({ executor: createD1Executor(db, SHOP), now: () => new Date() });
+    const listed = await queries.staffQueries.listPlayers({ playerIds: ["p2"] });
+    const qqIdentity = listed[0]?.identities?.find((i) => i.provider === "qqbot");
+    expect(qqIdentity).toMatchObject({
+      provider: "qqbot",
+      subject: "OPENID_2",
+      displayName: "全局昵称",
+      names: expectedFlat,
+    });
+
+    const accountIdentities = await listAccountPlatformIdentities(db, SHOP, "u2");
+    expect(accountIdentities).toMatchObject([
+      { playerId: "p2", provider: "qqbot", subject: "OPENID_2", displayName: "全局昵称", names: expectedFlat },
+    ]);
+
+    // Legacy backup rows with `display_name` seamlessly upgrade into flat `names_json`.
+    const legacyRows = [
+      { player_id: "p2", provider: "onebot", subject: "999", created_at: now, display_name: "老昵称" },
+      { player_id: "p2", provider: "discord", subject: "888", created_at: now, display_name: null },
+    ] as Array<Record<string, string | number | null>>;
+    expect(validateRows("player_identities", legacyRows)).toEqual([]);
+    expect(legacyRows[0]).toEqual({
+      player_id: "p2",
+      provider: "onebot",
+      subject: "999",
+      created_at: now,
+      names_json: JSON.stringify({ default: "老昵称" }),
+    });
+    expect(legacyRows[1]).toEqual({
+      player_id: "p2",
+      provider: "discord",
+      subject: "888",
+      created_at: now,
+      names_json: null,
+    });
     sqlite.close();
   });
 });

@@ -1,6 +1,3 @@
-import {
-  formatIdentityDisplayNamesSummary,
-} from "@prism/core";
 import { shopApi } from "../BillingPages";
 import { browserCheckoutPreview } from "../../browser-billing";
 import { BillTotal, BillTimeline } from "../BillTimeline";
@@ -17,6 +14,7 @@ import {
   button,
   cell,
   date,
+  formatIdentityDisplayName,
   input,
   money,
   primary,
@@ -65,7 +63,7 @@ export function Players({ live = false }: { live?: boolean }) {
   const canManagePlayers = can("players.manage");
   const canOperateSessions = can("sessions.operate");
   const identityText = (identity: NonNullable<Player["identities"]>[number]) => {
-    const label = formatIdentityDisplayNamesSummary(identity.displayName);
+    const label = formatIdentityDisplayName(identity, t);
     return `${identity.provider === "web-account" ? t("PRiSM 账号") : identity.provider}: ${
       label ? `${label} · ` : ""
     }${identity.subject}`;

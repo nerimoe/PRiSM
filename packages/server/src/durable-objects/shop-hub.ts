@@ -7,7 +7,8 @@ import { listHaConnections } from "../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../resources/capabilities/ha-read-access.js";
 import { DEFAULT_WATCHERS, MAX_WATCHERS, readWatcherLimit } from "../resources/capabilities/ha-watchers.js";
 import { loadResource } from "../resources/resource.js";
-import { announcementFrame, announcementMessage, idleReminderMessage, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
+import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyActiveForAnnouncement, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
+import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
 import { announcementDeliveries, botMessage, maskBotMessagePlayers, type BotMessage } from "@prism/core";
@@ -708,24 +709,10 @@ export class ShopHub extends BaseDurableObject<Env> {
    * the chat where it already answered (`botChannel`) is skipped while other
    * destinations still receive it; commands without `botChannel` skip the bot.
    */
-  private async isPrivacyActiveForEvent(shopId: string, announcement: Announcement): Promise<boolean> {
-    const playerId = announcement.player?.playerId;
-    if (!shopId || !playerId) return false;
-    const setting = await this.env.DB.prepare(
-      "SELECT json_extract(value_json, '$.enabled') AS enabled FROM app_settings WHERE shop_id = ? AND key = 'player.privacy'",
-    ).bind(shopId).first<{ enabled: number | boolean | null }>();
-    if (!setting || (setting.enabled !== 1 && setting.enabled !== true)) return false;
-    if (announcement.player?.privacyMode !== undefined) return !!announcement.player.privacyMode;
-    const row = await this.env.DB.prepare(
-      "SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?",
-    ).bind(shopId, playerId).first<{ privacy_mode: number }>();
-    return Boolean(row?.privacy_mode);
-  }
-
   async shopEvent(event: Record<string, unknown>): Promise<void> {
     const announcement = event as unknown as Announcement;
     const shopId = (await this.shopId()) ?? "";
-    const privacyActive = await this.isPrivacyActiveForEvent(shopId, announcement);
+    const privacyActive = await isPrivacyActiveForAnnouncement(this.env.DB, shopId, announcement);
     for (const ws of this.bots()) {
       const attachment = ws.deserializeAttachment() as BotAttachment | null;
       if (!attachment?.commands) continue;
@@ -1703,6 +1690,9 @@ export class ShopHub extends BaseDurableObject<Env> {
           // A bot that left misses it; the power-off happens regardless.
         }
       }
+    }
+    if (shopId && notices.length) {
+      await deliverQqOfficialIdleReminders(this.env, shopId, notices).catch(() => {});
     }
   }
 

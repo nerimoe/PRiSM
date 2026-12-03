@@ -11,6 +11,8 @@ import {
   rankReportDevices,
   formatLocalDate,
   formatOffsetTimestamp,
+  parseIdentityNames,
+  resolveIdentityName,
   parseLocalDateTime,
   parseReportTimestampMs,
   sumCents,
@@ -317,7 +319,7 @@ function createStaffQueries(input: CreateSqlReadModelsInput): StaffQueries {
            active_sessions.has_unpaid_session,
            i.provider AS identity_provider,
            i.subject AS identity_subject,
-           i.display_name AS identity_display_name,
+           i.names_json AS identity_names_json,
            i.created_at AS identity_created_at
          FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(input.executor)}) p
          LEFT JOIN wallet_rows ON wallet_rows.player_id = p.id
@@ -1475,10 +1477,13 @@ function groupStaffPlayers(
       players.set(row.id, player);
     }
     if (row.identity_provider && row.identity_subject && row.identity_created_at) {
+      const names = parseIdentityNames(row.identity_names_json);
+      const displayName = resolveIdentityName(names, { preferScope: false });
       player.identities.push({
         provider: row.identity_provider,
         subject: row.identity_subject,
-        ...(row.identity_display_name ? { displayName: row.identity_display_name } : {}),
+        ...(Object.keys(names).length ? { names } : {}),
+        ...(displayName ? { displayName } : {}),
         createdAt: new Date(row.identity_created_at),
       });
     }
@@ -1595,7 +1600,7 @@ type StaffPlayerWithIdentityRow = StaffPlayerRow & {
   cashier?: number;
   identity_provider: string | null;
   identity_subject: string | null;
-  identity_display_name?: string | null;
+  identity_names_json?: string | null;
   identity_created_at: string | null;
 };
 

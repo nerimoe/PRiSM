@@ -82,7 +82,7 @@ export const capabilityShapes = {
         broadcastQuickActions: show,
         knownGroups: {
           log: "show",
-          each: { groupOpenId: show, name: show, joinedAt: show, rejectProactive: show, showAdminCommands: show },
+          each: { groupOpenId: show, name: show, showAdminCommands: show },
         },
       },
     },

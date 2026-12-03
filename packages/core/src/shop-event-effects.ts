@@ -56,8 +56,8 @@ export type EventEffect =
   | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
   /** An external identity was bound to or removed from the player. */
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string; createdAt?: Date }
-  /** What an identity's platform now calls the player. */
-  | { kind: "player_identity"; action: "rename"; provider: string; subject: string; displayName: string }
+  /** What an identity's platform now calls the player (global nickname and/or per-group cards). */
+  | { kind: "player_identity"; action: "rename"; provider: string; subject: string; namesJson: string; displayName?: string }
   /** A platform account's code was used to bind an identity, and binds nothing again. */
   | { kind: "binding_code"; userId: string; codeHash: string }
   /** Every identity of one provider becomes the other's, keeping whose it is and what the chat calls them. */

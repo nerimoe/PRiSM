@@ -7,6 +7,7 @@ import {
   centsOfInteger,
   type Cents,
   yuanOf,
+  parseIdentityNames,
   PLACEHOLDER_PRICING_CONFIG_ID,
   PrismDomainError,
 } from "@prism/core";
@@ -444,7 +445,7 @@ function createPlayerIdentityRepository(
 
     async listByPlayerId(playerId) {
       const rows = await executor.all<PlayerIdentityRow>(
-        `SELECT player_id, provider, subject, created_at, display_name
+        `SELECT player_id, provider, subject, created_at, names_json
          FROM (SELECT * FROM player_identities WHERE shop_id = ${sqlShop(executor)})
          WHERE player_id = ?
          ORDER BY provider, subject`,
@@ -894,7 +895,7 @@ type PlayerIdentityRow = {
   provider: string;
   subject: string;
   created_at: string;
-  display_name?: string | null;
+  names_json?: string | null;
 };
 
 type PlayerSessionRow = {
@@ -1092,12 +1093,13 @@ function toPlayer(row: PlayerRow): Player {
 }
 
 function toPlayerIdentity(row: PlayerIdentityRow): PlayerIdentity {
+  const names = parseIdentityNames(row.names_json);
   return {
     playerId: row.player_id,
     provider: row.provider,
     subject: row.subject,
     createdAt: new Date(row.created_at),
-    ...(row.display_name ? { displayName: row.display_name } : {}),
+    ...(Object.keys(names).length ? { names } : {}),
   };
 }
 

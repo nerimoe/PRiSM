@@ -68,7 +68,7 @@ export const sqliteSchema = [
     provider TEXT NOT NULL,
     subject TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    display_name TEXT,
+    names_json TEXT,
     PRIMARY KEY (shop_id, provider, subject),
     FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id)
   )`,
@@ -326,6 +326,13 @@ export const sqliteSchema = [
   `CREATE INDEX IF NOT EXISTS idx_admin_sessions_token ON admin_sessions(shop_id, token_hash)`,
   `CREATE INDEX IF NOT EXISTS idx_api_tokens_role_status ON api_tokens(shop_id, role, status)`,
   `CREATE INDEX IF NOT EXISTS idx_operation_locks_expires_at ON operation_locks(shop_id, expires_at)`,
+  `CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+    bot_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (bot_id, event_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_webhook_dedup_expires ON bot_webhook_dedup(expires_at)`,
   ...pricingVersionSchema,
   ...pricingChangeSchema,
   ...utcPricingSchema,

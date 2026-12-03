@@ -55,7 +55,6 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
     except: {
       "server/src/local-server.ts": "brings an older local database's rows up to the current shape",
       "server/src/resources/capabilities/ha-connections.ts": "brings bindings kept in an older shape onto shop connections",
-      "server/src/resources/qq-official-bot.ts": "tracks the QQ groups the bot sees itself added to or removed from via webhook events",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",
     },

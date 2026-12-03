@@ -1,9 +1,12 @@
 /**
- * Unified PRiSM bot command catalog:
+ * Unified PRiSM bot command catalog (single source of truth for command metadata,
+ * aliases, reply template keys, and configurable quick actions).
+ *
  * - `id`: Immutable canonical English command name (`bind`, `login`, `logout`, `billing`, ...).
- * - `defaultLabel`: Default alias (defaults to canonical English `id`); shops can override it
+ * - `runtimeKey`: Key in `botCommands` runtime map & reply template keys (preserves legacy keys & audit logs).
+ * - `defaultLabel`: Default alias (matches canonical `id` or legacy Chinese command name); shops can override it
  *   individually or batch-switch all commands to `zhDefaultAlias` via `bot.commandAliases`.
- * - `shortDesc`: Immutable concise description shown in the command sidebar (independent of alias).
+ * - `shortDesc`: Immutable concise description shown in command lists (independent of alias).
  * - `fullDesc`: Complete command description shown in the command detail panel.
  * - `args`: Localized argument syntax (`zh` / `en`), rendered after `/${activeDefaultAlias}`.
  */
@@ -28,6 +31,8 @@ export type BotCommandId =
   | "table.join"
   | "table.leave"
   | "table.list"
+  | "shop.stock"
+  | "shop.restock"
   | "add"
   | "addx"
   | "del"
@@ -36,7 +41,7 @@ export type BotCommandId =
   | "group.name";
 
 export type BotCommandAliasRule = {
-  /** Custom default alias (e.g. "绑定", "上机"), displayed everywhere including QQ `/` command panel. */
+  /** Custom default alias (e.g. "绑定", "上机"), displayed everywhere including command menus. */
   label?: string;
   /** Additional aliases that resolve to this command. */
   aliases?: string[];
@@ -54,11 +59,11 @@ export type BotCommandCatalogEntry = {
   id: BotCommandId;
   /** Key in `botCommands` runtime map (preserves legacy template keys & audit logs). */
   runtimeKey: string;
-  /** Default alias when not customized by the shop (matches canonical `id`). */
+  /** Default alias when not customized by the shop. */
   defaultLabel: string;
   /** Default Chinese alias used by the one-click batch-switch-to-Chinese action. */
   zhDefaultAlias: string;
-  /** Immutable short description for the sidebar (independent of alias). */
+  /** Immutable short description for command lists (independent of alias). */
   shortDesc: string;
   /** Complete description shown when inspecting the command in the merchant panel. */
   fullDesc: string;
@@ -68,8 +73,10 @@ export type BotCommandCatalogEntry = {
   args?: BotCommandArgsSpec;
   /** Built-in aliases (legacy Chinese names, common synonyms; always accepted). */
   builtinAliases: readonly string[];
-  /** Whether to publish in QQ `/v2/panels` (max 20 items). */
-  panel: boolean;
+  /** Whether to expose as a standard player command in command menus. */
+  playerMenu: boolean;
+  /** Restricted to shop staff regardless of `playerCommands`. */
+  staffOnly?: boolean;
   /** Restricted to staff when `playerCommands === "readonly"`. */
   requiresEffect?: boolean;
   /** Restricted to staff when `powerOffStaffOnly === true`. */
@@ -88,7 +95,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "将玩家的聊天平台账号与 PRiSM 网页账号绑定。玩家在网页端生成绑定码后发送此命令即可完成绑定，之后可在群聊或私聊中使用入场、查账、控机等全部功能。",
     args: { zh: "<绑定码>", en: "<bind_code>" },
     builtinAliases: ["prism.bind", "绑定"],
-    panel: true,
+    playerMenu: true,
     requiresArg: true,
   },
   {
@@ -100,7 +107,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "为当前玩家开启一次在店计费会话。若开启了「入场后自动获取门锁密码」并已绑定门锁，入场成功后会顺带发送临时开门密码。",
     target: "optional",
     builtinAliases: ["入场", "签到", "上机", "进店"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
   },
   {
@@ -112,7 +119,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "结束当前玩家的在店计费会话并立即从钱包扣款结算，同时发送包含起止时间、分段计费与余额变动的结账账单。",
     target: "optional",
     builtinAliases: ["退场", "结账", "离场", "下机"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
   },
   {
@@ -124,7 +131,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "按当前时间试算玩家此刻退场需要支付的费用明细、封顶优惠与预计剩余余额，不会真正结束在店会话或扣款。",
     target: "optional",
     builtinAliases: ["账单", "查账", "费用"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "wallet",
@@ -135,7 +142,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "查询当前玩家在本店的充值余额、赠送余额及其他可用货币持仓，同时提供快捷兑换与查账入口。",
     target: "optional",
     builtinAliases: ["钱包", "余额"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "items",
@@ -146,7 +153,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "列出当前玩家持有的全部计费卡券、道具、权益物品及其剩余次数或有效期。",
     target: "optional",
     builtinAliases: ["物品", "背包", "卡券"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "history",
@@ -157,7 +164,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "查看当前玩家最近几次在本店的入场、退场与结算账单记录。",
     target: "optional",
     builtinAliases: ["记录", "历史"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "redeem",
@@ -168,7 +175,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "使用店铺发放的兑换码领取对应的余额、卡券或物品奖励，兑换成功后立即入账。",
     args: { zh: "<兑换码>", en: "<redeem_code>" },
     builtinAliases: ["兑换", "礼物码"],
-    panel: true,
+    playerMenu: true,
     requiresArg: true,
   },
   {
@@ -180,7 +187,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "列出当前所有正在店内的玩家名单与已游玩时长（自动遵守店铺及玩家的隐私模式设置）；可附带资源或区域名筛选。",
     args: { zh: "[资源/区域名]", en: "[resource_or_area]" },
     builtinAliases: ["在店", "名单", "在店名单", "人数"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "show",
@@ -191,7 +198,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "查看店铺内所有可控制机台与设备的当前开关机状态及占用情况；可附带设备名只查看单个设备。",
     args: { zh: "[设备名]", en: "[device_name]" },
     builtinAliases: ["设备", "机台", "设备状态"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "lock",
@@ -201,7 +208,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     shortDesc: "获取门锁密码",
     fullDesc: "为在店玩家生成一个临时门锁密码用于开启本 Bot 绑定的默认门锁。",
     builtinAliases: ["开门", "门锁", "密码"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
   },
   {
@@ -213,7 +220,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "远程开启指定机台或设备的电源，支持按设备名称模糊匹配。",
     args: { zh: "<设备名>", en: "<device_name>" },
     builtinAliases: ["开机", "开"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
     requiresArg: true,
   },
@@ -226,7 +233,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "远程关闭指定机台或设备的电源；若开启了「仅店员可关机」，则只有店员可以执行。",
     args: { zh: "<设备名>", en: "<device_name>" },
     builtinAliases: ["关机", "关"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
     powerOff: true,
     requiresArg: true,
@@ -240,7 +247,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "为开启了闲置自动关机的设备延长保活时间，避免正在游玩或短暂离开时被自动断电。",
     args: { zh: "<设备名>", en: "<device_name>" },
     builtinAliases: ["续时", "延时"],
-    panel: true,
+    playerMenu: true,
     requiresArg: true,
   },
   {
@@ -252,7 +259,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "向已接入投币控制的指定机台远程发送投币脉冲信号。",
     args: { zh: "<设备名> [币数]", en: "<device_name> [count]" },
     builtinAliases: ["投币"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
     requiresArg: true,
   },
@@ -265,7 +272,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     fullDesc: "使用玩家绑定的虚拟卡向指定机台发送刷卡信号，免去现场掏卡操作。",
     args: { zh: "<设备名>", en: "<device_name>" },
     builtinAliases: ["刷卡"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
     requiresArg: true,
   },
@@ -277,7 +284,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     shortDesc: "查看桌游桌位",
     fullDesc: "查看店铺内所有桌游桌/麻将桌的当前入座人数、空位情况与已入座玩家。",
     builtinAliases: ["桌游", "桌游列表", "麻将列表", "桌位"],
-    panel: true,
+    playerMenu: true,
   },
   {
     id: "table.join",
@@ -289,7 +296,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     target: "optional",
     args: { zh: "<桌名>", en: "<table_name>" },
     builtinAliases: ["上桌", "table", "mahjong", "坐下"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
     requiresArg: true,
   },
@@ -303,8 +310,32 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     target: "optional",
     args: { zh: "[桌名]", en: "[table_name]" },
     builtinAliases: ["下桌", "离桌"],
-    panel: true,
+    playerMenu: true,
     requiresEffect: true,
+  },
+  {
+    id: "shop.stock",
+    runtimeKey: "库存",
+    defaultLabel: "shop.stock",
+    zhDefaultAlias: "库存",
+    shortDesc: "查看小卖铺库存",
+    fullDesc: "查看店铺内各小卖铺每件商品的当前剩余数量、不限量或已售罄状态；可附带小卖铺名称筛选。",
+    args: { zh: "[小卖铺]", en: "[kiosk_name]" },
+    builtinAliases: ["库存", "小卖铺库存"],
+    playerMenu: false,
+  },
+  {
+    id: "shop.restock",
+    runtimeKey: "补货",
+    defaultLabel: "shop.restock",
+    zhDefaultAlias: "补货",
+    shortDesc: "店员小卖铺补货",
+    fullDesc: "仅限有写权限的店员使用。为指定小卖铺计数商品增加库存数量，操作会记入店铺审计日志。",
+    args: { zh: "[小卖铺] <商品> <数量>", en: "[kiosk] <product> <qty>" },
+    builtinAliases: ["补货", "小卖铺补货"],
+    playerMenu: false,
+    staffOnly: true,
+    requiresArg: true,
   },
   {
     id: "add",
@@ -316,7 +347,8 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     target: "required",
     args: { zh: "<赠送金额> [付费金额]", en: "<free_amount> [paid_amount]" },
     builtinAliases: ["加余额"],
-    panel: false,
+    playerMenu: false,
+    staffOnly: true,
     requiresArg: true,
   },
   {
@@ -329,7 +361,8 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     target: "required",
     args: { zh: "<付费金额>", en: "<paid_amount>" },
     builtinAliases: ["加付费余额"],
-    panel: false,
+    playerMenu: false,
+    staffOnly: true,
     requiresArg: true,
   },
   {
@@ -342,7 +375,8 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     target: "required",
     args: { zh: "<金额>", en: "<amount>" },
     builtinAliases: ["扣余额"],
-    panel: false,
+    playerMenu: false,
+    staffOnly: true,
     requiresArg: true,
   },
   {
@@ -355,7 +389,8 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     target: "required",
     args: { zh: "<金额> [原因]", en: "<amount> [reason]" },
     builtinAliases: ["调价结账"],
-    panel: false,
+    playerMenu: false,
+    staffOnly: true,
     requiresArg: true,
   },
   {
@@ -364,10 +399,11 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     defaultLabel: "events",
     zhDefaultAlias: "动态",
     shortDesc: "查看店铺近期动态",
-    fullDesc: "仅限店员使用。列出店铺最近发生的入场、退场结账、余额变动与账号绑定动态，方便在群外快速确认刚刚操作或离开的玩家 PRiSM ID。",
+    fullDesc: "仅限店员使用。列出店铺最近发生的入场、退场结账、余额变动与账号绑定动态，方便快速确认刚刚操作或离开的玩家。",
     args: { zh: "[条数]", en: "[limit]" },
     builtinAliases: ["动态", "近期动态", "最近动态", "事件"],
-    panel: false,
+    playerMenu: false,
+    staffOnly: true,
   },
   {
     id: "group.name",
@@ -375,10 +411,11 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     defaultLabel: "group.name",
     zhDefaultAlias: "群名",
     shortDesc: "设置当前群备注名",
-    fullDesc: "仅限店员在 QQ 群内使用。为当前 QQ 群设置备注名称，设置后自动切换为正式指令面板并将群名写入操作事件；留空参数时查看当前群备注与群地址。",
+    fullDesc: "仅限店员在群聊内使用。为当前群设置备注名称，设置后自动刷新本群指令面板并将群名写入播报来源；留空参数时查看当前群备注与群地址。",
     args: { zh: "[群备注名]", en: "[group_name]" },
     builtinAliases: ["群名", "设置群名", "群备注"],
-    panel: false,
+    playerMenu: false,
+    staffOnly: true,
   },
 ] as const;
 
@@ -430,37 +467,6 @@ export function botCommandDisplayLabel(id: BotCommandId, aliases?: BotCommandAli
   return CATALOG_BY_ID.get(id)?.defaultLabel ?? id;
 }
 
-/** Display width matching QQ `/v2/panels` limit (CJK / non-ASCII = 2 units, ASCII = 1 unit). */
-function qqPanelDisplayWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    width += ch.charCodeAt(0) > 0x7f ? 2 : 1;
-  }
-  return width;
-}
-
-function truncateQqPanelText(text: string, maxUnits: number): string {
-  let width = 0;
-  let out = "";
-  for (const ch of text) {
-    const w = ch.charCodeAt(0) > 0x7f ? 2 : 1;
-    if (width + w > maxUnits) break;
-    width += w;
-    out += ch;
-  }
-  return out;
-}
-
-/**
- * Build the QQ `/` command panel description (<= 30 display units, ~15 Chinese chars)
- * by combining `shortDesc` and `args.zh`, falling back to `shortDesc` if combined exceeds 30 units.
- */
-export function botCommandPanelDesc(entry: BotCommandCatalogEntry): string {
-  const combined = entry.args?.zh ? `${entry.shortDesc} ${entry.args.zh}` : entry.shortDesc;
-  if (qqPanelDisplayWidth(combined) <= 30) return combined;
-  return truncateQqPanelText(entry.shortDesc, 30);
-}
-
 /** Build a batch alias map setting every catalog command's default alias to its Chinese default, preserving extra aliases. */
 export function applyChineseDefaultAliases(existing?: BotCommandAliasMap | null): BotCommandAliasMap {
   const next: BotCommandAliasMap = { ...(existing ?? {}) };
@@ -474,7 +480,7 @@ export function applyChineseDefaultAliases(existing?: BotCommandAliasMap | null)
   return next;
 }
 
-/** Clear custom default aliases back to canonical English defaults while preserving extra aliases. */
+/** Clear custom default aliases back to canonical defaults while preserving extra aliases. */
 export function resetDefaultAliasesToEnglish(existing?: BotCommandAliasMap | null): BotCommandAliasMap {
   const next: BotCommandAliasMap = {};
   if (!existing) return next;
@@ -516,32 +522,28 @@ export function resolveBotCommand(
 }
 
 /**
- * Platform-agnostic interactive action attached to a bot reply (`Say.actions`).
- * Rendered as native inline keyboard buttons on QQ Official Bot and ignored on plain-text channels.
+ * Platform-agnostic entity-specific contextual action attached to a bot reply (`Say.actions`),
+ * e.g. power on/off for listed devices or join/leave for listed tables.
  */
 export type BotReplyAction = {
   id: string;
   label: string;
-  /** Canonical command invocation, e.g. `"/logout"` or `"/on 舞萌DX"` or `"/上桌 A桌"`. */
+  /** Canonical command invocation, e.g. `"/on 舞萌DX"` or `"/上桌 A桌"`. */
   command: string;
-  /** `callback`: silent INTERACTION_CREATE execution; `command`: inserts command into input box. */
-  kind?: "callback" | "command";
-  /** Visual emphasis: `primary` (blue), `secondary` (grey), `danger` (red). */
+  /** Visual emphasis: `primary`, `secondary`, `danger`. */
   style?: "primary" | "secondary" | "danger";
-  /** Restrict click to group admins when `true`. */
+  /** Restrict click to admins when `true`. */
   adminOnly?: boolean;
-  /** Native confirmation modal before firing (e.g. checkout / power off). */
+  /** Confirmation prompt before firing (e.g. power off). */
   confirm?: {
     content: string;
     confirmText?: string;
     cancelText?: string;
   };
-  /** Row hint (0-based) for grouping related buttons cleanly. */
-  row?: number;
 };
 
-/** Configurable quick-action inline button IDs for QQ Official Bot replies and broadcasts. */
-export type QqQuickActionId =
+/** Configurable quick-action button IDs shared between bot settings UI and interactive bot adapters. */
+export type BotQuickActionId =
   | "list"
   | "show"
   | "table.list"
@@ -554,8 +556,8 @@ export type QqQuickActionId =
   | "lock"
   | "events";
 
-export type QqQuickActionSpec = {
-  id: QqQuickActionId;
+export type BotQuickActionSpec = {
+  id: BotQuickActionId;
   label: string;
   commandId: BotCommandId;
   style?: "default" | "primary" | "danger";
@@ -564,7 +566,7 @@ export type QqQuickActionSpec = {
   confirm?: { content: string; confirmText?: string; cancelText?: string };
 };
 
-export const QQ_QUICK_ACTION_CATALOG: readonly QqQuickActionSpec[] = [
+export const BOT_QUICK_ACTION_CATALOG: readonly BotQuickActionSpec[] = [
   { id: "list", label: "在店名单", commandId: "list", style: "primary" },
   { id: "show", label: "设备状态", commandId: "show" },
   { id: "table.list", label: "桌游桌位", commandId: "table.list" },
@@ -585,7 +587,7 @@ export const QQ_QUICK_ACTION_CATALOG: readonly QqQuickActionSpec[] = [
   { id: "events", label: "近期动态", commandId: "events", staffOnly: true },
 ];
 
-export const DEFAULT_QQ_QUICK_ACTIONS: readonly QqQuickActionId[] = [
+export const DEFAULT_BOT_QUICK_ACTIONS: readonly BotQuickActionId[] = [
   "list",
   "show",
   "table.list",
@@ -594,8 +596,8 @@ export const DEFAULT_QQ_QUICK_ACTIONS: readonly QqQuickActionId[] = [
   "billing",
 ];
 
-const QQ_QUICK_ACTION_ID_SET = new Set<string>(QQ_QUICK_ACTION_CATALOG.map((item) => item.id));
+const BOT_QUICK_ACTION_ID_SET = new Set<string>(BOT_QUICK_ACTION_CATALOG.map((item) => item.id));
 
-export function isQqQuickActionId(value: string): value is QqQuickActionId {
-  return QQ_QUICK_ACTION_ID_SET.has(value);
+export function isBotQuickActionId(value: string): value is BotQuickActionId {
+  return BOT_QUICK_ACTION_ID_SET.has(value);
 }

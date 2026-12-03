@@ -358,7 +358,7 @@ export function BotReplyEditor({
                       ` ${t("内置别名：{aliases}。", {
                         aliases: activeCatalogEntry.builtinAliases.join("、"),
                       })}`}
-                    {activeCatalogEntry.panel ? ` ${t("保存后可在「接入凭据」同步到 QQ 指令面板。")}` : ""}
+                    {activeCatalogEntry.playerMenu ? ` ${t("保存后可在「接入凭据」同步到 QQ 指令面板。")}` : ""}
                   </p>
                 </div>
               )}

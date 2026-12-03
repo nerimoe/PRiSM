@@ -195,13 +195,13 @@ export function receiptMessage(view: R, options: { title: string; preview: boole
 }
 
 /**
- * Rich Markdown version of `receiptMessage`, preserving full timestamps, time zone,
- * per-session intervals, cap windows, adjustments, and before/after wallet balance.
+ * Rich Markdown version of `receiptMessage` as a structured `BotMessage` (embedding the
+ * subject player as a `BotMessagePlayer` segment so each adapter formats their name cleanly).
  */
 export function receiptMarkdown(
   view: R,
-  options: { shopName: string; title: string; preview: boolean; currency: string; timeZone: string; playerLabel?: string; now?: Date },
-): string {
+  options: { shopName: string; title: string; preview: boolean; currency: string; timeZone: string; who?: Addressee; now?: Date },
+): BotMessage {
   const { currency, preview: isPreview } = options;
   const time = clock(options.timeZone);
   const preview = view.settlementPreview ?? {};
@@ -213,18 +213,21 @@ export function receiptMarkdown(
   const nowIso = (options.now ?? new Date()).toISOString();
 
   const header = `**${isPreview ? "🧾" : "✅"} ${options.title}** · ${options.shopName}`;
-  const playerLine = options.playerLabel ? `> **玩家**：${options.playerLabel}` : null;
+  const playerParts: Array<string | BotMessagePlayer> = options.who?.player
+    ? ["\n> **玩家**：", options.who.player]
+    : options.who?.subject
+      ? [`\n> **玩家**：${options.who.subject}`]
+      : [];
   const charged = sessions.some((session) => toNumber(session.total) !== 0);
   const adjusted = checkoutAdjustments.some((adjustment) => toNumber(adjustment.amount) !== 0)
     || sessions.some((session) => ((session.adjustments ?? []) as R[]).some((adjustment) => toNumber(adjustment.amount) !== 0));
 
   if (!charged && !adjusted) {
-    return [
+    return botMessage(
       header,
-      ...(playerLine ? [playerLine] : []),
-      `> **本次未产生费用**`,
-      `当前余额：**${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}**`,
-    ].join("\n");
+      ...playerParts,
+      `\n> **本次未产生费用**\n当前余额：**${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}**`,
+    );
   }
 
   const valid = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
@@ -237,18 +240,15 @@ export function receiptMarkdown(
   const cappedTotal = Math.max(0, toNumber(preview.subtotal) + capAdjustments.reduce((sum, adjustment) => sum + toNumber(adjustment.amount), 0));
   const finalPrice = adjusted ? toNumber(preview.total) : cappedTotal;
 
-  const lines: string[] = [header];
-  const quoteLines: string[] = [
-    ...(playerLine ? [playerLine] : []),
+  const lines: string[] = [
     `> **${isPreview ? "预计合计" : "本次实付"}**：**${amount(finalPrice)} ${currency}**` +
       (cappedTotal !== finalPrice ? `（原价 ${amount(cappedTotal)} ${currency}）` : ""),
   ];
   if (starts.length) {
     const start = starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b));
     const end = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : nowIso;
-    quoteLines.push(`> **游玩时段**：${time.hm(start)}–${time.hm(end)}`);
+    lines.push(`> **游玩时段**：${time.hm(start)}–${time.hm(end)}`);
   }
-  lines.push(...quoteLines);
 
   if (sessions.length) {
     lines.push("", "**计费明细**");
@@ -298,7 +298,7 @@ export function receiptMarkdown(
     lines.push(`扣款后余额：**${amount(balanceAfter)} ${currency}**`);
   }
 
-  return lines.join("\n");
+  return botMessage(header, ...playerParts, `\n${lines.join("\n")}`);
 }
 
 /* ------------------------------ the player -------------------------------- */

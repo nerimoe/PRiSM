@@ -4,12 +4,12 @@
  * (a group nickname the platform never sees). A bot only maps segments to its
  * chat's elements, so new wording needs no bot release.
  */
-import type { IdentityDisplayNameEntry } from "./identity-display-names.js";
+import type { IdentityNames } from "./identity-display-names.js";
 
 /**
  * A player in a bot's message. `displayName` is the player's own name;
- * `name` on an identity is the default plain-text name for that platform,
- * while `names` carries all structured KV entries (e.g. `default` + per-group `group:<id>`).
+ * `names` is the identity's flat scoped names map (e.g. `{ default: "...", "group:<id>": "..." }`),
+ * and `name` is the derived plain-text default name kept for external Bot plugins (e.g. Koishi).
  */
 export type BotMessagePlayer = {
   playerId: string;
@@ -18,7 +18,7 @@ export type BotMessagePlayer = {
     provider: string;
     subject: string;
     name?: string;
-    names?: IdentityDisplayNameEntry[];
+    names?: IdentityNames;
   }>;
 };
 

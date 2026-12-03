@@ -106,7 +106,16 @@ import { liveSeatsSql } from "../../resources/capabilities/table-occupancy.js";
 import { findResourceGroup } from "../../resources/repository.js";
 import { assertBillablePlan } from "./merchant-resource-groups.js";
 import { botTokenRelease, botTokenRevocation } from "../../resources/bot.js";
-import { QqBotApiError, QqBotOpenApiClient, loadQqOfficialBotByPublicId, syncQqBotPanelsForShop } from "../../resources/qq-official-bot.js";
+import {
+  QqBotApiError,
+  QqBotOpenApiClient,
+  loadQqOfficialBotByPublicId,
+  mergeQqKnownGroups,
+  readQqBotRuntimeStates,
+  syncQqBotPanelsForShop,
+  type QqBotWebhookStatus,
+  type QqObservedGroup,
+} from "../../resources/qq-bot/index.js";
 
 /** Restore pre-fork merchant machine discovery and audit-history contracts. */
 export const merchantResourceRouter = new Hono<AppBindings>();
@@ -184,6 +193,7 @@ async function presentResource(
   nodeBindings: ReadonlyMap<string, NodeResourceBinding[]>,
   locationOverride: ResourceLocationOverride,
   stock?: ShopStock,
+  qqRuntime?: { observedGroups?: readonly QqObservedGroup[]; webhookStatus?: QqBotWebhookStatus },
 ) {
   const hinata = hinataConfigOf(device);
   const io = device.capabilities.get("hinata_io");
@@ -254,10 +264,19 @@ async function presentResource(
     bot: (() => {
       if (!botConfig) return null;
       const { tokenId: _token, ...settings } = botConfig;
+      if (settings.qqOfficial) {
+        return {
+          ...settings,
+          qqOfficial: {
+            ...settings.qqOfficial,
+            knownGroups: mergeQqKnownGroups(settings.qqOfficial.knownGroups, qqRuntime?.observedGroups),
+          },
+        };
+      }
       return settings;
     })(),
     hasBotToken: !!botToken,
-    botLastUsedAt: botToken?.last_used_at ?? null,
+    botLastUsedAt: botToken?.last_used_at ?? qqRuntime?.webhookStatus?.lastWebhookAt ?? null,
     botOnline: null as boolean | null,
     hasQqOfficialSecret: !!device.capabilities.get("bot")?.secretNames.has("qqOfficialSecret"),
     qqOfficialWebhookUrl: botConfig?.qqOfficial
@@ -380,21 +399,42 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
 async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicId: string, canConfigure: boolean) {
   const shopId = devices[0]?.shopId;
   const doorDeviceIds = devices.filter((device) => device.capabilities.has("door")).map((device) => device.id);
-  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries, stocks] = await Promise.all([
+  const qqBotDeviceIds = devices
+    .filter((device) => Boolean((device.capabilities.get("bot")?.config as BotConfig | undefined)?.qqOfficial))
+    .map((device) => device.id);
+  const hasKoishiBot = devices.some(
+    (device) => device.capabilities.has("bot") && !(device.capabilities.get("bot")?.config as BotConfig | undefined)?.qqOfficial,
+  );
+  const [statuses, bindings, bots, io, nodeBindings, locationSettings, doorSummaries, stocks, qqRuntimeStates] = await Promise.all([
     liveNodeStatuses(c, devices),
     billingBindings(c, devices),
-    shopId && devices.some((device) => device.capabilities.has("bot")) ? connectedBots(c.env, shopId) : null,
+    shopId && hasKoishiBot ? connectedBots(c.env, shopId) : null,
     ioSummaries(c, devices),
     shopId ? bindingsByNode(c.env.DB, shopId) : new Map<string, NodeResourceBinding[]>(),
     shopId ? readShopLocationSettings(c.env.DB, shopId) : null,
     shopId && doorDeviceIds.length ? readDoorSummaries(c.env.DB, shopId, doorDeviceIds) : new Map(),
     shopId && devices.some((device) => device.capabilities.has("shop")) ? readShopStocks(c.env.DB, shopId) : new Map<string, ShopStock>(),
+    shopId && qqBotDeviceIds.length
+      ? readQqBotRuntimeStates(c.env.DB, shopId, qqBotDeviceIds)
+      : { groupsByBotId: new Map<string, QqObservedGroup[]>(), statusByBotId: new Map<string, QqBotWebhookStatus>() },
   ]);
   return Promise.all(devices.map(async (device) => {
     const locOverride = locationSettings
       ? resourceLocationOverrideOf(locationSettings, device.id)
       : { mode: "inherit" as const, beaconNodeId: null, rssiThreshold: null };
-    const presented = await presentResource(c, device, shopPublicId, canConfigure, nodeBindings, locOverride, stocks.get(device.id));
+    const presented = await presentResource(
+      c,
+      device,
+      shopPublicId,
+      canConfigure,
+      nodeBindings,
+      locOverride,
+      stocks.get(device.id),
+      {
+        observedGroups: qqRuntimeStates.groupsByBotId.get(device.id),
+        webhookStatus: qqRuntimeStates.statusByBotId.get(device.id),
+      },
+    );
     const liveIo = statuses.hinata.get(device.id);
     const liveHost = statuses.host.get(device.id);
     const liveIot = statuses.iot.get(device.id);
@@ -1608,7 +1648,7 @@ async function nextBot(
   if (body.bot === null) {
     next.delete("bot");
     // Another resource may hold the same credential; unbinding this one must not cut it off.
-    if (before) effects.push(await botTokenRelease(c.env.DB, shopId, before.tokenId, machineId, now));
+    if (before?.tokenId) effects.push(await botTokenRelease(c.env.DB, shopId, before.tokenId, machineId, now));
     return { effects, token: null as string | null };
   }
   if (body.bot === undefined && !body.rotateBotToken && body.qqOfficialSecret === undefined) {
@@ -1621,9 +1661,30 @@ async function nextBot(
     ).bind(shopId, body.bot.doorResourceId).first();
     if (!door) jsonError(400, "请选择有门锁能力的资源", "BOT_DOOR_INVALID");
   }
+  const nextQqOfficial =
+    body.bot?.qqOfficial === undefined
+      ? before?.qqOfficial
+      : body.bot.qqOfficial === null
+        ? null
+        : {
+            ...body.bot.qqOfficial,
+            knownGroups: (body.bot.qqOfficial.knownGroups ?? before?.qqOfficial?.knownGroups ?? []).map((g) => ({
+              groupOpenId: g.groupOpenId,
+              ...(g.name?.trim() ? { name: g.name.trim() } : {}),
+              showAdminCommands: !!g.showAdminCommands,
+            })),
+          };
+  const isQqOfficial = Boolean(nextQqOfficial?.appId);
+
   let tokenId = before?.tokenId;
   let token: string | null = null;
-  if (!tokenId || body.rotateBotToken) {
+  if (isQqOfficial && !body.rotateBotToken) {
+    // Stateless QQ Official Bots authenticate via AppID/AppSecret and do not use an integration WebSocket token.
+    if (tokenId) {
+      effects.push(await botTokenRelease(c.env.DB, shopId, tokenId, machineId, now));
+      tokenId = undefined;
+    }
+  } else if (!tokenId || body.rotateBotToken) {
     token = `prism_integration_${randomToken(32)}`;
     if (tokenId) effects.push(await botTokenRevocation(c.env.DB, shopId, tokenId, now));
     tokenId = crypto.randomUUID();
@@ -1631,48 +1692,10 @@ async function nextBot(
       label: name, role: "integration", token_prefix: "prism_integration", token_hash: await sha256Hex(token), status: "active",
     }));
   }
-  const mergedQqOfficial =
-    body.bot?.qqOfficial === undefined
-      ? before?.qqOfficial
-      : body.bot.qqOfficial === null
-        ? null
-        : (() => {
-            const existingGroups = before?.qqOfficial?.knownGroups ?? [];
-            const incomingGroups = body.bot.qqOfficial.knownGroups;
-            let knownGroups = existingGroups;
-            if (incomingGroups) {
-              const incomingById = new Map(incomingGroups.map((g) => [g.groupOpenId, g]));
-              const merged = existingGroups.map((prev) => {
-                const edited = incomingById.get(prev.groupOpenId);
-                if (!edited) return prev;
-                const cleanName = edited.name?.trim() || undefined;
-                return {
-                  ...prev,
-                  ...(cleanName ? { name: cleanName } : { name: undefined }),
-                  showAdminCommands: !!edited.showAdminCommands,
-                };
-              });
-              const seen = new Set(merged.map((g) => g.groupOpenId));
-              for (const g of incomingGroups) {
-                if (!seen.has(g.groupOpenId)) {
-                  merged.push({
-                    ...g,
-                    ...(g.name?.trim() ? { name: g.name.trim() } : { name: undefined }),
-                    showAdminCommands: !!g.showAdminCommands,
-                  });
-                }
-              }
-              knownGroups = merged;
-            }
-            return {
-              ...body.bot.qqOfficial,
-              knownGroups,
-            };
-          })();
   const config = capabilities.bot.config.parse({
     ...before,
     ...body.bot,
-    ...(mergedQqOfficial !== undefined ? { qqOfficial: mergedQqOfficial } : {}),
+    ...(nextQqOfficial !== undefined ? { qqOfficial: nextQqOfficial } : {}),
     tokenId,
   });
   const secrets: Record<string, string> = { ...(stored.get("bot")?.secrets ?? {}) };

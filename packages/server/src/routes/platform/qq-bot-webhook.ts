@@ -14,7 +14,7 @@ import {
   signQqValidation,
   verifyQqWebhookSignature,
   type QqWebhookPayload,
-} from "../../resources/qq-official-bot.js";
+} from "../../resources/qq-bot/index.js";
 
 const log = logger("qq-bot");
 

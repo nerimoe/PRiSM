@@ -110,11 +110,9 @@ export type StaffPlayerRef = {
 export type Say = {
   to?: string;
   message: BotMessage;
-  /** Optional subject player for rendering display name + PRiSM ID in rich Markdown cards. */
-  player?: Addressee;
-  /** Optional rich Markdown rendering for Markdown-capable channels (e.g. QQ Official Bot). */
-  markdown?: string;
-  /** Optional platform-agnostic contextual actions rendered as inline bubble buttons on QQ Official Bot. */
+  /** Optional rich Markdown rendering as a `BotMessage` (for Markdown-capable channels). */
+  markdown?: BotMessage;
+  /** Optional entity-specific contextual actions (e.g. device power on/off, table join/leave). */
   actions?: BotReplyAction[];
   /** Single target player referenced by a staff command/query (for adapter quick actions & deep links). */
   staffPlayer?: StaffPlayerRef;
@@ -141,8 +139,7 @@ const GENERIC_FAILURE = "操作失败，请稍后再试。";
 const saying = (
   message: BotMessage,
   extras?: {
-    player?: Addressee;
-    markdown?: string;
+    markdown?: BotMessage;
     actions?: BotReplyAction[];
     staffPlayer?: StaffPlayerRef;
     staffPlayers?: StaffPlayerRef[];
@@ -150,7 +147,6 @@ const saying = (
 ): Say[] => [
   {
     message,
-    ...(extras?.player ? { player: extras.player } : {}),
     ...(extras?.markdown ? { markdown: extras.markdown } : {}),
     ...(extras?.actions?.length ? { actions: extras.actions } : {}),
     ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
@@ -168,63 +164,10 @@ function cmdSlash(ctx: BotCommandContext, id: Parameters<typeof botCommandDispla
   return `/${botCommandDisplayLabel(id, ctx.bot.config.commandAliases)}`;
 }
 
-const LOGOUT_CONFIRM = {
-  content: "确认要退场并结账吗？",
-  confirmText: "确认",
-  cancelText: "取消",
-} as const;
-
-function formatReceiptMarkdown(
-  view: Record<string, any>,
-  options: { shopName: string; title: string; preview: boolean; currency: string },
-): string {
-  const sp = view.settlementPreview ?? {};
-  const total = sp.total ?? 0;
-  const subtotal = sp.subtotal ?? total;
-  const sessions = Array.isArray(view.sessionPreviews) ? (view.sessionPreviews as Record<string, any>[]) : [];
-  const capAdj = Array.isArray(view.pricingCapAdjustments) ? (view.pricingCapAdjustments as Record<string, any>[]) : [];
-  const checkoutAdj = Array.isArray(view.checkoutAdjustments) ? (view.checkoutAdjustments as Record<string, any>[]) : [];
-
-  const lines: string[] = [
-    `### ${options.preview ? "🧾" : "✅"} ${options.shopName} · ${options.title}`,
-    `> **${options.preview ? "预计合计" : "本次实付"}：${total} ${options.currency}**` +
-      (Number(subtotal) !== Number(total) ? `（原价 ${subtotal} ${options.currency}）` : ""),
-  ];
-
-  if (sessions.length > 0) {
-    lines.push("", "**计费明细**");
-    for (const s of sessions) {
-      const plan = s.planName || s.pricingConfigName || "入场计费";
-      const mins = Math.max(0, Math.floor(Number(s.elapsedMinutes ?? s.durationMinutes ?? 0)));
-      const dur = mins >= 60 ? `${Math.floor(mins / 60)}小时${mins % 60}分` : `${mins}分钟`;
-      const amount = s.total ?? s.subtotal ?? 0;
-      lines.push(`- **${plan}** · ${dur} · ${amount} ${options.currency}`);
-    }
-  } else {
-    lines.push("- 当前没有进行中的计费记录");
-  }
-
-  const adjustments = [...capAdj, ...checkoutAdj];
-  if (adjustments.length > 0) {
-    lines.push("", "**优惠与调整**");
-    for (const adj of adjustments) {
-      const label = adj.label || "费用调整";
-      const amt = Number(adj.amount ?? 0);
-      lines.push(`- ${label}：${amt > 0 ? `+${amt}` : amt} ${options.currency}`);
-    }
-  }
-
-  if (!options.preview && sp.balanceAfter !== undefined) {
-    lines.push("", `> 扣款后余额：**${sp.balanceAfter} ${options.currency}**`);
-  }
-
-  return lines.join("\n");
-}
-
 function formatWalletMarkdown(
   rows: Array<{ type?: string; quantity?: number }>,
-  options: { shopName: string; currency: string; playerLabel?: string },
-): string {
+  options: { shopName: string; currency: string; who?: Addressee },
+): BotMessage {
   let paid = 0;
   let free = 0;
   for (const row of rows) {
@@ -234,23 +177,23 @@ function formatWalletMarkdown(
     else paid += qty;
   }
   const total = Math.round((paid + free) * 100) / 100;
-  return [
+  const playerParts = options.who?.player ? ["\n> **玩家**：", options.who.player] : [];
+  return botMessage(
     `**💰 钱包余额** · ${options.shopName}`,
-    ...(options.playerLabel ? [`> **玩家**：${options.playerLabel}`] : []),
-    `> **可用总额**：**${total} ${options.currency}**`,
-    `付费：**${Math.round(paid * 100) / 100}** ${options.currency} · 赠送：**${Math.round(free * 100) / 100}** ${options.currency}`,
-  ].join("\n");
+    ...playerParts,
+    `\n> **可用总额**：**${total} ${options.currency}**\n付费：**${Math.round(paid * 100) / 100}** ${options.currency} · 赠送：**${Math.round(free * 100) / 100}** ${options.currency}`,
+  );
 }
 
 function formatDevicesMarkdown(
   states: Array<{ deviceId: string; label?: string; state?: string; status?: string }>,
   options: { shopName: string; filterName?: string },
-): string {
+): BotMessage {
   const header = options.filterName
     ? `**🕹️ 设备状态** · ${options.filterName}`
     : `**🕹️ 设备状态** · ${options.shopName}`;
   if (!states.length) {
-    return `${header}\n> ${options.filterName ? `未找到名为「${options.filterName}」的设备` : "当前没有已绑定电源的设备"}`;
+    return botMessage(`${header}\n> ${options.filterName ? `未找到名为「${options.filterName}」的设备` : "当前没有已绑定电源的设备"}`);
   }
   const lines = [header];
   for (const d of states) {
@@ -260,16 +203,16 @@ function formatDevicesMarkdown(
     const badge = isOffline ? "🟡 离线" : isOn ? "🟢 运行中" : "⚪ 已关机";
     lines.push(`**${name}** · ${badge}`);
   }
-  return lines.join("\n");
+  return botMessage(lines.join("\n"));
 }
 
 function formatTablesMarkdown(
   tables: Array<{ name: string; capacity: number; seats: Array<{ name?: string; playing?: boolean }> }>,
   options: { shopName: string },
-): string {
+): BotMessage {
   const header = `**🀄 桌游桌状态（${tables.length} 桌）** · ${options.shopName}`;
   if (!tables.length) {
-    return `${header}\n> 当前没有可用的桌游桌`;
+    return botMessage(`${header}\n> 当前没有可用的桌游桌`);
   }
   const lines = [header];
   for (const t of tables) {
@@ -280,7 +223,7 @@ function formatTablesMarkdown(
     const names = t.seats.map((s) => s.name || "玩家").join("、");
     lines.push(`**${t.name}**（${count}/${cap}）· ${status}${names ? ` · ${names}` : ""}`);
   }
-  return lines.join("\n");
+  return botMessage(lines.join("\n"));
 }
 
 function messageFor(ctx: BotCommandContext, scene: string, message: BotMessage, values: Parameters<typeof renderBotReplyTemplate>[3] = {}): BotMessage {
@@ -295,8 +238,7 @@ const answer = (
   message: BotMessage,
   values: Parameters<typeof renderBotReplyTemplate>[3] = {},
   extras?: {
-    player?: Addressee;
-    markdown?: string;
+    markdown?: BotMessage;
     actions?: BotReplyAction[];
     staffPlayer?: StaffPlayerRef;
     staffPlayers?: StaffPlayerRef[];
@@ -305,7 +247,6 @@ const answer = (
   saying(
     messageFor(ctx, scene, message, values),
     {
-      ...(extras?.player ? { player: extras.player } : {}),
       ...(!hasCustomTemplate(ctx, scene) && extras?.markdown ? { markdown: extras.markdown } : {}),
       ...(extras?.actions?.length ? { actions: extras.actions } : {}),
       ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
@@ -332,7 +273,7 @@ const isStaff = (view: BotView, identity: ChatIdentity) =>
   view.staff.some((staff) => staff.provider === identity.provider && staff.subject === identity.subject);
 
 /** The staff the sender's chat account may change the shop as. */
-async function botStaffId(ctx: BotCommandContext, permission?: ShopPermission): Promise<string | null> {
+export async function botStaffId(ctx: Pick<BotCommandContext, "env" | "shop" | "from">, permission?: ShopPermission): Promise<string | null> {
   const account = await ctx.env.DB.prepare(
     `SELECT a.user_id AS id, p.display_name AS displayName
      FROM player_identities i
@@ -353,30 +294,20 @@ async function settled(ctx: BotCommandContext, result: Parameters<typeof toPlaye
   const view = toPlayerCheckoutResultView(result) as Record<string, any>;
   const previewShape = settledAsPreview(view);
   const who = await addressee(ctx, view.playerSettlement?.playerId ?? null);
-  const readonly = ctx.view.settings.playerCommands === "readonly";
-  const actions: BotReplyAction[] = [
-    { id: "wallet", label: "钱包余额", command: cmdSlash(ctx, "wallet"), style: "primary", row: 0 },
-    { id: "history", label: "游玩记录", command: cmdSlash(ctx, "history"), row: 0 },
-    ...(readonly
-      ? [{ id: "list", label: "在店名单", command: cmdSlash(ctx, "list"), row: 0 }]
-      : [{ id: "login", label: "再次入场", command: cmdSlash(ctx, "login"), style: "primary" as const, row: 0 }]),
-  ];
   return answer(
     ctx,
     "success",
     receiptMessage(previewShape, { title, preview: false, who, currency: ctx.view.currencyName, timeZone: ctx.shop.time_zone || "UTC" }),
     {},
     {
-      player: who,
       markdown: receiptMarkdown(previewShape, {
         shopName: ctx.shop.name,
         title: "退场结算",
         preview: false,
-        playerLabel: "{{PLAYER}}",
+        who,
         currency: ctx.view.currencyName,
         timeZone: ctx.shop.time_zone || "UTC",
       }),
-      actions,
     },
   );
 }
@@ -502,33 +433,23 @@ const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
   const billing = toBillingChangeView(result);
   const created = result.created !== false;
   const stopped = billing.stopped as string[];
-  const readonly = ctx.view.settings.playerCommands === "readonly";
-  const entryActions: BotReplyAction[] = [
-    { id: "billing", label: "预览账单", command: cmdSlash(ctx, "billing"), style: "primary", row: 0 },
-    { id: "show", label: "设备状态", command: cmdSlash(ctx, "show"), row: 0 },
-    { id: "wallet", label: "钱包余额", command: cmdSlash(ctx, "wallet"), row: 0 },
-    ...(ctx.view.door && !readonly
-      ? [{ id: "lock", label: "开门密码", command: cmdSlash(ctx, "lock"), style: "primary" as const, row: 1 }]
-      : []),
-    ...(!readonly
-      ? [{ id: "logout", label: "退场结账", command: cmdSlash(ctx, "logout"), style: "danger" as const, confirm: LOGOUT_CONFIRM, row: 1 }]
-      : []),
-    { id: "list", label: "在店名单", command: cmdSlash(ctx, "list"), row: 1 },
-  ];
   const who = await addressee(ctx, player.id);
-  const entryMarkdown = [
-    `**${created ? "🟢" : "ℹ️"} 入场打卡** · ${ctx.shop.name}`,
-    `> **玩家**：{{PLAYER}}`,
+  const tailLines = [
     created
       ? `> **入场成功**${planName ? ` · 方案：**${planName}**` : ""}`
       : `> 当前已在${planName ? ` **${planName}** ` : "场"}中，无需重复入场`,
     ...(stopped.length ? [`已自动结束旧方案：${stopped.join("、")}`] : []),
-    ...(created ? ["已开始计时计费，可随时点下方按钮查账或退场"] : []),
-  ].join("\n");
+    ...(created ? ["已开始计时计费，可随时查账或退场"] : []),
+  ];
+  const entryMarkdown = botMessage(
+    `**${created ? "🟢" : "ℹ️"} 入场打卡** · ${ctx.shop.name}`,
+    ...(who.player ? ["\n> **玩家**：", who.player] : []),
+    `\n${tailLines.join("\n")}`,
+  );
   const says = answer(ctx, ctx.onBehalf ? (created ? "behalf" : "behalfAlready") : (created ? "success" : "already"),
     entryMessage({ created, planName, stopped }, who, ctx.onBehalf),
     { plan: planName ? `「${planName}」` : "场", stopped: stopped.length ? `\n结束方案：${stopped.join("、")}` : "" },
-    { player: who, markdown: entryMarkdown, actions: entryActions });
+    { markdown: entryMarkdown });
   // Entering and getting the door code as one command, when the shop asks for it.
   // A door that fails must not undo an entry that succeeded.
   if (created && ctx.view.settings.doorPasswordOnEntry && ctx.view.door) says.push({ message: await doorCode(ctx, true) });
@@ -571,33 +492,20 @@ export const botCommands: Record<string, BotCommand> = {
       const result = await ctx.deps.integrationCommands.previewCheckoutByIdentity(identityInput(ctx));
       const view = toPlayerCheckoutPreviewView(result) as Record<string, any>;
       const who = await addressee(ctx, result.settlementPreview.playerId);
-      const hasActive = Array.isArray(view.sessionPreviews) && view.sessionPreviews.length > 0;
-      const readonly = ctx.view.settings.playerCommands === "readonly";
-      const actions: BotReplyAction[] = [
-        ...(hasActive && !readonly
-          ? [{ id: "logout", label: "退场结账", command: cmdSlash(ctx, "logout"), style: "danger" as const, confirm: LOGOUT_CONFIRM, row: 0 }]
-          : !hasActive && !readonly
-            ? [{ id: "login", label: "立即入场", command: cmdSlash(ctx, "login"), style: "primary" as const, row: 0 }]
-            : []),
-        { id: "billing", label: "刷新账单", command: cmdSlash(ctx, "billing"), style: "primary", row: 0 },
-        { id: "wallet", label: "钱包余额", command: cmdSlash(ctx, "wallet"), row: 0 },
-      ];
       return answer(
         ctx,
         "success",
         receiptMessage(view, { title: "【结算账单】", preview: true, who, currency: ctx.view.currencyName, timeZone: ctx.shop.time_zone || "UTC" }),
         {},
         {
-          player: who,
           markdown: receiptMarkdown(view, {
             shopName: ctx.shop.name,
             title: "账单预览",
             preview: true,
-            playerLabel: "{{PLAYER}}",
+            who,
             currency: ctx.view.currencyName,
             timeZone: ctx.shop.time_zone || "UTC",
           }),
-          actions,
         },
       );
     },
@@ -611,31 +519,18 @@ export const botCommands: Record<string, BotCommand> = {
       ]);
       const who = resolvedPlayer ? await addressee(ctx, resolvedPlayer.id) : undefined;
       const rows = (wallet ?? []).map((entry: any) => ({ ...entry, quantity: yuanOf(entry.quantity) }));
-      const readonly = ctx.view.settings.playerCommands === "readonly";
-      const actions: BotReplyAction[] = [
-        { id: "billing", label: "预览账单", command: cmdSlash(ctx, "billing"), style: "primary", row: 0 },
-        { id: "items", label: "拥有物品", command: cmdSlash(ctx, "items"), row: 0 },
-        { id: "history", label: "游玩记录", command: cmdSlash(ctx, "history"), row: 0 },
-        ...(!readonly
-          ? [{ id: "login", label: "入场打卡", command: cmdSlash(ctx, "login"), style: "primary" as const, row: 1 }]
-          : []),
-        { id: "redeem_cmd", label: "兑换礼物码", command: `${cmdSlash(ctx, "redeem")} `, kind: "command", row: 1 },
-        { id: "bind_cmd", label: "绑定账号", command: `${cmdSlash(ctx, "bind")} `, kind: "command", row: 1 },
-      ];
       return saying(
         walletMessage(rows, ctx.view.currencyName, ctx.replyTemplates ?? ctx.bot.config.replyTemplates),
         {
-          ...(who ? { player: who } : {}),
           ...(!hasCustomTemplate(ctx, "success")
             ? {
                 markdown: formatWalletMarkdown(rows, {
                   shopName: ctx.shop.name,
                   currency: ctx.view.currencyName,
-                  ...(who ? { playerLabel: "{{PLAYER}}" } : {}),
+                  who,
                 }),
               }
             : {}),
-          actions,
         },
       );
     },
@@ -713,19 +608,6 @@ export const botCommands: Record<string, BotCommand> = {
       const name = args.join(" ").trim();
       const staff = isStaff(ctx.view, ctx.from);
       const hidePrivate = !!ctx.shop.privacy_mode_enabled && !ctx.ignorePrivacyMode && !staff;
-      const readonly = ctx.view.settings.playerCommands === "readonly";
-      const actions: BotReplyAction[] = [
-        { id: "list", label: "刷新名单", command: name ? `${cmdSlash(ctx, "list")} ${name}` : cmdSlash(ctx, "list"), style: "primary", row: 0 },
-        { id: "show", label: "设备状态", command: cmdSlash(ctx, "show"), row: 0 },
-        { id: "tables", label: "桌游桌位", command: cmdSlash(ctx, "table.list"), row: 0 },
-        ...(!readonly
-          ? [
-              { id: "login", label: "入场打卡", command: cmdSlash(ctx, "login"), style: "primary" as const, row: 1 },
-              { id: "logout", label: "退场结账", command: cmdSlash(ctx, "logout"), style: "danger" as const, confirm: LOGOUT_CONFIRM, row: 1 },
-            ]
-          : []),
-        { id: "billing", label: "预览账单", command: cmdSlash(ctx, "billing"), row: 1 },
-      ];
       const roster = name ? await ctx.deps.roster.only(name) : await ctx.deps.roster.list();
       if (name && !roster) jsonError(404, `找不到「${name}」`, "ROSTER_TARGET_NOT_FOUND");
       const staffPlayers: StaffPlayerRef[] | undefined = staff && roster
@@ -754,7 +636,7 @@ export const botCommands: Record<string, BotCommand> = {
         "success",
         rosterMessage(roster!, !!name, { hidePrivate }),
         {},
-        { actions, ...(staffPlayers?.length ? { staffPlayers } : {}) },
+        { ...(staffPlayers?.length ? { staffPlayers } : {}) },
       );
     },
   },
@@ -830,41 +712,31 @@ export const botCommands: Record<string, BotCommand> = {
 
       const readonly = ctx.view.settings.playerCommands === "readonly";
       const offStaffOnly = !!ctx.view.settings.powerOffStaffOnly;
-      const deviceActions: BotReplyAction[] = [];
+      const actions: BotReplyAction[] = [];
       if (!readonly) {
         const actionable = shown.filter((d) => d.status !== "offline" && (d.state === "on" || d.state === "off")).slice(0, 3);
         for (let idx = 0; idx < actionable.length; idx++) {
           const d = actionable[idx]!;
-          const labelName = (d.label || d.deviceId).slice(0, 7);
           const refName = d.label || d.deviceId;
           if (d.state === "off") {
-            deviceActions.push({
+            actions.push({
               id: `dev_on_${idx}`,
-              label: `开 ${labelName}`,
+              label: `开 ${refName}`,
               command: `${cmdSlash(ctx, "on")} ${refName}`,
               style: "primary",
-              row: 0,
             });
           } else {
-            deviceActions.push({
+            actions.push({
               id: `dev_off_${idx}`,
-              label: `关 ${labelName}`,
+              label: `关 ${refName}`,
               command: `${cmdSlash(ctx, "off")} ${refName}`,
               style: "danger",
               adminOnly: offStaffOnly,
               confirm: { content: `确认关闭「${refName.slice(0, 20)}」电源吗？`, confirmText: "关闭", cancelText: "取消" },
-              row: 0,
             });
           }
         }
       }
-      const navRow = deviceActions.length > 0 ? 1 : 0;
-      const actions: BotReplyAction[] = [
-        ...deviceActions,
-        { id: "show", label: "刷新设备", command: name ? `${cmdSlash(ctx, "show")} ${name}` : cmdSlash(ctx, "show"), style: "primary", row: navRow },
-        { id: "list", label: "在店名单", command: cmdSlash(ctx, "list"), row: navRow },
-        { id: "billing", label: "预览账单", command: cmdSlash(ctx, "billing"), row: navRow },
-      ];
       return answer(
         ctx,
         "success",
@@ -914,27 +786,20 @@ export const botCommands: Record<string, BotCommand> = {
         return { name: resource.name, aliases: resource.aliases, capacity: state?.capacity ?? 0, seats: state?.seats ?? [] };
       }));
       const readonly = ctx.view.settings.playerCommands === "readonly";
-      const tableActions: BotReplyAction[] = [];
+      const actions: BotReplyAction[] = [];
       if (!readonly) {
         const openTables = tables.filter((t) => t.seats.length < (t.capacity || 4)).slice(0, 3);
         for (let idx = 0; idx < openTables.length; idx++) {
           const t = openTables[idx]!;
-          tableActions.push({
+          actions.push({
             id: `tbl_join_${idx}`,
-            label: `上 ${t.name.slice(0, 7)}`,
+            label: `上 ${t.name}`,
             command: `${cmdSlash(ctx, "table.join")} ${t.name}`,
             style: "primary",
-            row: 0,
           });
         }
+        actions.push({ id: "tbl_leave", label: "离开桌位", command: cmdSlash(ctx, "table.leave"), style: "danger" });
       }
-      const navRow = tableActions.length > 0 ? 1 : 0;
-      const actions: BotReplyAction[] = [
-        ...tableActions,
-        ...(!readonly ? [{ id: "tbl_leave", label: "离开桌位", command: cmdSlash(ctx, "table.leave"), style: "danger" as const, row: navRow }] : []),
-        { id: "tbl_refresh", label: "刷新桌位", command: cmdSlash(ctx, "table.list"), style: "primary", row: navRow },
-        { id: "list", label: "在店名单", command: cmdSlash(ctx, "list"), row: navRow },
-      ];
       return answer(
         ctx,
         "success",
@@ -1040,28 +905,54 @@ export type BotCommandOutcome = { status: "answered" | "refused" | "failed"; cod
 /** Commands with `target: "optional"` that take no positional arguments of their own. */
 const ZERO_ARG_TARGET_COMMANDS = new Set(["login", "logout", "billing", "wallet", "items", "history"]);
 
+type StaffTargetResolution =
+  | { kind: "matched"; identity: ChatIdentity; player: StaffPlayerRef }
+  | { kind: "ambiguous"; matches: Array<{ id: string; displayName: string }> }
+  | { kind: "not_found" };
+
 /**
- * Resolve a player by PRiSM English ID (`display_name`) or `players.id` for staff
+ * Resolve a player by exact `players.id` or unique `display_name` for staff
  * cross-group/C2C operations when `@mention` is unavailable.
+ * Refuses ambiguous duplicate display names rather than silently targeting the wrong player.
  */
 async function resolveStaffTargetByPrismId(
   db: BotCommandContext["env"]["DB"],
   shopId: string,
   rawRef: string,
   preferredProvider: string,
-): Promise<{ identity: ChatIdentity; player: StaffPlayerRef } | null> {
+): Promise<StaffTargetResolution> {
   const ref = rawRef.trim().replace(/^@+/, "").trim();
-  if (!ref) return null;
-  const player = await db
+  if (!ref) return { kind: "not_found" };
+  let player = await db
     .prepare(
       `SELECT id, display_name AS displayName
        FROM players
-       WHERE shop_id = ? AND (id = ? OR LOWER(display_name) = LOWER(?))
+       WHERE shop_id = ? AND id = ?
        LIMIT 1`,
     )
-    .bind(shopId, ref, ref)
+    .bind(shopId, ref)
     .first<{ id: string; displayName: string | null }>();
-  if (!player) return null;
+  if (!player) {
+    const byName = (
+      await db
+        .prepare(
+          `SELECT id, display_name AS displayName
+           FROM players
+           WHERE shop_id = ? AND LOWER(display_name) = LOWER(?)
+           LIMIT 2`,
+        )
+        .bind(shopId, ref)
+        .all<{ id: string; displayName: string | null }>()
+    ).results;
+    if (byName.length > 1) {
+      return {
+        kind: "ambiguous",
+        matches: byName.map((row) => ({ id: row.id, displayName: row.displayName || row.id })),
+      };
+    }
+    player = byName[0] ?? null;
+  }
+  if (!player) return { kind: "not_found" };
   const identities = await db
     .prepare(
       `SELECT provider, subject
@@ -1074,9 +965,10 @@ async function resolveStaffTargetByPrismId(
     identities.results.find((i) => i.provider === preferredProvider) ??
     identities.results.find((i) => i.provider === "web-account") ??
     identities.results[0];
-  if (!picked) return null;
+  if (!picked) return { kind: "not_found" };
   const displayName = player.displayName || player.id;
   return {
+    kind: "matched",
     identity: { provider: picked.provider, subject: picked.subject, name: displayName },
     player: { playerId: player.id, displayName },
   };
@@ -1151,10 +1043,17 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
       (runtimeName === "上桌" && effectiveArgs.length >= 2);
     if (shouldResolveFirstArg) {
       const matched = await resolveStaffTargetByPrismId(input.env.DB, input.shop.id, rawFirst, from.provider);
-      if (matched) {
+      if (matched.kind === "matched") {
         who = matched.identity;
         resolvedTargetPlayer = matched.player;
         effectiveArgs = effectiveArgs.slice(1);
+      } else if (matched.kind === "ambiguous") {
+        const cleanRef = rawFirst.replace(/^@+/, "");
+        const ids = matched.matches.map((m) => m.id).join(" / ");
+        return refused(
+          notice(ctx, `存在多位同名玩家「${cleanRef}」，请改用玩家 ID（如 ${ids}）或在群内 @ 指定`),
+          "PLAYER_AMBIGUOUS",
+        );
       } else if (command.target === "required" || ZERO_ARG_TARGET_COMMANDS.has(runtimeName) || rawFirst.startsWith("@")) {
         return refused(notice(ctx, `找不到玩家「${rawFirst.replace(/^@+/, "")}」`), "PLAYER_NOT_FOUND");
       }

@@ -13,11 +13,13 @@ import type {
   SessionRepository,
 } from "@prism/core";
 import {
+  DEFAULT_IDENTITY_NAME_SCOPE,
   chatName,
   isPlaceholderPlayerName,
   normalizeExternalIdentity,
   parseIdentityKey,
   PrismDomainError,
+  serializeIdentityNames,
 } from "@prism/core";
 import type { PlayerCommandService, StartPlayerSessionCommand } from "./player-commands";
 import type {
@@ -143,9 +145,13 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
       if (said) {
         const held = (await dependencies.playerIdentities.listByPlayerId(existing.id))
           .find((candidate) => candidate.provider === identity.provider && candidate.subject === identity.subject);
-        const renames = held && held.displayName !== said;
+        const currentDefault = held?.names?.[DEFAULT_IDENTITY_NAME_SCOPE];
+        const renames = !!held && currentDefault !== said;
+        const nextNamesJson = renames
+          ? serializeIdentityNames({ ...(held.names ?? {}), [DEFAULT_IDENTITY_NAME_SCOPE]: said })
+          : null;
         const fills = said !== existing.displayName && isPlaceholderPlayerName(existing.displayName, identity);
-        if (renames || fills) {
+        if ((renames && nextNamesJson) || fills) {
           const previousDisplayName = existing.displayName;
           if (fills) existing.displayName = said;
           await dependencies.events.commit({
@@ -156,7 +162,7 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
             occurredAt: dependencies.now(),
             payload: { source: "integration", ...(fills ? { displayName: said, previousDisplayName } : {}) },
           }, [
-            ...(renames ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, displayName: said }] : []),
+            ...(renames && nextNamesJson ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, namesJson: nextNamesJson, displayName: said }] : []),
             ...(fills ? [{ kind: "player_update" as const, displayName: said }] : []),
           ]);
         }
@@ -178,9 +184,10 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
           createdAt: dependencies.now(),
         };
     // The player and the identity they came by, or just the identity of one just registered.
+    const initialNamesJson = said ? serializeIdentityNames({ [DEFAULT_IDENTITY_NAME_SCOPE]: said }) : null;
     const bound: EventEffect[] = [
       { kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: player.createdAt },
-      ...(said ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, displayName: said }] : []),
+      ...(said && initialNamesJson ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, namesJson: initialNamesJson, displayName: said }] : []),
     ];
     await dependencies.events.commit(dependencies.registerPlayer
       ? {

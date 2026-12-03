@@ -40,6 +40,7 @@ describe("sqliteSchema", () => {
       "app_settings",
       "asset_definitions",
       "asset_holdings",
+      "bot_webhook_dedup",
       "cashier_profiles",
       "checkout_timelines",
       "device_capabilities",

@@ -16,8 +16,9 @@ export const playerWrites: CustomWrites<"player_card" | "player_identity" | "ide
     statements: (effect, { shop, event, playerId }) => {
       const { provider, subject } = effect;
       const where = `shop_id = ${shop} AND player_id = ? AND provider = ? AND subject = ?`;
-      if (effect.action === "rename")
-        return [{ sql: `UPDATE player_identities SET display_name = ? WHERE ${where}`, params: [effect.displayName, playerId(), provider, subject] }];
+      if (effect.action === "rename") {
+        return [{ sql: `UPDATE player_identities SET names_json = ? WHERE ${where}`, params: [effect.namesJson, playerId(), provider, subject] }];
+      }
       if (effect.action === "unbind")
         return [{ sql: `DELETE FROM player_identities WHERE ${where}`, params: [playerId(), provider, subject] }];
       return [{
