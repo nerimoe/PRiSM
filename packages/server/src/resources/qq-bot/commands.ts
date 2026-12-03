@@ -11,21 +11,14 @@ import {
 import type { Env, TenantShop } from "../../bindings.js";
 import type { ChatIdentity } from "../../durable-objects/shop-hub-bot.js";
 import { commitConfig, configEffect, readConfigRow } from "../../events/config-events.js";
-import { fromOrigin } from "../../events/event-origin.js";
-import { type FactOrigin, withOrigin } from "../../events/shop-facts.js";
 import { logger } from "../../log.js";
-import { getOrCreateShopDependencies, readTenantShop, tenantShop } from "../../middleware/tenant.js";
-import { botConfigView } from "../bot.js";
+import { dispatchBotCommand } from "../bot-channel.js";
 import {
-  botCommandRecord,
   botCommands,
   botStaffId,
-  judgeBotCommand,
-  recordCommandChatNames,
   type BotCommandOutcome,
   type StaffPlayerRef,
 } from "../bot-commands.js";
-import { createRuntimeBus } from "../capabilities/runtime.js";
 import {
   QQ_BOT_PROVIDER,
   QqBotOpenApiClient,
@@ -424,11 +417,6 @@ export async function executeQqCommandAndReply(input: {
     ...(authorGroupCard ? { groupCard: authorGroupCard } : {}),
   };
   const channel = isPrivate ? `${QQ_BOT_PROVIDER}:private:${userOpenId}` : `${QQ_BOT_PROVIDER}:${groupOpenId}`;
-  const shopRow = await readTenantShop(env.DB, loaded.shopId);
-  if (!shopRow) return;
-  const shop = tenantShop(shopRow);
-  const view = await botConfigView(env.DB, loaded.shopId, loaded.bot);
-  const isStaffUser = view.staff.some((s) => s.provider === QQ_BOT_PROVIDER && s.subject === userOpenId);
 
   let seq = 1;
   const nextSeq = () => seq++;
@@ -436,97 +424,84 @@ export async function executeQqCommandAndReply(input: {
     void client.sendPrivateInputNotify(userOpenId, { msgId, msgSeq: nextSeq(), inputSecond: 15 }).catch(() => {});
   }
 
-  const pending: Promise<unknown>[] = [];
-  const defer = input.waitUntil ?? ((p: Promise<unknown>) => { pending.push(p); });
-  const origin: FactOrigin = {
-    via: { channel: "bot", resourceId: loaded.bot.id },
-    botChannel: channel,
-    botChannelName: isPrivate ? "私聊" : (groupName ?? null),
-    defer,
-  };
-
-  let outcome: BotCommandOutcome = { status: "failed" };
-  let says: QqSayItem[] = [];
-
-  if (isPrivate && !isStaffUser && !QQ_C2C_QUERY_ONLY_COMMANDS.has(parsed.name)) {
-    const isBind = parsed.name === "bind" || parsed.name === "prism.bind";
-    says = [{
-      message: [{
-        text: isBind
-          ? "账号绑定仅支持在店铺 QQ 群内使用，请在店铺群里 @我 发送绑定命令。"
-          : "私聊仅支持查询类指令；入场、结账、绑定或操作设备请前往店铺 QQ 群或店铺网页。",
-      }],
-    }];
-    outcome = { status: "refused", code: "QQ_C2C_QUERY_ONLY" };
-  } else if (parsed.name === "group.name") {
-    ({ says, outcome } = await handleGroupNameCommand({
-      env, loaded, client, shop, from, parsed, isPrivate, isStaffUser,
-      staffCommandsEnabled: view.settings.staffCommands, groupOpenId, groupName, observedGroups, defer,
-    }));
-    await recordCommandChatNames(env, loaded.shopId, channel, from, parsed.target, input.waitUntil);
-  } else {
-    try {
-      const result = await fromOrigin(origin, () =>
-        judgeBotCommand({
+  await dispatchBotCommand(
+    {
+      env,
+      shopId: loaded.shopId,
+      bot: loaded.bot,
+      ...(input.waitUntil ? { waitUntil: input.waitUntil } : {}),
+    },
+    {
+      command: parsed.name,
+      args: parsed.args,
+      from,
+      ...(parsed.target ? { target: parsed.target } : {}),
+      channel,
+      channelName: isPrivate ? "私聊" : (groupName ?? null),
+    },
+    {
+      beforeExecute: async ({ shop, view, isStaff, defer }) => {
+        if (isPrivate && !isStaff && !QQ_C2C_QUERY_ONLY_COMMANDS.has(parsed.name)) {
+          const isBind = parsed.name === "bind" || parsed.name === "prism.bind";
+          return {
+            says: [{
+              message: [{
+                text: isBind
+                  ? "账号绑定仅支持在店铺 QQ 群内使用，请在店铺群里 @我 发送绑定命令。"
+                  : "私聊仅支持查询类指令；入场、结账、绑定或操作设备请前往店铺 QQ 群或店铺网页。",
+              }],
+            }],
+            outcome: { status: "refused", code: "QQ_C2C_QUERY_ONLY" },
+          };
+        }
+        if (parsed.name === "group.name") {
+          return handleGroupNameCommand({
+            env,
+            loaded,
+            client,
+            shop,
+            from,
+            parsed,
+            isPrivate,
+            isStaffUser: isStaff,
+            staffCommandsEnabled: view.settings.staffCommands,
+            groupOpenId,
+            groupName,
+            observedGroups,
+            defer,
+          });
+        }
+        return null;
+      },
+      afterExecute: ({ defer }, result) => {
+        if (result.outcome.status === "answered" && (parsed.name === "bind" || parsed.name === "prism.bind")) {
+          defer(
+            syncQqBotPanelsForShop(env, loaded, client, { scopes: ["c2c"] }).catch((error) =>
+              log.warn("failed to auto-sync c2c panels after /bind", { event: "qq_bot_c2c_panel_autosync_failed", userOpenId, error }),
+            ),
+          );
+        }
+      },
+      deliver: async ({ shop, isStaff, says }) => {
+        await deliverQqCommandSays({
           env,
-          waitUntil: input.waitUntil ?? defer,
+          loaded,
+          client,
           shop,
-          deps: withOrigin(getOrCreateShopDependencies(env.DB, shop, env.URL_ENCRYPTION_KEY, env), { db: env.DB, env, shopId: loaded.shopId }, origin),
-          bot: loaded.bot,
-          view,
-          from,
+          commandName: parsed.name,
+          says,
           channel,
-          name: parsed.name,
-          args: parsed.args,
-          ...(parsed.target ? { target: parsed.target } : {}),
-        }),
-      );
-      says = result.says;
-      outcome = result.outcome;
-      if (outcome.status === "answered" && (parsed.name === "bind" || parsed.name === "prism.bind")) {
-        defer(
-          syncQqBotPanelsForShop(env, loaded, client, { scopes: ["c2c"] }).catch((error) =>
-            log.warn("failed to auto-sync c2c panels after /bind", { event: "qq_bot_c2c_panel_autosync_failed", userOpenId, error }),
-          ),
-        );
-      }
-    } catch (error) {
-      log.error(`qq bot command ${parsed.name} failed`, { event: "qq_bot_command_failed", shopId: loaded.shopId, botId: loaded.bot.id, command: parsed.name, error });
-      says = [{ message: [{ text: "操作失败，请稍后再试。" }] }];
-    }
-  }
-
-  await deliverQqCommandSays({
-    env, loaded, client, shop, commandName: parsed.name, says, channel, isPrivate, isStaffUser,
-    isAdminGroup: Boolean(currentGroup?.showAdminCommands), userOpenId, groupOpenId, msgId, eventId, nextSeq,
-  });
-
-  await createRuntimeBus({ db: env.DB, env, shopId: loaded.shopId, via: { channel: "bot", resourceId: loaded.bot.id } })
-    .signal({
-      device: { id: loaded.bot.id },
-      capability: "bot",
-      name: "bot.command",
-      payload: botCommandRecord(
-        {
-          name: parsed.name,
-          args: parsed.args,
-          from: { ...from, ...(from.name ? {} : { name: shortQqOpenIdLabel(userOpenId) }) },
-          ...(parsed.target ? { target: parsed.target } : {}),
-          channel,
-          ...(groupName ? { groupName } : {}),
-        },
-        outcome,
-      ),
-    })
-    .catch((error) =>
-      log.error(`could not record qq bot command ${parsed.name}`, {
-        event: "qq_bot_command_record_failed",
-        shopId: loaded.shopId,
-        botId: loaded.bot.id,
-        command: parsed.name,
-        error,
-      }),
-    );
-
-  if (pending.length) await Promise.allSettled(pending);
+          isPrivate,
+          isStaffUser: isStaff,
+          isAdminGroup: Boolean(currentGroup?.showAdminCommands),
+          userOpenId,
+          groupOpenId,
+          msgId,
+          eventId,
+          nextSeq,
+        });
+      },
+      auditFrom: (who) => ({ ...who, ...(who.name ? {} : { name: shortQqOpenIdLabel(userOpenId) }) }),
+    },
+  );
 }
