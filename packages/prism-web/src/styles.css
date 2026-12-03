@@ -214,9 +214,9 @@ input::placeholder {
 
 @layer components {
 /* Material 3 custom checkboxes & radios scoped to admin shell & modals
-   (excludes .sr-only inputs used by custom toggle switches) */
-.admin-shell input[type="checkbox"]:not(.sr-only),
-.admin-modal input[type="checkbox"]:not(.sr-only),
+   (excludes .sr-only inputs and .admin-switch toggle switches) */
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch),
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch),
 .admin-shell input[type="radio"]:not(.sr-only),
 .admin-modal input[type="radio"]:not(.sr-only) {
   appearance: none;
@@ -236,30 +236,30 @@ input::placeholder {
     border-color 0.15s ease,
     box-shadow 0.15s ease;
 }
-.admin-shell input[type="checkbox"]:not(.sr-only),
-.admin-modal input[type="checkbox"]:not(.sr-only) {
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch),
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch) {
   border-radius: 5px;
 }
 .admin-shell input[type="radio"]:not(.sr-only),
 .admin-modal input[type="radio"]:not(.sr-only) {
   border-radius: 9999px;
 }
-.admin-shell input[type="checkbox"]:not(.sr-only):hover:not(:disabled),
-.admin-modal input[type="checkbox"]:not(.sr-only):hover:not(:disabled),
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):hover:not(:disabled),
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):hover:not(:disabled),
 .admin-shell input[type="radio"]:not(.sr-only):hover:not(:disabled),
 .admin-modal input[type="radio"]:not(.sr-only):hover:not(:disabled) {
   border-color: var(--admin-text-2);
   box-shadow: 0 0 0 4px var(--admin-surface-press);
 }
-.admin-shell input[type="checkbox"]:not(.sr-only):focus-visible,
-.admin-modal input[type="checkbox"]:not(.sr-only):focus-visible,
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):focus-visible,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):focus-visible,
 .admin-shell input[type="radio"]:not(.sr-only):focus-visible,
 .admin-modal input[type="radio"]:not(.sr-only):focus-visible {
   outline: 2px solid var(--admin-blue);
   outline-offset: 2px;
 }
-.admin-shell input[type="checkbox"]:not(.sr-only)::after,
-.admin-modal input[type="checkbox"]:not(.sr-only)::after {
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch)::after,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch)::after {
   content: "";
   width: 5px;
   height: 9px;
@@ -268,19 +268,19 @@ input::placeholder {
   transform: rotate(45deg) translate(-0.5px, -1px) scale(0);
   transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1);
 }
-.admin-shell input[type="checkbox"]:not(.sr-only):checked,
-.admin-modal input[type="checkbox"]:not(.sr-only):checked,
-.admin-shell input[type="checkbox"]:not(.sr-only):indeterminate,
-.admin-modal input[type="checkbox"]:not(.sr-only):indeterminate {
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked,
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate {
   background: var(--admin-nav-on-fg);
   border-color: var(--admin-nav-on-fg);
 }
-.admin-shell input[type="checkbox"]:not(.sr-only):checked::after,
-.admin-modal input[type="checkbox"]:not(.sr-only):checked::after {
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked::after,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):checked::after {
   transform: rotate(45deg) translate(-0.5px, -1px) scale(1);
 }
-.admin-shell input[type="checkbox"]:not(.sr-only):indeterminate::after,
-.admin-modal input[type="checkbox"]:not(.sr-only):indeterminate::after {
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate::after,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):indeterminate::after {
   width: 9px;
   height: 2px;
   border: none;
@@ -306,10 +306,76 @@ input::placeholder {
 .admin-modal input[type="radio"]:not(.sr-only):checked::after {
   transform: scale(1);
 }
-.admin-shell input[type="checkbox"]:not(.sr-only):disabled,
-.admin-modal input[type="checkbox"]:not(.sr-only):disabled,
+.admin-shell input[type="checkbox"]:not(.sr-only):not(.admin-switch):disabled,
+.admin-modal input[type="checkbox"]:not(.sr-only):not(.admin-switch):disabled,
 .admin-shell input[type="radio"]:not(.sr-only):disabled,
 .admin-modal input[type="radio"]:not(.sr-only):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Material 3 Toggle Switch (`<input type="checkbox" role="switch" className="admin-switch" />`) */
+.admin-shell input[type="checkbox"].admin-switch,
+.admin-modal input[type="checkbox"].admin-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+  flex: none;
+  margin: 0;
+  vertical-align: middle;
+  border-radius: 9999px;
+  background: var(--admin-surface-press);
+  border: 1.5px solid var(--admin-outline);
+  cursor: pointer;
+  transition:
+    background-color 0.18s cubic-bezier(0.2, 0, 0, 1),
+    border-color 0.18s cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 0.15s ease;
+}
+.admin-shell input[type="checkbox"].admin-switch::after,
+.admin-modal input[type="checkbox"].admin-switch::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: var(--admin-muted);
+  transform: translate(0, -50%);
+  transition:
+    transform 0.18s cubic-bezier(0.2, 0, 0, 1),
+    width 0.18s cubic-bezier(0.2, 0, 0, 1),
+    height 0.18s cubic-bezier(0.2, 0, 0, 1),
+    background-color 0.18s cubic-bezier(0.2, 0, 0, 1);
+}
+.admin-shell input[type="checkbox"].admin-switch:hover:not(:disabled),
+.admin-modal input[type="checkbox"].admin-switch:hover:not(:disabled) {
+  border-color: var(--admin-text-2);
+  box-shadow: 0 0 0 4px var(--admin-surface-press);
+}
+.admin-shell input[type="checkbox"].admin-switch:focus-visible,
+.admin-modal input[type="checkbox"].admin-switch:focus-visible {
+  outline: 2px solid var(--admin-blue);
+  outline-offset: 2px;
+}
+.admin-shell input[type="checkbox"].admin-switch:checked,
+.admin-modal input[type="checkbox"].admin-switch:checked {
+  background: var(--admin-nav-on-fg);
+  border-color: var(--admin-nav-on-fg);
+}
+.admin-shell input[type="checkbox"].admin-switch:checked::after,
+.admin-modal input[type="checkbox"].admin-switch:checked::after {
+  width: 16px;
+  height: 16px;
+  background: var(--admin-solid-fg);
+  transform: translate(16px, -50%);
+}
+.admin-shell input[type="checkbox"].admin-switch:disabled,
+.admin-modal input[type="checkbox"].admin-switch:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

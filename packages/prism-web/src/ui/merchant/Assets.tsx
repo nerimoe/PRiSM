@@ -190,6 +190,8 @@ export function AssetsPage() {
             <label className="flex shrink-0 cursor-pointer items-center gap-2 text-[13px] text-[var(--admin-text-2)]">
               <input
                 type="checkbox"
+                role="switch"
+                className="admin-switch"
                 checked={showArchived}
                 onChange={(e) => setShowArchived(e.target.checked)}
               />
@@ -590,13 +592,15 @@ export function AssetsPage() {
                     ))}
                 </select>
               </Field>
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                <span>{t("数量可叠加（同一玩家可以持有多份）")}</span>
                 <input
                   name="stackable"
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   defaultChecked={editing.stackable}
                 />
-                {t("数量可叠加（同一玩家可以持有多份）")}
               </label>
             </section>
           </ActionForm>
@@ -655,9 +659,11 @@ export function AssetsPage() {
                 defaultValue={effect.limitPerDay ?? ""}
               />
             </Field>
-            <label className="flex gap-2 text-sm">
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm">
               <input
                 type="checkbox"
+                role="switch"
+                className="admin-switch"
                 name="consumable"
                 defaultChecked={effect.consumable}
               />
@@ -801,9 +807,9 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
       <Field label="名称">
         <input className={input} name="name" required />
       </Field>
-      <label className="flex gap-2 text-sm">
-        <input type="checkbox" name="once" defaultChecked />
-        {t("每位玩家仅限一次")}
+      <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+        <span>{t("每位玩家仅限一次")}</span>
+        <input type="checkbox" role="switch" className="admin-switch" name="once" defaultChecked />
       </label>
       {grants.map((g, index) => (
         <div

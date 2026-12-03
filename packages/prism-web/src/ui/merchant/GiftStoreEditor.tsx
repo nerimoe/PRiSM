@@ -908,7 +908,7 @@ export function GiftStoreEditor({
             <h3 className="mb-4 font-semibold">{t("支付审核设置")}</h3>
             <ActionForm label="保存审核设置" submitDisabled={!canWrite || proofVerificationEnabled === savedVerification} done={() => { setSavedVerification(proofVerificationEnabled); }} submit={() => request("gift-store", "POST", { proofVerificationEnabled })}>
               <p className="max-w-prose text-sm text-ink/55">{t("支付凭证通过审核后自动发放商品，未通过时引导玩家重新上传或联系店员。")}</p>
-              <label className="flex items-center gap-3 text-sm"><input type="checkbox" disabled={!canWrite || (!resource.data.modelConfigured && !proofVerificationEnabled)} checked={proofVerificationEnabled} onChange={e => setProofVerificationEnabled(e.target.checked)} />{t("启用模型审核")}</label>
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm"><span>{t("启用模型审核")}</span><input type="checkbox" role="switch" className="admin-switch" disabled={!canWrite || (!resource.data.modelConfigured && !proofVerificationEnabled)} checked={proofVerificationEnabled} onChange={e => setProofVerificationEnabled(e.target.checked)} /></label>
               <p className="text-sm text-ink/55">{t("收款方规则和识别测试由店主维护。")}</p>
             </ActionForm>
           </section>

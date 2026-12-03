@@ -441,19 +441,20 @@ function PrivacyModeSettings({
         done={() => {}}
         submit={() => onSave(checked)}
       >
-        <label className="flex items-start gap-3 text-sm">
-          <input
-            type="checkbox"
-            className="mt-0.5 size-4 accent-[var(--color-mint)]"
-            checked={checked}
-            onChange={(event) => setChecked(event.target.checked)}
-          />
+        <label className="flex cursor-pointer items-start justify-between gap-4 text-sm">
           <span className="grid gap-1">
             <span className="font-medium">{t("允许玩家开启隐私模式")}</span>
             <span className="text-xs leading-relaxed text-ink/55">
               {t("开启后，玩家可在个人「选项」中开启隐私模式，机器人在未开启「忽略玩家隐私模式」的群播报和查人列表中将隐藏其昵称。关闭时，所有玩家的隐私模式均不生效。")}
             </span>
           </span>
+          <input
+            type="checkbox"
+            role="switch"
+            className="admin-switch mt-0.5"
+            checked={checked}
+            onChange={(event) => setChecked(event.target.checked)}
+          />
         </label>
       </ActionForm>
     </section>

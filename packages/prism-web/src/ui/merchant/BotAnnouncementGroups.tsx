@@ -201,10 +201,11 @@ export function BotAnnouncementGroups({
                   );
                 })}
               </div>
-              <label className="flex items-start gap-2 border-t border-ink/[0.06] pt-3 text-sm">
+              <label className="flex cursor-pointer items-start gap-2.5 border-t border-ink/[0.06] pt-3 text-sm">
                 <input
                   type="checkbox"
-                  className="mt-0.5 shrink-0"
+                  role="switch"
+                  className="admin-switch mt-0.5 shrink-0"
                   checked={!!group.ignorePrivacyMode}
                   disabled={!privacyModeEnabled}
                   onChange={(e) => change({ ignorePrivacyMode: e.target.checked })}
@@ -533,9 +534,9 @@ function ScheduleRuleEditor({
       </div>
 
       <div className="bill-entry !mb-0 grid gap-3">
-        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink/10 bg-panel px-3.5 py-2.5 text-sm font-medium">
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[var(--admin-card)] px-3.5 py-2.5 text-sm font-medium">
           <span>{t("启用")}</span>
-          <input type="checkbox" checked={rule.enabled} onChange={(e) => onChange({ enabled: e.target.checked })} />
+          <input type="checkbox" role="switch" className="admin-switch" checked={rule.enabled} onChange={(e) => onChange({ enabled: e.target.checked })} />
         </label>
 
         <div className="grid gap-2">
@@ -689,9 +690,9 @@ function ItemEditor({ group, item, change }: { group: AnnouncementGroup; item: I
         const outcome = entry.outcome ? attemptOutcomes.find((one) => one.outcome === entry.outcome)!.label : null;
         return (
           <div key={key} className="bill-entry !mb-0 grid gap-2.5">
-            <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-              <input type="checkbox" checked={!!group.events[key]?.on} onChange={(e) => setEvent(key, e.target.checked)} />
-              {outcome ? t(outcome) : t("播报")}
+            <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
+              <span>{outcome ? t(outcome) : t("播报")}</span>
+              <input type="checkbox" role="switch" className="admin-switch" checked={!!group.events[key]?.on} onChange={(e) => setEvent(key, e.target.checked)} />
             </label>
             {templatesOf(key).map((template) => (
               <Words key={`${group.id}:${template.key}`} templateKey={template.key} label={templatesOf(key).length > 1 ? template.label : null}

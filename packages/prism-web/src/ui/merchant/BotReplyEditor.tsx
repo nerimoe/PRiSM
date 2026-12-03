@@ -160,10 +160,11 @@ export function BotReplyEditor({
               {t("每行一个目标，写法同播报组：群写 平台:群号，私聊写 平台:private:用户号，或写 * 匹配全部未指定目标。")}
             </p>
           </div>
-          <label className="flex items-start gap-2 text-sm sm:col-span-2">
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm sm:col-span-2">
             <input
               type="checkbox"
-              className="mt-0.5 shrink-0"
+              role="switch"
+              className="admin-switch mt-0.5 shrink-0"
               checked={!!group.ignorePrivacyMode}
               disabled={!privacyModeEnabled}
               onChange={(e) => changeGroup({ ignorePrivacyMode: e.target.checked })}

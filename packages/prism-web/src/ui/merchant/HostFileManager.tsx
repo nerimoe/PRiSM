@@ -1727,9 +1727,11 @@ export function HostFileManager({
             )}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink/[0.08] pt-2.5">
-            <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <label className="inline-flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
+                role="switch"
+                className="admin-switch"
                 checked={moving.overwrite}
                 onChange={(e) => setMoving({ ...moving, overwrite: e.target.checked })}
               />

@@ -247,7 +247,8 @@ export function LocationSettings({
                   </span>
                   <input
                     type="checkbox"
-                    className="mt-0.5 size-4 shrink-0 accent-[var(--color-mint)]"
+                    role="switch"
+                    className="admin-switch mt-0.5"
                     checked={checked}
                     onChange={(e) => {
                       setSettings({ ...settings, [flag]: e.target.checked });

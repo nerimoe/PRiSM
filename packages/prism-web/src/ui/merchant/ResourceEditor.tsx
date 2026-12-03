@@ -1022,7 +1022,7 @@ export function ResourceEditor({
         })()}
         <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
           <span>{t("启用")}</span>
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          <input type="checkbox" role="switch" className="admin-switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         </label>
         {value && (
           <button type="button" className={`${dangerActionBtn} justify-self-start`} onClick={() => setConfirmDelete(true)}>
@@ -1109,9 +1109,9 @@ export function ResourceEditor({
               reload={ha.reload}
             />
           </div>
-          <label className="bill-entry !mb-0 flex cursor-pointer items-center gap-2.5 px-3.5 py-3 text-sm font-medium">
-            <input type="checkbox" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
-            {t("从不自动关机")}
+          <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
+            <span>{t("从不自动关机")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
           </label>
         </CapabilityPane>
       )}
@@ -1134,9 +1134,9 @@ export function ResourceEditor({
             )}
             <Hint>{t("可选的模式、风速和温度范围以空调实体自己上报的为准。")}</Hint>
           </div>
-          <label className="bill-entry !mb-0 flex cursor-pointer items-center gap-2.5 px-3.5 py-3 text-sm font-medium">
-            <input type="checkbox" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
-            {t("从不自动关机")}
+          <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
+            <span>{t("从不自动关机")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={idleExclude} onChange={(e) => setIdleExclude(e.target.checked)} />
           </label>
         </CapabilityPane>
       )}
@@ -1372,9 +1372,11 @@ export function ResourceEditor({
                                 />
                                 <span>ms</span>
                               </label>
-                              <label className="flex cursor-pointer items-center gap-2">
+                              <label className="flex cursor-pointer items-center gap-2.5">
                                 <input
                                   type="checkbox"
+                                  role="switch"
+                                  className="admin-switch"
                                   checked={one.activeLow}
                                   onChange={(e) => set({ activeLow: e.target.checked })}
                                 />
@@ -1442,13 +1444,15 @@ export function ResourceEditor({
                   />
                 </Field>
                 <label className={toggleRowClass}>
+                  <span>{t("自动投币：游戏取走玩家的卡后自动投一枚币")}</span>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="admin-switch"
                     disabled={!embedded || !(Number(coinCap) > 0)}
                     checked={embedded && Number(coinCap) > 0 && coinAfterSwipe}
                     onChange={(e) => setCoinAfterSwipe(e.target.checked)}
                   />
-                  <span>{t("自动投币：游戏取走玩家的卡后自动投一枚币")}</span>
                 </label>
                 <Hint>
                   {embedded
@@ -1461,8 +1465,11 @@ export function ResourceEditor({
             {isGpioCoin && (
               <div className="bill-entry !mb-0 grid gap-3">
                 <label className={toggleRowClass}>
+                  <span>{t("接入实体投币回报引脚")}</span>
                   <input
                     type="checkbox"
+                    role="switch"
+                    className="admin-switch"
                     checked={coinFeedbackEnabled}
                     onChange={(e) => {
                       const nextEnabled = e.target.checked;
@@ -1472,7 +1479,6 @@ export function ResourceEditor({
                       }
                     }}
                   />
-                  <span>{t("接入实体投币回报引脚")}</span>
                 </label>
                 {coinFeedbackEnabled ? (
                   <>
@@ -1933,8 +1939,8 @@ export function ResourceEditor({
               <div className="grid gap-2 sm:grid-cols-2">
                 {([["staffCommands", "店员代为操作"], ["powerOffStaffOnly", "仅店员可关机"]] as const).map(([key, label]) => (
                   <label key={key} className={toggleRowClass}>
-                    <input type="checkbox" checked={bot[key]} onChange={(e) => changeBot({ [key]: e.target.checked })} />
                     <span>{t(label)}</span>
+                    <input type="checkbox" role="switch" className="admin-switch" checked={bot[key]} onChange={(e) => changeBot({ [key]: e.target.checked })} />
                   </label>
                 ))}
               </div>
@@ -1942,12 +1948,14 @@ export function ResourceEditor({
             <fieldset className="bill-entry !mb-0 grid gap-2.5">
               <legend className="mb-0.5 text-sm font-medium">{t("入场与门锁")}</legend>
               <label className={toggleRowClass}>
+                <span>{t("入场后自动获取门锁密码")}</span>
                 <input
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   checked={bot.doorPasswordOnEntry}
                   onChange={(e) => changeBot({ doorPasswordOnEntry: e.target.checked })}
                 />
-                <span>{t("入场后自动获取门锁密码")}</span>
               </label>
               <Field label="默认门锁">
                 <select
@@ -2072,7 +2080,7 @@ export function ResourceEditor({
 
 const compactActionBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-xs`;
 const dangerActionBtn = `${buttonDanger} !min-h-8 !px-3.5 !py-1 !text-xs`;
-const toggleRowClass = "flex cursor-pointer items-center gap-2.5 rounded-2xl bg-[var(--admin-card)] px-3.5 py-2.5 text-sm transition-colors hover:bg-[var(--admin-surface-hi)]";
+const toggleRowClass = "flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[var(--admin-card)] px-3.5 py-2.5 text-sm transition-colors hover:bg-[var(--admin-surface-hi)]";
 const optionCardClass = (selected: boolean) =>
   `flex cursor-pointer items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm transition-colors ${
     selected

@@ -700,9 +700,11 @@ function PeriodCard({
                   )}
                 </p>
               )}
-              <label className="flex gap-2 text-sm">
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm">
                 <input
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   checked={rule.status !== "archived"}
                   onChange={(e) =>
                     onChange({

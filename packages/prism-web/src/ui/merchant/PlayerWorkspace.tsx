@@ -2121,7 +2121,8 @@ function PlayerPanel({
                   </span>
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--color-mint)]"
+                    role="switch"
+                    className="admin-switch"
                     checked={playerOptions.data.options.excludeFromReports}
                     disabled={
                       !canManagePlayers || optionSaving || playerOptions.data.meta.isStaff
@@ -2138,7 +2139,8 @@ function PlayerPanel({
                   </span>
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--color-mint)]"
+                    role="switch"
+                    className="admin-switch"
                     checked={playerOptions.data.options.privacyMode}
                     disabled={!canManagePlayers || optionSaving}
                     onChange={(e) => void updatePlayerOption({ privacyMode: e.target.checked })}

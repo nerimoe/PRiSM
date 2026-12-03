@@ -590,9 +590,9 @@ function ShopWizard({ done }: { done: (shop: Shop) => Promise<void> }) {
             {t("先用一条全天规则开张，之后可以在「计费」页按时段细调。")}
           </p>
           <BillingSetupFields value={setup} change={value => setSetup({ ...setup, ...value })} />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={setup.createBotToken} onChange={event => setSetup({ ...setup, createBotToken: event.target.checked })} />
-            {t("同时创建 Bot 接入凭据")}
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>{t("同时创建 Bot 接入凭据")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={setup.createBotToken} onChange={event => setSetup({ ...setup, createBotToken: event.target.checked })} />
           </label>
           <div className="flex justify-between gap-3">
             <button type="button" className={button} onClick={() => setStep(0)}>
