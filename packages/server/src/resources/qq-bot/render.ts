@@ -1,5 +1,5 @@
 /**
- * QQ Official Bot message rendering, Markdown formatting, and inline keyboard builders.
+ * QQ Official Bot message rendering, rich Markdown card formatting, and inline keyboard builders.
  */
 import {
   BOT_QUICK_ACTION_CATALOG,
@@ -34,31 +34,49 @@ export function shortQqOpenIdLabel(openId: string): string {
   return tail ? `未绑定QQ用户 (…${tail})` : "未绑定QQ用户";
 }
 
+export function merchantPlayerDeepLink(appOrigin: string | undefined, shopCode: string, playerId: string): string | null {
+  const origin = (appOrigin ?? "").trim().replace(/\/+$/, "");
+  if (!isHttpsUrl(origin) || !shopCode.trim()) return null;
+  return `${origin}/merchant/${encodeURIComponent(shopCode)}/players?player=${encodeURIComponent(playerId)}`;
+}
+
+export function shopPlayerWebDeepLink(appOrigin: string | undefined, shopCode: string): string | null {
+  const origin = (appOrigin ?? "").trim().replace(/\/+$/, "");
+  if (!isHttpsUrl(origin) || !shopCode.trim()) return null;
+  return `${origin}/t/${encodeURIComponent(shopCode)}`;
+}
+
 /**
  * Render a PRiSM `BotMessage` (plain text or Markdown with embedded player segments) for QQ Official Bot.
+ *
  * Resolves the player's per-group card (`group:<groupOpenId>`) or global QQ nickname from their
- * `qqbot` identity, and always keeps their PRiSM display name appended at the end:
- * e.g. `群A名片 (moons)` or `月 (moons)`.
+ * `qqbot` identity (falling back to `displayName`), and ALWAYS keeps their canonical `playerId`
+ * visible for unambiguous cross-group staff lookup:
+ * - plain text: `群A名片 (p_1)`
+ * - markdown (`markdown: true`): `**群A名片** (\`p_1\`)`
  */
 export function renderQqBotMessage(
   message: BotMessage,
-  options: { nameDisplayMode?: QqNameDisplayMode; groupOpenId?: string } = {},
+  options: { nameDisplayMode?: QqNameDisplayMode; groupOpenId?: string; markdown?: boolean } = {},
 ): string {
   const mode = options.nameDisplayMode ?? "group_card";
   const scope = options.groupOpenId?.trim() ? groupIdentityNameScope(options.groupOpenId) : undefined;
+  const asMarkdown = Boolean(options.markdown);
 
   return message
     .map((segment) => {
       if ("text" in segment) return segment.text;
       if ("image" in segment) return "[图片]";
-      const prismId = segment.player.displayName || segment.player.playerId;
+      const canonicalId = segment.player.playerId;
       const qqIdentity = segment.player.identities?.find((id) => id.provider === QQ_BOT_PROVIDER);
       const qqNames = qqIdentity?.names ?? (qqIdentity?.name ? { default: qqIdentity.name } : undefined);
       const qqLabel = resolveIdentityName(qqNames, { scope, preferScope: mode !== "nickname" });
-      if (qqLabel && qqLabel !== prismId) {
-        return `${qqLabel} (${prismId})`;
+      const fallbackDisplay = segment.player.displayName?.trim() || undefined;
+      const label = qqLabel || (fallbackDisplay && fallbackDisplay !== canonicalId ? fallbackDisplay : undefined);
+      if (label && label !== canonicalId) {
+        return asMarkdown ? `**${label}** (\`${canonicalId}\`)` : `${label} (${canonicalId})`;
       }
-      return prismId;
+      return asMarkdown ? `\`${canonicalId}\`` : canonicalId;
     })
     .join("");
 }
@@ -82,12 +100,6 @@ export function extractQqBotImages(message: BotMessage): Array<{ url?: string; f
   return images;
 }
 
-function merchantPlayerDeepLink(appOrigin: string | undefined, shopCode: string, playerId: string): string | null {
-  const origin = (appOrigin ?? "").trim().replace(/\/+$/, "");
-  if (!isHttpsUrl(origin)) return null;
-  return `${origin}/merchant/${encodeURIComponent(shopCode)}/players?player=${encodeURIComponent(playerId)}`;
-}
-
 function qqInlineCmdTag(commandText: string, showLabel: string, isPrivate: boolean): string {
   if (isPrivate) {
     return `<qqbot-cmd-enter text="${encodeURIComponent(commandText)}" />`;
@@ -95,9 +107,59 @@ function qqInlineCmdTag(commandText: string, showLabel: string, isPrivate: boole
   return `<qqbot-cmd-input text="${encodeURIComponent(commandText)}" show="${encodeURIComponent(showLabel)}" />`;
 }
 
+function qqInlineInputTag(commandText: string, showLabel: string): string {
+  return `<qqbot-cmd-input text="${encodeURIComponent(commandText)}" show="${encodeURIComponent(showLabel)}" />`;
+}
+
+function eventKindIcon(kind?: StaffPlayerRef["eventKind"]): string {
+  switch (kind) {
+    case "enter":
+      return "🚪";
+    case "leave":
+      return "🧾";
+    case "refused":
+      return "⛔";
+    case "wallet":
+      return "💰";
+    case "bind":
+      return "🪪";
+    default:
+      return "•";
+  }
+}
+
+function formatStaffPlayerActionFooter(
+  player: StaffPlayerRef,
+  options: {
+    shopCode: string;
+    appOrigin?: string;
+    isPrivate: boolean;
+    commandAliases?: BotCommandAliasMap | null;
+  },
+): string {
+  const addCmd = `/${botCommandDisplayLabel("add", options.commandAliases)}`;
+  const addxCmd = `/${botCommandDisplayLabel("addx", options.commandAliases)}`;
+  const delCmd = `/${botCommandDisplayLabel("del", options.commandAliases)}`;
+  const overwriteCmd = `/${botCommandDisplayLabel("overwrite", options.commandAliases)}`;
+  const targetId = player.playerId;
+  const label = player.displayName && player.displayName !== targetId
+    ? `**${player.displayName}** (\`${targetId}\`)`
+    : `\`${targetId}\``;
+
+  const actions = [
+    qqInlineInputTag(`${addCmd} ${targetId} `, "加赠送"),
+    qqInlineInputTag(`${addxCmd} ${targetId} `, "加付费"),
+    qqInlineInputTag(`${delCmd} ${targetId} `, "扣余额"),
+    ...(player.inShop !== false ? [qqInlineInputTag(`${overwriteCmd} ${targetId} `, "调价结账")] : []),
+  ];
+  const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
+  const linkPart = link ? ` · [打开后台](${link})` : "";
+  return `---\n> 🛠️ 店员快捷（${label}）：${actions.join(" · ")}${linkPart}`;
+}
+
 /**
- * Enrich Markdown replies for staff with inline clickable player tags
- * (`<qqbot-cmd-enter>` in C2C / `<qqbot-cmd-input>` in group) and `[后台]` deep links.
+ * Enrich Markdown replies for staff with clickable player tags (`playerId`-based, never ambiguous display names),
+ * pre-filled `<qqbot-cmd-input>` quick operations, and `[后台]` deep links.
  */
 export function formatQqStaffEnrichedMarkdown(options: {
   baseMarkdown: string;
@@ -109,43 +171,111 @@ export function formatQqStaffEnrichedMarkdown(options: {
   commandAliases?: BotCommandAliasMap | null;
   staffPlayer?: StaffPlayerRef;
   staffPlayers?: StaffPlayerRef[];
+  staffListHint?: string;
 }): string {
   const billingCmd = `/${botCommandDisplayLabel("billing", options.commandAliases)}`;
-  const addCmd = `/${botCommandDisplayLabel("add", options.commandAliases)}`;
-  const overwriteCmd = `/${botCommandDisplayLabel("overwrite", options.commandAliases)}`;
-  const logoutCmd = `/${botCommandDisplayLabel("logout", options.commandAliases)}`;
 
-  if (options.staffPlayers?.length && (options.commandName === "list" || options.commandName === "events")) {
-    const title =
-      options.commandName === "events"
-        ? `**📋 近期动态** · ${options.shopName}`
-        : `**👥 在店玩家（${options.staffPlayers.length} 人）** · ${options.shopName}`;
-    const lines = [title];
+  if (options.staffPlayers?.length) {
+    const isEvents = options.commandName === "events";
+    const isList = options.commandName === "list";
+    const title = isEvents
+      ? `### 📋 近期动态 · ${options.shopName}`
+      : isList
+        ? `### 👥 在店玩家 · ${options.shopName}`
+        : `### 👥 请选择目标玩家 · ${options.shopName}`;
+    const hintLine = options.staffListHint
+      ? `> ${options.staffListHint}`
+      : isEvents
+        ? `> 最近 **${options.staffPlayers.length}** 条动态（点击玩家查看概览与操作）`
+        : isList
+          ? `> 当前共 **${options.staffPlayers.length}** 人在店（点击玩家查看账单与操作）`
+          : "> 请点击下方对应玩家 ID 继续操作";
+
+    const lines = [title, hintLine, "", "---"];
     for (const p of options.staffPlayers) {
-      const cmdTag = qqInlineCmdTag(`${billingCmd} ${p.displayName}`, p.displayName, options.isPrivate);
-      const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, p.playerId);
+      const targetId = p.playerId;
+      const showLabel = p.displayName && p.displayName !== targetId ? p.displayName : targetId;
+      const cmdTag = qqInlineCmdTag(`${billingCmd} ${targetId}`, showLabel, options.isPrivate);
+      const idChip = p.displayName && p.displayName !== targetId ? ` (\`${targetId}\`)` : "";
+      const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
       const linkPart = link ? ` · [后台](${link})` : "";
-      const detailPart = p.detail ? `（${p.detail}）` : "";
-      lines.push(`${cmdTag}${detailPart}${linkPart}`);
+      const detailPart = p.detail ? ` · ${p.detail}` : "";
+      const prefix = isEvents ? `- ${eventKindIcon(p.eventKind)} ` : "- ";
+      lines.push(`${prefix}${cmdTag}${idChip}${detailPart}${linkPart}`);
     }
     return lines.join("\n");
   }
 
   if (options.staffPlayer) {
-    const p = options.staffPlayer;
-    const quickAdd = `<qqbot-cmd-input text="${encodeURIComponent(`${addCmd} ${p.displayName} `)}" show="${encodeURIComponent("加余额")}" />`;
-    const quickOverwrite = `<qqbot-cmd-input text="${encodeURIComponent(`${overwriteCmd} ${p.displayName} `)}" show="${encodeURIComponent("调价")}" />`;
-    const quickLogout = qqInlineCmdTag(`${logoutCmd} ${p.displayName}`, "退场", options.isPrivate);
-    const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, p.playerId);
-    const linkPart = link ? ` · [打开后台](${link})` : "";
-    return `${options.baseMarkdown}\n\n> 店员快捷操作（${p.displayName}）：${quickAdd} · ${quickOverwrite} · ${quickLogout}${linkPart}`;
+    const footer = formatStaffPlayerActionFooter(options.staffPlayer, {
+      shopCode: options.shopCode,
+      appOrigin: options.appOrigin,
+      isPrivate: options.isPrivate,
+      commandAliases: options.commandAliases,
+    });
+    return `${options.baseMarkdown}\n\n${footer}`;
   }
 
   return options.baseMarkdown;
 }
 
 /**
- * Format a PRiSM plain-text reply as QQ Official Bot custom Markdown (`msg_type = 2`),
+ * Append lightweight inline quick-input hints & web automation links for non-staff players on key replies.
+ */
+export function formatQqPlayerEnrichedMarkdown(options: {
+  baseMarkdown: string;
+  commandName: string;
+  shopCode: string;
+  appOrigin?: string;
+  isPrivate: boolean;
+  readonly?: boolean;
+  outcomeCode?: string;
+  commandAliases?: BotCommandAliasMap | null;
+}): string {
+  const webUrl = shopPlayerWebDeepLink(options.appOrigin, options.shopCode);
+  const webLink = webUrl ? `[打开店铺网页](${webUrl})` : "";
+
+  if (options.outcomeCode === "PLAYER_IDENTITY_NOT_FOUND") {
+    const bindCmd = `/${botCommandDisplayLabel("bind", options.commandAliases)}`;
+    const hints = [
+      ...(!options.isPrivate ? [qqInlineInputTag(`${bindCmd} `, "输入绑定码")] : []),
+      ...(webUrl ? [`[前往网页获取绑定码](${webUrl})`] : []),
+    ];
+    if (hints.length) {
+      return `${options.baseMarkdown}\n\n---\n> 🔗 快速绑定：${hints.join(" · ")}`;
+    }
+    return options.baseMarkdown;
+  }
+
+  if (options.commandName === "wallet") {
+    const redeemCmd = `/${botCommandDisplayLabel("redeem", options.commandAliases)}`;
+    const hints = [
+      ...(!options.isPrivate ? [qqInlineInputTag(`${redeemCmd} `, "使用兑换码")] : []),
+      ...(webLink ? [webLink] : []),
+    ];
+    if (hints.length) {
+      return `${options.baseMarkdown}\n\n---\n> ⚡ 快捷入口：${hints.join(" · ")}`;
+    }
+  }
+
+  if (options.commandName === "show" && !options.readonly && !options.isPrivate) {
+    const coinCmd = `/${botCommandDisplayLabel("coin", options.commandAliases)}`;
+    const scanCmd = `/${botCommandDisplayLabel("scan", options.commandAliases)}`;
+    const keepCmd = `/${botCommandDisplayLabel("keep", options.commandAliases)}`;
+    const hints = [
+      qqInlineInputTag(`${coinCmd} `, "投币"),
+      qqInlineInputTag(`${scanCmd} `, "刷卡"),
+      qqInlineInputTag(`${keepCmd} `, "延迟关机"),
+      ...(webLink ? [webLink] : []),
+    ];
+    return `${options.baseMarkdown}\n\n---\n> 🎮 机台微操：${hints.join(" · ")}`;
+  }
+
+  return options.baseMarkdown;
+}
+
+/**
+ * Format a plain-text PRiSM reply as a clean QQ Official Bot Markdown card (`msg_type = 2`),
  * deriving command titles from the unified `BOT_COMMAND_CATALOG`.
  */
 export function formatQqMarkdownReply(
@@ -164,13 +294,69 @@ export function formatQqMarkdownReply(
       ? `${cmdTitle}${options.shopName ? ` · ${options.shopName}` : ""}`
       : options.shopName || undefined);
 
-  const formattedBody = trimmed
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .join("\n");
+  const rawLines = trimmed.split(/\r?\n/).map((line) => line.trimEnd());
+  const nonEmpty = rawLines.filter((line) => line.trim().length > 0);
+  if (!headerTitle) {
+    return nonEmpty.length <= 2
+      ? nonEmpty.map((line) => `> ${line}`).join("\n")
+      : rawLines.join("\n");
+  }
 
-  if (!headerTitle) return formattedBody;
-  return `**${headerTitle}**\n${formattedBody}`;
+  if (nonEmpty.length <= 2) {
+    return `### ${headerTitle}\n${nonEmpty.map((line) => `> ${line}`).join("\n")}`;
+  }
+  const [first, ...rest] = rawLines;
+  const restBody = rest.join("\n").trim();
+  return `### ${headerTitle}\n> ${first}\n\n---\n${restBody}`;
+}
+
+/** Map a shop announcement key to a semantic QQ Markdown card title. */
+export function announcementCardTitle(key: string, shopName?: string): string {
+  let label = "📢 店铺播报";
+  if (key === "session.started") label = "🚪 玩家入场";
+  else if (key === "session.stopped") label = "⏹️ 计费结束";
+  else if (key === "checkout.settled") label = "🧾 结账完成";
+  else if (key === "checkout.refused") label = "⛔ 结账受阻";
+  else if (key === "entry.refused") label = "⛔ 入场受阻";
+  else if (key === "wallet.adjusted") label = "💰 余额变动";
+  else if (key === "gift.purchased") label = "💳 充值购买";
+  else if (key === "gift.purchase.refused") label = "⛔ 充值被拒";
+  else if (key === "gift.redeemed") label = "🎁 兑换成功";
+  else if (key === "kiosk.exchanged") label = "🛒 小卖铺兑换";
+  else if (key.startsWith("power.")) label = "⚡ 电源动态";
+  else if (key.startsWith("door.")) label = "🔑 门禁动态";
+  else if (key.startsWith("coin.") || key.startsWith("cabinet.") || key.startsWith("card.")) label = "🕹️ 机台动态";
+  else if (key === "node.offline" || key === "reader.disconnected" || key.endsWith(".failed")) label = "🚨 设备告警";
+  else if (key === "node.online" || key === "reader.connected") label = "🟢 设备恢复";
+  return shopName ? `${label} · ${shopName}` : label;
+}
+
+const LEADING_EMOJI_RE = /^(?:[\p{Extended_Pictographic}\uFE0F\u200D]+\s*)/u;
+
+/** Format a proactive shop announcement as a crisp QQ Markdown card, with optional staff quick actions. */
+export function formatQqAnnouncementMarkdown(options: {
+  content: string;
+  announcementKey: string;
+  shopName?: string;
+  shopCode?: string;
+  appOrigin?: string;
+  isPrivate: boolean;
+  commandAliases?: BotCommandAliasMap | null;
+  staffPlayer?: StaffPlayerRef;
+}): string {
+  // Strip redundant leading emoji on the first line since the card header already carries a semantic icon.
+  const cleanedContent = options.content.trim().replace(LEADING_EMOJI_RE, "");
+  const card = formatQqMarkdownReply(cleanedContent || options.content, {
+    title: announcementCardTitle(options.announcementKey, options.shopName),
+  });
+  if (!options.staffPlayer || !options.shopCode) return card;
+  const footer = formatStaffPlayerActionFooter(options.staffPlayer, {
+    shopCode: options.shopCode,
+    appOrigin: options.appOrigin,
+    isPrivate: options.isPrivate,
+    commandAliases: options.commandAliases,
+  });
+  return `${card}\n\n${footer}`;
 }
 
 function callbackButton(
@@ -201,25 +387,119 @@ function callbackButton(
   };
 }
 
-/** Convert entity-specific `BotReplyAction[]` into QQ callback buttons (capped at 5 per row). */
+export function urlButton(
+  id: string,
+  label: string,
+  url: string,
+  options: { style?: 0 | 1 | 3 | 4; adminOnly?: boolean } = {},
+): QqKeyboardButton {
+  return {
+    id,
+    render_data: {
+      label: label.slice(0, 10),
+      visited_label: label.slice(0, 10),
+      style: options.style ?? 1,
+    },
+    action: {
+      type: 0,
+      permission: { type: options.adminOnly ? 1 : 2 },
+      data: url.trim(),
+      unsupport_tips: "当前 QQ 版本暂不支持跳转链接",
+    },
+  };
+}
+
+/** Convert platform-agnostic `BotReplyAction[]` (commands & HTTPS URL jumps) into QQ buttons (capped at 5). */
 export function buildQqEntityButtons(actions: readonly BotReplyAction[]): QqKeyboardButton[] {
-  return actions.slice(0, 5).map((action) => {
+  const buttons: QqKeyboardButton[] = [];
+  for (const action of actions) {
+    if (buttons.length >= 5) break;
     const style: 0 | 1 | 3 | 4 =
       action.style === "primary" ? 1 : action.style === "danger" ? 3 : 0;
-    return callbackButton(action.id, action.label, action.command, {
-      style,
-      adminOnly: action.adminOnly,
-      ...(action.confirm
-        ? {
-            modal: {
-              content: action.confirm.content.slice(0, 40),
-              confirm_text: (action.confirm.confirmText ?? "确认").slice(0, 4),
-              cancel_text: (action.confirm.cancelText ?? "取消").slice(0, 4),
-            },
-          }
-        : {}),
-    });
-  });
+    if (action.url && isHttpsUrl(action.url)) {
+      buttons.push(urlButton(action.id, action.label, action.url, { style, adminOnly: action.adminOnly }));
+      continue;
+    }
+    if (!action.command) continue;
+    buttons.push(
+      callbackButton(action.id, action.label, action.command, {
+        style,
+        adminOnly: action.adminOnly,
+        ...(action.confirm
+          ? {
+              modal: {
+                content: action.confirm.content.slice(0, 40),
+                confirm_text: (action.confirm.confirmText ?? "确认").slice(0, 4),
+                cancel_text: (action.confirm.cancelText ?? "取消").slice(0, 4),
+              },
+            }
+          : {}),
+      }),
+    );
+  }
+  return buttons;
+}
+
+/**
+ * Build row-0 contextual buttons for staff inspecting or receiving a broadcast about a specific player.
+ * Every command uses canonical `player.playerId` to avoid nickname collisions or spaces.
+ */
+export function buildQqStaffPlayerButtons(
+  player: StaffPlayerRef,
+  options: {
+    shopCode: string;
+    appOrigin?: string;
+    commandAliases?: BotCommandAliasMap | null;
+    mode?: "reply" | "broadcast";
+  },
+): QqKeyboardButton[] {
+  const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) =>
+    `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const id = player.playerId;
+  const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, id);
+  const shortName = (player.displayName || id).slice(0, 12);
+  const buttons: QqKeyboardButton[] = [];
+
+  if (options.mode === "broadcast") {
+    buttons.push(callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }));
+    if (player.inShop === true) {
+      buttons.push(
+        callbackButton("stf_out", "代为退场", `${c("logout")} ${id}`, {
+          style: 3,
+          modal: { content: `确认代「${shortName}」退场结账吗？`, confirm_text: "退场", cancel_text: "取消" },
+        }),
+      );
+    } else if (player.inShop === false) {
+      buttons.push(callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`));
+    }
+    if (link) buttons.push(urlButton("stf_web", "打开后台", link, { style: 1 }));
+    return buttons;
+  }
+
+  if (player.inShop === true) {
+    buttons.push(
+      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
+      callbackButton("stf_out", "代为退场", `${c("logout")} ${id}`, {
+        style: 3,
+        modal: { content: `确认代「${shortName}」退场结账吗？`, confirm_text: "退场", cancel_text: "取消" },
+      }),
+    );
+  } else if (player.inShop === false) {
+    buttons.push(
+      callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 }),
+      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
+      callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
+    );
+  } else {
+    buttons.push(
+      callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }),
+      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+    );
+  }
+
+  if (link) buttons.push(urlButton("stf_web", "打开后台", link, { style: 1 }));
+  return buttons.slice(0, 5);
 }
 
 const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
@@ -227,7 +507,7 @@ const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [i
 /**
  * Build a QQ inline `keyboard` from the merchant's ordered `quickActions` list
  * (defaulting to `DEFAULT_BOT_QUICK_ACTIONS` when omitted; empty array disables quick buttons).
- * Optionally prepends entity-specific `prefixButtons` (e.g. per-machine or per-table actions) on row 0.
+ * Optionally prepends entity-specific `prefixButtons` on row 0.
  */
 export function buildQqQuickActionsKeyboard(options: {
   quickActions?: readonly BotQuickActionId[] | null;
@@ -291,6 +571,8 @@ export function buildQqQuickActionsKeyboard(options: {
 /** Build the welcome Markdown + plain text message for `GROUP_ADD_ROBOT` / `FRIEND_ADD`. */
 export function buildQqWelcomeReply(options: {
   shopName: string;
+  shopCode?: string;
+  appOrigin?: string;
   isPrivate: boolean;
   playerCommands?: "all" | "readonly";
   commandAliases?: BotCommandAliasMap | null;
@@ -303,22 +585,37 @@ export function buildQqWelcomeReply(options: {
   const readonly = options.playerCommands === "readonly";
   const prefix = options.isPrivate ? "" : "@我 并";
   const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) => `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const webUrl = options.shopCode ? shopPlayerWebDeepLink(options.appOrigin, options.shopCode) : null;
   const text = readonly
-    ? `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查看店内信息。`
+    ? `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("list")}、${c("show")}、${c("wallet")}、${c("billing")} 查看店内信息${webUrl ? `，前往店铺网页自助入场：${webUrl}` : ""}。`
     : `欢迎使用 ${options.shopName} 店铺助手！你可以直接点击下方按钮，或${prefix}输入 ${c("login")} 入场、${c("logout")} 结账、${c("list")} 看在店名单、${c("show")} 看设备状态。`;
+
+  const bindHint = !options.isPrivate ? qqInlineInputTag(`${c("bind")} `, "输入绑定码") : "";
+  const webHint = webUrl ? `[打开店铺网页](${webUrl})` : "";
+  const footerParts = [bindHint, webHint].filter(Boolean);
+
   const markdown = [
     `### 👋 欢迎使用 ${options.shopName} 店铺助手`,
-    `输入 \`/\` 即可呼出指令面板，或直接点击下方快捷按钮：`,
+    `> 输入 \`/\` 呼出指令面板，或直接点击下方快捷按钮`,
+    "",
+    "---",
     ...(readonly
       ? [
-          `- **查询状态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态`,
+          `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
           `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
+          `- **自助入离场**：请扫描店内二维码或点击下方「打开店铺网页」完成自助操作`,
         ]
       : [
           `- **自助入离场**：\`${c("login")}\` 入场打卡 · \`${c("logout")}\` 退场结账`,
-          `- **状态与账户**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("wallet")}\` 钱包余额`,
+          `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
+          `- **个人账户**：\`${c("wallet")}\` 钱包余额 · \`${c("billing")}\` 账单预览`,
         ]),
+    ...(footerParts.length ? ["", `> 🌐 推荐网页自助：${footerParts.join(" · ")}`] : []),
   ].join("\n");
+
+  const prefixButtons: QqKeyboardButton[] = webUrl
+    ? [urlButton("welcome_web", "打开店铺网页", webUrl, { style: 1 })]
+    : [];
 
   return {
     text,
@@ -328,6 +625,39 @@ export function buildQqWelcomeReply(options: {
       isPrivate: options.isPrivate,
       playerCommands: options.playerCommands,
       commandAliases: options.commandAliases,
+      ...(prefixButtons.length ? { prefixButtons } : {}),
     }),
+  };
+}
+
+/** Build a rich auto-reply for unrecognized non-command C2C messages, guiding players to queries or the web app. */
+export function buildQqC2cAutoReply(options: {
+  shopName: string;
+  shopCode?: string;
+  appOrigin?: string;
+  commandAliases?: BotCommandAliasMap | null;
+}): {
+  text: string;
+  markdown: string;
+  keyboard: QqKeyboardPayload;
+} {
+  const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) => `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const webUrl = options.shopCode ? shopPlayerWebDeepLink(options.appOrigin, options.shopCode) : null;
+  const text = "我是自动服务机器人，私聊仅支持查询指令（发送 / 查看）；入场、绑定或联系店员请前往店铺 QQ 群或店铺网页。";
+  const markdown = [
+    `### 🤖 ${options.shopName} · 自动服务助手`,
+    `> 私聊仅支持查询类指令（输入 \`/\` 查看菜单）；入场、绑定、充值或联系店员请前往店铺群或店铺网页。`,
+    ...(webUrl ? ["", `---`, `> 🌐 [打开店铺网页自助办理](${webUrl})`] : []),
+  ].join("\n");
+  const row0: QqKeyboardButton[] = [
+    callbackButton("c2c_list", "在店名单", c("list"), { style: 1 }),
+    callbackButton("c2c_show", "设备状态", c("show")),
+    callbackButton("c2c_wallet", "钱包余额", c("wallet")),
+    ...(webUrl ? [urlButton("c2c_web", "打开店铺网页", webUrl, { style: 1 })] : []),
+  ];
+  return {
+    text,
+    markdown,
+    keyboard: { content: { rows: [{ buttons: row0 }] } },
   };
 }

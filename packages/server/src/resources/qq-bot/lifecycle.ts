@@ -44,6 +44,8 @@ async function sendWelcomeReply(options: {
   const shopName = shopRow?.name || loaded.bot.name || "PRiSM";
   const welcome = buildQqWelcomeReply({
     shopName,
+    shopCode: shopRow?.public_id,
+    appOrigin: env.APP_ORIGIN,
     isPrivate,
     playerCommands: loaded.bot.config.playerCommands,
     commandAliases: loaded.bot.config.commandAliases,

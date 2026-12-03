@@ -30,10 +30,13 @@ import { syncQqBotPanelsForShop } from "./panels.js";
 import {
   buildQqEntityButtons,
   buildQqQuickActionsKeyboard,
+  buildQqStaffPlayerButtons,
   extractQqBotImages,
   formatQqMarkdownReply,
+  formatQqPlayerEnrichedMarkdown,
   formatQqStaffEnrichedMarkdown,
   renderQqBotMessage,
+  shopPlayerWebDeepLink,
   shortQqOpenIdLabel,
 } from "./render.js";
 import {
@@ -90,6 +93,7 @@ type QqSayItem = {
   actions?: BotReplyAction[];
   staffPlayer?: StaffPlayerRef;
   staffPlayers?: StaffPlayerRef[];
+  staffListHint?: string;
 };
 
 const LOWERCASE_COMMANDS = new Map<string, string>(
@@ -274,6 +278,7 @@ async function deliverQqCommandSays(input: {
   client: QqBotOpenApiClient;
   shop: TenantShop;
   commandName: string;
+  outcomeCode?: string;
   says: readonly QqSayItem[];
   channel: string;
   isPrivate: boolean;
@@ -285,9 +290,10 @@ async function deliverQqCommandSays(input: {
   eventId?: string;
   nextSeq: () => number;
 }): Promise<void> {
-  const { env, loaded, client, shop, commandName, says, channel, isPrivate, isStaffUser, isAdminGroup, userOpenId, groupOpenId, msgId, eventId, nextSeq } = input;
+  const { env, loaded, client, shop, commandName, outcomeCode, says, channel, isPrivate, isStaffUser, isAdminGroup, userOpenId, groupOpenId, msgId, eventId, nextSeq } = input;
   const useRich = loaded.qqOfficial.richMessages !== false;
   const nameDisplayMode = loaded.qqOfficial.nameDisplayMode ?? "group_card";
+  const readonly = loaded.bot.config.playerCommands === "readonly";
   const defaultQuickKeyboard = useRich
     ? buildQqQuickActionsKeyboard({
         quickActions: loaded.qqOfficial.quickActions,
@@ -311,10 +317,21 @@ async function deliverQqCommandSays(input: {
     const sameChannel = !say.to || say.to === channel;
     const passiveMsgId = sameChannel ? msgId : undefined;
     const passiveEventId = sameChannel && !passiveMsgId ? eventId : undefined;
-    const prefixButtons = useRich && say.actions?.length ? buildQqEntityButtons(say.actions) : undefined;
+
+    const entityButtons = useRich && say.actions?.length ? buildQqEntityButtons(say.actions) : [];
+    const staffButtons = useRich && isStaffUser && say.staffPlayer
+      ? buildQqStaffPlayerButtons(say.staffPlayer, {
+          shopCode: shop.public_id,
+          appOrigin: env.APP_ORIGIN,
+          commandAliases: loaded.bot.config.commandAliases,
+          mode: "reply",
+        })
+      : [];
+    const prefixButtons = staffButtons.length > 0 ? staffButtons : entityButtons;
+
     const keyboard = !useRich || !sameChannel
       ? undefined
-      : prefixButtons && prefixButtons.length > 0
+      : prefixButtons.length > 0
         ? buildQqQuickActionsKeyboard({
             quickActions: loaded.qqOfficial.quickActions,
             isPrivate,
@@ -332,9 +349,12 @@ async function deliverQqCommandSays(input: {
       try {
         if (useRich) {
           const renderedSayMarkdown = say.markdown
-            ? renderQqBotMessage(say.markdown, { nameDisplayMode, groupOpenId: renderGroupOpenId }).trim()
+            ? renderQqBotMessage(say.markdown, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true }).trim()
             : "";
-          const baseMarkdown = renderedSayMarkdown || formatQqMarkdownReply(text, { shopName: shop.name, commandName });
+          const baseMarkdown = renderedSayMarkdown || formatQqMarkdownReply(
+            renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true }).trim() || text,
+            { shopName: shop.name, commandName },
+          );
           const markdown = isStaffUser && (say.staffPlayer || say.staffPlayers?.length)
             ? formatQqStaffEnrichedMarkdown({
                 baseMarkdown,
@@ -346,8 +366,18 @@ async function deliverQqCommandSays(input: {
                 commandAliases: loaded.bot.config.commandAliases,
                 staffPlayer: say.staffPlayer,
                 staffPlayers: say.staffPlayers,
+                staffListHint: say.staffListHint,
               })
-            : baseMarkdown;
+            : formatQqPlayerEnrichedMarkdown({
+                baseMarkdown,
+                commandName,
+                shopCode: shop.public_id,
+                appOrigin: env.APP_ORIGIN,
+                isPrivate,
+                readonly,
+                outcomeCode,
+                commandAliases: loaded.bot.config.commandAliases,
+              });
           const richInput: QqRichMessageInput = {
             text,
             markdown,
@@ -443,13 +473,17 @@ export async function executeQqCommandAndReply(input: {
       beforeExecute: async ({ shop, view, isStaff, defer }) => {
         if (isPrivate && !isStaff && !QQ_C2C_QUERY_ONLY_COMMANDS.has(parsed.name)) {
           const isBind = parsed.name === "bind" || parsed.name === "prism.bind";
+          const webUrl = shopPlayerWebDeepLink(env.APP_ORIGIN, shop.public_id);
+          const msgText = isBind
+            ? "账号绑定仅支持在店铺 QQ 群内使用，请在店铺群里 @我 发送绑定命令。"
+            : "私聊仅支持查询类指令；入场、结账、绑定或操作设备请前往店铺 QQ 群或店铺网页。";
           return {
             says: [{
-              message: [{
-                text: isBind
-                  ? "账号绑定仅支持在店铺 QQ 群内使用，请在店铺群里 @我 发送绑定命令。"
-                  : "私聊仅支持查询类指令；入场、结账、绑定或操作设备请前往店铺 QQ 群或店铺网页。",
+              message: [{ text: msgText }],
+              markdown: [{
+                text: `### 💡 请前往店铺群或网页操作 · ${shop.name}\n> ${msgText}${webUrl ? `\n\n---\n> 🌐 [打开店铺网页自助办理](${webUrl})` : ""}`,
               }],
+              ...(webUrl ? { actions: [{ id: "c2c_web_go", label: "打开店铺网页", url: webUrl, style: "primary" as const }] } : {}),
             }],
             outcome: { status: "refused", code: "QQ_C2C_QUERY_ONLY" },
           };
@@ -482,13 +516,14 @@ export async function executeQqCommandAndReply(input: {
           );
         }
       },
-      deliver: async ({ shop, isStaff, says }) => {
+      deliver: async ({ shop, isStaff, says, outcome }) => {
         await deliverQqCommandSays({
           env,
           loaded,
           client,
           shop,
           commandName: parsed.name,
+          outcomeCode: outcome.code,
           says,
           channel,
           isPrivate,

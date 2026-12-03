@@ -128,7 +128,7 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     defaultLabel: "billing",
     zhDefaultAlias: "账单",
     shortDesc: "预览当前账单",
-    fullDesc: "按当前时间试算玩家此刻退场需要支付的费用明细、封顶优惠与预计剩余余额，不会真正结束在店会话或扣款。",
+    fullDesc: "按当前时间试算玩家此刻退场需要支付的费用明细、封顶优惠与预计剩余余额，不会真正结束在店会话或扣款；店员查询已离店玩家时自动展示玩家概览与近期结账信息。",
     target: "optional",
     builtinAliases: ["账单", "查账", "费用"],
     playerMenu: true,
@@ -399,8 +399,8 @@ export const BOT_COMMAND_CATALOG: readonly BotCommandCatalogEntry[] = [
     defaultLabel: "events",
     zhDefaultAlias: "动态",
     shortDesc: "查看店铺近期动态",
-    fullDesc: "仅限店员使用。列出店铺最近发生的入场、退场结账、余额变动与账号绑定动态，方便快速确认刚刚操作或离开的玩家。",
-    args: { zh: "[条数]", en: "[limit]" },
+    fullDesc: "仅限店员使用。列出店铺最近发生的入场、离店结账、入离场被拒/异常、余额变动与账号/卡片关联动态，支持按分类筛选（离店/异常/入场/账务）并附带快捷操作入口。",
+    args: { zh: "[筛选/条数]", en: "[filter/limit]" },
     builtinAliases: ["动态", "近期动态", "最近动态", "事件"],
     playerMenu: false,
     staffOnly: true,
@@ -523,18 +523,20 @@ export function resolveBotCommand(
 
 /**
  * Platform-agnostic entity-specific contextual action attached to a bot reply (`Say.actions`),
- * e.g. power on/off for listed devices or join/leave for listed tables.
+ * e.g. power on/off for listed devices, table join/leave, quick player actions, or web deep-link CTAs.
  */
 export type BotReplyAction = {
   id: string;
   label: string;
   /** Canonical command invocation, e.g. `"/on 舞萌DX"` or `"/上桌 A桌"`. */
-  command: string;
+  command?: string;
+  /** External HTTPS URL for direct jump buttons (e.g. player self-service or merchant dashboard). */
+  url?: string;
   /** Visual emphasis: `primary`, `secondary`, `danger`. */
   style?: "primary" | "secondary" | "danger";
   /** Restrict click to admins when `true`. */
   adminOnly?: boolean;
-  /** Confirmation prompt before firing (e.g. power off). */
+  /** Confirmation prompt before firing (e.g. power off or checkout). */
   confirm?: {
     content: string;
     confirmText?: string;

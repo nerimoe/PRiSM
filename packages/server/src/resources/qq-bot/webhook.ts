@@ -5,6 +5,7 @@
  */
 import type { Env } from "../../bindings.js";
 import { logger } from "../../log.js";
+import { readTenantShop } from "../../middleware/tenant.js";
 import { QQ_BOT_PROVIDER, QqBotOpenApiClient, type QqFetchFn } from "./client.js";
 import {
   executeQqCommandAndReply,
@@ -19,6 +20,7 @@ import {
   handleQqGroupLifecycle,
   recordObservedGroupIfMissing,
 } from "./lifecycle.js";
+import { buildQqC2cAutoReply } from "./render.js";
 import {
   claimQqWebhookEvent,
   recordQqBotWebhookActivity,
@@ -128,12 +130,31 @@ async function handleMessageCommandEvent(options: {
   const parsed = parseQqCommandText(content, mentions, loaded.bot.config.commandAliases);
   if (!parsed) {
     if (isPrivate && content.trim()) {
-      await client
-        .sendPrivateMessage(userOpenId, {
-          content: "我是自动服务机器人，私聊仅支持查询指令（发送 / 查看）；入场、绑定或联系店员请前往店铺 QQ 群或店铺网页。",
-          ...(msgId ? { msgId, msgSeq: 1 } : {}),
-        })
-        .catch(() => {});
+      const shopRow = await readTenantShop(env.DB, loaded.shopId).catch(() => null);
+      const reply = buildQqC2cAutoReply({
+        shopName: shopRow?.name || loaded.bot.name || "PRiSM",
+        shopCode: shopRow?.public_id,
+        appOrigin: env.APP_ORIGIN,
+        commandAliases: loaded.bot.config.commandAliases,
+      });
+      if (loaded.qqOfficial.richMessages !== false) {
+        let seq = 1;
+        await client
+          .sendRichPrivateMessage(userOpenId, {
+            text: reply.text,
+            markdown: reply.markdown,
+            keyboard: reply.keyboard,
+            ...(msgId ? { msgId, nextSeq: () => seq++ } : {}),
+          })
+          .catch(() => {});
+      } else {
+        await client
+          .sendPrivateMessage(userOpenId, {
+            content: reply.text,
+            ...(msgId ? { msgId, msgSeq: 1 } : {}),
+          })
+          .catch(() => {});
+      }
     }
     return;
   }

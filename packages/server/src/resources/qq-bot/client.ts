@@ -210,9 +210,27 @@ export type QqOpenApiOptions = {
 
 function stripQqExternalMarkdownLinks(markdown: string): string {
   return markdown
-    .replace(/\s*·?\s*\[(?:后台|打开后台|打开店铺网页|打开商家后台)\]\(https?:\/\/[^)]+\)/g, "")
+    .replace(/\s*·?\s*\[(?:后台|打开后台|打开店铺网页|打开商家后台|前往网页充值|前往网页获取绑定码|网页自助绑定|网页结账)\]\(https?:\/\/[^)]+\)/g, "")
     .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, "$1")
     .trim();
+}
+
+function stripQqKeyboardUrlButtons(keyboard: QqKeyboardPayload): QqKeyboardPayload | null {
+  if (!("content" in keyboard)) return null;
+  let removed = false;
+  const rows: QqKeyboardRow[] = [];
+  for (const row of keyboard.content.rows) {
+    const kept = row.buttons.filter((btn) => {
+      if (btn.action.type === 0) {
+        removed = true;
+        return false;
+      }
+      return true;
+    });
+    if (kept.length > 0) rows.push({ buttons: kept });
+  }
+  if (!removed || rows.length === 0) return null;
+  return { content: { rows } };
 }
 
 export class QqBotOpenApiClient {
@@ -352,6 +370,20 @@ export class QqBotOpenApiClient {
         });
       } catch (error) {
         if (!(error instanceof QqBotApiError)) throw error;
+        const callbackOnlyKeyboard = stripQqKeyboardUrlButtons(input.keyboard);
+        if (callbackOnlyKeyboard) {
+          try {
+            return await this.postMessage(path, {
+              msgType: 2,
+              markdown: { content: stripQqExternalMarkdownLinks(input.markdown) },
+              keyboard: callbackOnlyKeyboard,
+              ...passive,
+              ...(input.msgId || input.eventId ? { msgSeq: seq() } : {}),
+            });
+          } catch (retryError) {
+            if (!(retryError instanceof QqBotApiError)) throw retryError;
+          }
+        }
         log.warn("QQ Bot markdown+keyboard send failed; falling back to markdown without keyboard", {
           event: "qq_bot_keyboard_fallback",
           path,

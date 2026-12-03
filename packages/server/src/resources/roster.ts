@@ -310,3 +310,72 @@ export function rosterMessage(roster: Roster, named = false, options: { hidePriv
   }
   return botMessage(...parts);
 }
+
+/** Rich Markdown version of `rosterMessage` with grouped sections, capacity badges, and durations. */
+export function rosterMarkdown(
+  roster: Roster,
+  named = false,
+  options: { shopName: string; hidePrivate?: boolean; nowMs?: number },
+): BotMessage {
+  const groups: Array<{ icon: string; heading: string; members: RosterMember[] }> = [];
+  const nowMs = options.nowMs ?? Date.now();
+  const fmtDur = (since: Date) => {
+    const mins = Math.max(0, Math.floor((nowMs - since.getTime()) / 60_000));
+    return mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60}m` : `${mins}m`;
+  };
+  if (named) {
+    const [only] = roster.groups;
+    if (only && !only.members.length && roster.groups.length === 1) {
+      const badge = only.kind === "resource" ? `\`0/${only.capacity}\`` : "`0 人`";
+      return botMessage(`### 👥 ${only.name} · ${options.shopName}\n> 当前暂无玩家（${badge}）`);
+    }
+    for (const group of roster.groups) {
+      const count = group.members.length;
+      groups.push({
+        icon: group.kind === "resource" ? "🕹️" : "📍",
+        heading: group.kind === "resource" ? `${group.name}（\`${count}/${group.capacity}\`）` : `${group.name}（\`${count} 人\`）`,
+        members: group.members,
+      });
+    }
+  } else {
+    for (const group of roster.groups) {
+      if (group.kind !== "resource") continue;
+      groups.push({
+        icon: "🕹️",
+        heading: `${group.name}（\`${group.members.length}/${group.capacity}\`）`,
+        members: group.members,
+      });
+    }
+    const others = roster.groups.flatMap((group) => (group.kind === "plan" ? group.members : []));
+    if (others.length) {
+      groups.push({
+        icon: "📍",
+        heading: `${OTHER_PLAYERS_LABEL}（\`${others.length} 人\`）`,
+        members: others,
+      });
+    }
+  }
+
+  const shown = groups.filter((group) => group.members.length);
+  const total = shown.reduce((sum, group) => sum + group.members.length, 0);
+  if (!total) {
+    return botMessage(`### 👥 在店玩家 · ${options.shopName}\n> 🫥 窝里目前没有玩家呢`);
+  }
+
+  const parts: Array<string | BotMessagePlayer> = [
+    `### 👥 在店玩家 · ${options.shopName}\n> 当前共 **${total}** 人在店\n\n---`,
+  ];
+  for (const group of shown) {
+    parts.push(`\n**${group.icon} ${group.heading}**`);
+    for (const member of group.members) {
+      const hidden = options.hidePrivate && member.privacyMode;
+      parts.push(
+        "\n- ",
+        hidden ? ANONYMOUS_PLAYER_LABEL : { playerId: member.playerId, displayName: member.displayName, identities: member.identities },
+        ` · \`${fmtDur(member.since)}\``,
+      );
+    }
+    parts.push("\n");
+  }
+  return botMessage(...parts);
+}

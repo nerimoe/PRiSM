@@ -441,9 +441,10 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(announceMsgs.length).toBe(1);
     expect(announceMsgs[0]!.url).toBe("https://api.bot.qq.com/v2/users/STAFF_OPENID/messages");
     expect(announceMsgs[0]!.body.msg_id).toBeUndefined();
-    expect(announceMsgs[0]!.body.markdown.content).toContain("QQ小明 (小明)");
+    expect(announceMsgs[0]!.body.markdown.content).toContain("### 🚪 玩家入场 · Arcade");
+    expect(announceMsgs[0]!.body.markdown.content).toContain("**QQ小明** (`p-1`)");
 
-    // 5. Non-staff C2C side-effect commands (e.g. /bind) are refused, and non-command C2C gets auto-reply.
+    // 5. Non-staff C2C side-effect commands (e.g. /bind) are refused with web guidance, and non-command C2C gets rich auto-reply.
     const beforeC2cGuard = sent.length;
     const c2cBindRes = await sendSigned({
       op: 0,
@@ -459,6 +460,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     const c2cBindReplies = sent.slice(beforeC2cGuard).filter((m) => m.body?.msg_type !== 6);
     expect(c2cBindReplies.length).toBe(1);
     expect(c2cBindReplies[0]!.body.markdown.content).toContain("仅支持在店铺 QQ 群内使用");
+    expect(c2cBindReplies[0]!.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/t/shop-code")).toBe(true);
 
     const beforeC2cChat = sent.length;
     const c2cChatRes = await sendSigned({
@@ -474,7 +476,9 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(c2cChatRes.status).toBe(200);
     const c2cChatReplies = sent.slice(beforeC2cChat);
     expect(c2cChatReplies.length).toBe(1);
-    expect(c2cChatReplies[0]!.body.content).toContain("自动服务机器人");
+    expect(c2cChatReplies[0]!.body.msg_type).toBe(2);
+    expect(c2cChatReplies[0]!.body.markdown.content).toContain("自动服务助手");
+    expect(c2cChatReplies[0]!.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/t/shop-code")).toBe(true);
   });
 
   it("gracefully degrades keyboard -> markdown -> plain text and supports rich media & wakeup", async () => {
@@ -605,13 +609,14 @@ describe("QQ Official Bot Webhook adapter", () => {
       },
       { text: " 已退场" },
     ];
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 (alice) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (alice) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (alice) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (alice) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A" })).toBe("群A名片 (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (p_1) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", markdown: true })).toBe("**群A名片** (`p_1`) 已退场");
     expect(shortQqOpenIdLabel("A1B2C3D4E5F6")).toBe("未绑定QQ用户 (…E5F6)");
 
-    // Option B staff Markdown enrichment: C2C uses <qqbot-cmd-enter>, group uses <qqbot-cmd-input>, both carry [后台] link.
+    // Staff Markdown enrichment ALWAYS passes canonical `playerId` in command payloads (even when displayName has spaces).
     const c2cStaffMd = formatQqStaffEnrichedMarkdown({
       baseMarkdown: "",
       commandName: "list",
@@ -619,9 +624,10 @@ describe("QQ Official Bot Webhook adapter", () => {
       shopCode: "shop1",
       appOrigin: "https://prism.test",
       isPrivate: true,
-      staffPlayers: [{ playerId: "p_1", displayName: "alice", detail: "1h20m" }],
+      staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "1h20m" }],
     });
-    expect(c2cStaffMd).toContain("<qqbot-cmd-enter");
+    expect(c2cStaffMd).toContain(`<qqbot-cmd-enter text="${encodeURIComponent("/billing p_1")}" />`);
+    expect(c2cStaffMd).toContain("(`p_1`)");
     expect(c2cStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
 
     const groupStaffMd = formatQqStaffEnrichedMarkdown({
@@ -631,9 +637,10 @@ describe("QQ Official Bot Webhook adapter", () => {
       shopCode: "shop1",
       appOrigin: "https://prism.test",
       isPrivate: false,
-      staffPlayers: [{ playerId: "p_1", displayName: "alice", detail: "14:22 退场" }],
+      staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "14:22 退场", eventKind: "leave" }],
     });
-    expect(groupStaffMd).toContain("<qqbot-cmd-input");
+    expect(groupStaffMd).toContain(`<qqbot-cmd-input text="${encodeURIComponent("/billing p_1")}" show="${encodeURIComponent("alice 空格名")}" />`);
+    expect(groupStaffMd).toContain("🧾");
     expect(groupStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
 
     // Custom aliases and default Chinese names both resolve to the canonical runtime command
@@ -966,7 +973,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(maskedMsg?.body.markdown.content).not.toContain("同名玩家");
     expect(maskedMsg?.body.markdown.content).not.toContain("隐私昵称");
     expect(maskedMsg?.body.markdown.content).toContain("玩家");
-    expect(unmaskedMsg?.body.markdown.content).toContain("隐私昵称 (同名玩家)");
+    expect(unmaskedMsg?.body.markdown.content).toContain("**隐私昵称** (`p-dup-1`)");
 
     // 5. Idle reminder & platform maintenance delivery.
     const beforeSys = sent.length;
@@ -982,7 +989,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(sysMsgs.some((m) => m.body.markdown.content.includes("舞萌1号"))).toBe(true);
     expect(sysMsgs.some((m) => m.body.markdown.content.includes("维护"))).toBe(true);
 
-    // 6. Staff command targeting an ambiguous display_name refuses with clear guidance instead of picking an arbitrary player.
+    // 6. Staff command targeting an ambiguous display_name refuses with clickable candidate playerId tags.
     const beforeAmbig = sent.length;
     const ambigRes = await sendSigned({
       op: 0,
@@ -1000,5 +1007,248 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(ambigReplies[0]!.body.markdown.content).toContain("存在多位同名玩家");
     expect(ambigReplies[0]!.body.markdown.content).toContain("p-dup-1");
     expect(ambigReplies[0]!.body.markdown.content).toContain("p-dup-2");
+    expect(ambigReplies[0]!.body.markdown.content).toContain(encodeURIComponent("/billing p-dup-1"));
+  });
+
+  it("supports staff offline player overview, filtered /events, admin-group broadcast quick actions, player quick actions, and URL-button fallback", async () => {
+    const { sqlite, app, env, call } = await fixture();
+    const appId = "44444444";
+    const clientSecret = "DG5g3B4j9X2KOErG";
+
+    // Seed staff + a player who is currently offline (with wallet balance and recent events).
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-staff','active',0,?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p-staff','web-account','owner-user',?)", [NOW]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-staff','qqbot','STAFF_OPENID',?,?)", [JSON.stringify({ default: "店长" }), NOW]);
+
+    sqlite.run("INSERT INTO players(shop_id,id,status,privacy_mode,created_at) VALUES ('shop','p-guest','active',0,?)", [NOW]);
+    sqlite.run(
+      "INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p-guest','qqbot','GUEST_OPENID',?,?)",
+      [JSON.stringify({ default: "路人昵称", "group:GRP_PLAYER": "玩家群名片" }), NOW],
+    );
+    sqlite.run(
+      "INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-1','p-guest','currency','paid',2500)",
+    );
+    // Insert recent checkout.settled (in cents: 1500 = 15 猫粮) and checkout.refused events.
+    sqlite.run(
+      `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,player_id,payload_json,occurred_at)
+       VALUES
+       ('shop','ev-settled','bot-1','shop','signal','checkout.settled','platform','p-guest',?,?),
+       ('shop','ev-refused','bot-1','shop','signal','checkout.refused','platform','p-guest',?,?)`,
+      [
+        JSON.stringify({ total: 1500 }),
+        new Date(Date.now() - 120_000).toISOString(),
+        JSON.stringify({ code: "INSUFFICIENT_BALANCE" }),
+        new Date(Date.now() - 60_000).toISOString(),
+      ],
+    );
+
+    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "全功能交互机器人",
+      bot: {
+        qqOfficial: {
+          appId,
+          sandbox: false,
+          knownGroups: [
+            { groupOpenId: "GRP_ADMIN", name: "管理群", showAdminCommands: true },
+            { groupOpenId: "GRP_PLAYER", name: "玩家群", showAdminCommands: false },
+          ],
+        },
+        announceGroups: groupsOf([
+          {
+            events: ["session.started", "checkout.refused"],
+            sources: ["page"],
+            to: ["qqbot:GRP_ADMIN", "qqbot:GRP_PLAYER", "qqbot:private:STAFF_OPENID"],
+          },
+        ]),
+      },
+      qqOfficialSecret: clientSecret,
+    });
+    expect(created.status).toBe(201);
+    const machine = created.body.machine;
+    const webhookPath = `/integration/qq-bot/${machine.publicId}`;
+
+    const sent: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+        return new Response(JSON.stringify({ access_token: "ux-tok", expires_in: "7200" }), { status: 200 });
+      }
+      if (url.includes("/v2/groups/") && url.endsWith("/info")) {
+        return new Response(JSON.stringify({ code: 11253, message: "no perm" }), { status: 403 });
+      }
+      sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify({ id: "msg-ok", timestamp: NOW }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const sendSigned = async (payload: Record<string, unknown>) => {
+      const raw = JSON.stringify(payload);
+      const ts = "1725442341";
+      const sig = signTestWebhook(clientSecret, ts, raw);
+      return app.fetch(
+        new Request(`https://prism.test${webhookPath}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-bot-appid": appId,
+            "x-signature-timestamp": ts,
+            "x-signature-ed25519": sig,
+          },
+          body: raw,
+        }),
+        env,
+      );
+    };
+
+    // 1. Staff queries an OFFLINE player via `/billing p-guest` -> gets Staff Player Overview Card + offline buttons + pre-filled inputs!
+    const beforeOverview = sent.length;
+    await sendSigned({
+      op: 0,
+      id: "evt-staff-overview",
+      t: "C2C_MESSAGE_CREATE",
+      d: {
+        id: "MSG_OVERVIEW",
+        content: "/billing p-guest",
+        author: { id: "STAFF_OPENID", user_openid: "STAFF_OPENID" },
+      },
+    });
+    const overviewMsg = sent.slice(beforeOverview).find((m) => m.body?.msg_type === 2);
+    expect(overviewMsg?.body.markdown.content).toContain("### 👤 玩家概览 · Arcade");
+    expect(overviewMsg?.body.markdown.content).toContain("不在店");
+    expect(overviewMsg?.body.markdown.content).toContain("25 猫粮");
+    expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
+    expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/del p-guest "));
+    // Row 0 has offline staff actions including `/login p-guest` and URL button to merchant drawer.
+    const row0Btns = overviewMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(row0Btns.some((b: any) => b.action.data === "cmd:/login p-guest")).toBe(true);
+    expect(row0Btns.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
+
+    // 2. Staff `/events` includes `checkout.refused` + `checkout.settled` (in yuan: 15 猫粮) + filter buttons + playerId links.
+    const beforeEvents = sent.length;
+    await sendSigned({
+      op: 0,
+      id: "evt-staff-events-all",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_EVENTS_ALL",
+        group_openid: "GRP_ADMIN",
+        content: "/events",
+        author: { id: "STAFF_OPENID", member_openid: "STAFF_OPENID" },
+      },
+    });
+    const eventsAllMsg = sent.slice(beforeEvents).find((m) => m.body?.msg_type === 2);
+    expect(eventsAllMsg?.body.markdown.content).toContain("### 📋 近期动态 · Arcade");
+    expect(eventsAllMsg?.body.markdown.content).toContain("15 猫粮");
+    expect(eventsAllMsg?.body.markdown.content).toContain("余额不足");
+    expect(eventsAllMsg?.body.markdown.content).toContain(encodeURIComponent("/billing p-guest"));
+    const evRow0 = eventsAllMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(evRow0.map((b: any) => b.id)).toEqual(["ev_all", "ev_leave", "ev_refused", "ev_list"]);
+
+    // Filter `/events 异常` returns only refused events.
+    const beforeRefused = sent.length;
+    await sendSigned({
+      op: 0,
+      id: "evt-staff-events-refused",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_EVENTS_REFUSED",
+        group_openid: "GRP_ADMIN",
+        content: "/events 异常",
+        author: { id: "STAFF_OPENID", member_openid: "STAFF_OPENID" },
+      },
+    });
+    const eventsRefusedMsg = sent.slice(beforeRefused).find((m) => m.body?.msg_type === 2);
+    expect(eventsRefusedMsg?.body.markdown.content).toContain("异常 / 被拒绝");
+    expect(eventsRefusedMsg?.body.markdown.content).toContain("余额不足");
+    expect(eventsRefusedMsg?.body.markdown.content).not.toContain("15 猫粮");
+
+    // 3. Proactive broadcast attaches staff quick actions & buttons to admin group & staff DM, but NEVER to player group.
+    const beforeBroadcast = sent.length;
+    await deliverQqOfficialAnnouncements(env, "shop", {
+      key: "session.started",
+      resourceId: "res-1",
+      resourceName: "门口二维码",
+      player: {
+        playerId: "p-guest",
+        displayName: "路人昵称",
+        identities: [{ provider: "qqbot", subject: "GUEST_OPENID", names: { default: "路人昵称", "group:GRP_PLAYER": "玩家群名片" } }],
+      },
+      via: "page",
+      values: { plan: "基础方案" },
+    });
+    const broadcastMsgs = sent.slice(beforeBroadcast);
+    const adminGrpMsg = broadcastMsgs.find((m) => m.url.includes("/GRP_ADMIN/"));
+    const playerGrpMsg = broadcastMsgs.find((m) => m.url.includes("/GRP_PLAYER/"));
+    const staffDmMsg = broadcastMsgs.find((m) => m.url.includes("/STAFF_OPENID/"));
+
+    expect(adminGrpMsg?.body.markdown.content).toContain("店员快捷");
+    expect(adminGrpMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
+    expect(adminGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/logout p-guest")).toBe(true);
+    expect(staffDmMsg?.body.markdown.content).toContain("店员快捷");
+    expect(staffDmMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/billing p-guest")).toBe(true);
+    expect(playerGrpMsg?.body.markdown.content).toContain("**玩家群名片** (`p-guest`)");
+    expect(playerGrpMsg?.body.markdown.content).not.toContain("店员快捷");
+    expect(playerGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => String(b.action.data).includes("p-guest"))).toBe(false);
+
+    // 4. Player /wallet gets rich Markdown card, inline `/redeem` input hint, and player contextual buttons (including web CTA).
+    const beforeWallet = sent.length;
+    await sendSigned({
+      op: 0,
+      id: "evt-guest-wallet",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_GUEST_WALLET",
+        group_openid: "GRP_PLAYER",
+        content: "/wallet",
+        author: { id: "GUEST_OPENID", member_openid: "GUEST_OPENID" },
+      },
+    });
+    const guestWalletMsg = sent.slice(beforeWallet).find((m) => m.body?.msg_type === 2);
+    expect(guestWalletMsg?.body.markdown.content).toContain("### 💰 钱包余额 · Arcade");
+    expect(guestWalletMsg?.body.markdown.content).toContain(encodeURIComponent("/redeem "));
+    const walletRow0 = guestWalletMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(walletRow0.some((b: any) => b.id === "wal_billing")).toBe(true);
+    expect(walletRow0.some((b: any) => b.id === "wal_web" && b.action.type === 0)).toBe(true);
+
+    // 5. QqBotOpenApiClient strips URL buttons (type=0) first while preserving callback buttons (type=1).
+    const fbCalls: any[] = [];
+    const fbClient = new QqBotOpenApiClient({
+      appId: "55555555",
+      clientSecret: "secret-url-fb",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        if (url === "https://api.bot.qq.com/app/getAppAccessToken") {
+          return new Response(JSON.stringify({ access_token: "url-fb-tok", expires_in: 7200 }), { status: 200 });
+        }
+        fbCalls.push(body);
+        const hasUrlBtn = body?.keyboard?.content?.rows?.some((r: any) => r.buttons.some((b: any) => b.action.type === 0));
+        if (hasUrlBtn) {
+          return new Response(JSON.stringify({ code: 40034020, message: "url domain not whitelisted" }), { status: 400 });
+        }
+        return new Response(JSON.stringify({ id: "msg-url-fb-ok" }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    let fbSeq = 1;
+    const fbRes = await fbClient.sendRichGroupMessage("GRP_URL_FB", {
+      text: "fallback",
+      markdown: "### 标题\n> 内容 · [打开后台](https://prism.test/merchant/shop-code/players?player=p-1)",
+      keyboard: {
+        content: {
+          rows: [{
+            buttons: [
+              { id: "cb", render_data: { label: "查钱包", visited_label: "查钱包", style: 0 }, action: { type: 1, permission: { type: 2 }, data: "cmd:/wallet" } },
+              { id: "url", render_data: { label: "打开后台", visited_label: "打开后台", style: 1 }, action: { type: 0, permission: { type: 2 }, data: "https://prism.test/merchant/shop-code/players?player=p-1" } },
+            ],
+          }],
+        },
+      },
+      msgId: "MSG_URL_FB",
+      nextSeq: () => fbSeq++,
+    });
+    expect(fbRes.id).toBe("msg-url-fb-ok");
+    expect(fbCalls.length).toBe(2);
+    expect(fbCalls[1]!.keyboard.content.rows[0].buttons.map((b: any) => b.id)).toEqual(["cb"]);
+    expect(fbCalls[1]!.markdown.content).not.toContain("https://prism.test");
   });
 });
