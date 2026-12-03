@@ -3,10 +3,8 @@
  * Routes callback button interactions, lifecycle events (`lifecycle.ts`), and chat commands (`commands.ts`)
  * directly inside the Worker without invoking `ShopHub` Durable Object.
  */
-import { DEFAULT_IDENTITY_NAME_SCOPE, groupIdentityNameScope } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import { logger } from "../../log.js";
-import { recordChatNames } from "../player-names.js";
 import { QQ_BOT_PROVIDER, QqBotOpenApiClient, type QqFetchFn } from "./client.js";
 import {
   executeQqCommandAndReply,
@@ -156,20 +154,12 @@ async function handleMessageCommandEvent(options: {
     isPrivate,
     userOpenId,
     groupOpenId,
-    authorName: rawNickname || rawGroupCard,
+    authorNickname: rawNickname,
+    authorGroupCard: rawGroupCard,
     msgId,
     waitUntil,
     sendTypingIndicator: isPrivate,
   });
-
-  const scopedNames: Record<string, string> = {};
-  if (rawNickname) scopedNames[DEFAULT_IDENTITY_NAME_SCOPE] = rawNickname;
-  if (rawGroupCard && groupOpenId) scopedNames[groupIdentityNameScope(groupOpenId)] = rawGroupCard;
-  if (Object.keys(scopedNames).length) {
-    const persistNames = recordChatNames(env, loaded.shopId, [{ provider: QQ_BOT_PROVIDER, subject: userOpenId, names: scopedNames }]).catch(() => {});
-    if (waitUntil) defer(persistNames);
-    else await persistNames;
-  }
 }
 
 /**

@@ -12,12 +12,15 @@
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import {
+  DEFAULT_IDENTITY_NAME_SCOPE,
   PrismDomainError,
   addCents,
   botCommandDisplayLabel,
   botMessage,
   canonicalBotCommand,
   centsOf,
+  chatName,
+  groupIdentityNameScope,
   isZeroCents,
   renderBotReplyTemplate,
   resolveBotCommand,
@@ -29,6 +32,7 @@ import type { Env, PrismAppDependencies, TenantShop } from "../bindings.js";
 import { jsonError } from "../http.js";
 import { domainErrorStatus } from "../http-errors.js";
 import type { ChatIdentity } from "../durable-objects/shop-hub-bot.js";
+import { recordChatNames, type ChatName } from "./player-names.js";
 import { confirmBinding } from "../routes/shops/binding.js";
 import { tableState, moveTable } from "../routes/platform/table.js";
 import { loadScannedResource } from "../routes/platform/resource-ticket.js";
@@ -459,6 +463,7 @@ const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
 export const botCommands: Record<string, BotCommand> = {
   bind: {
     async run(ctx, [code]) {
+      const bindDisplayName = ctx.from.nickname || ctx.from.name;
       await confirmBinding(
         runtime(ctx),
         ctx.shop,
@@ -467,7 +472,7 @@ export const botCommands: Record<string, BotCommand> = {
           code,
           provider: ctx.from.provider,
           subject: ctx.from.subject,
-          ...(ctx.from.name ? { displayName: ctx.from.name } : {}),
+          ...(bindDisplayName ? { displayName: bindDisplayName } : {}),
         },
         "integration",
       );
@@ -994,6 +999,70 @@ async function resolveStaffPlayerRef(
   return { playerId: row.id, displayName: row.displayName || row.id };
 }
 
+function extractChannelGroupId(channel: string, provider: string): string | null {
+  const trimmed = channel.trim();
+  if (!trimmed || trimmed.startsWith("private:")) return null;
+  const prefix = `${provider}:`;
+  const rest = trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+  if (!rest || rest.startsWith("private:")) return null;
+  return rest;
+}
+
+/**
+ * Extract observed chat names from an incoming bot command's sender (`from`) and
+ * optional mentioned target (`target`) for the current channel.
+ *
+ * - `nickname` (or legacy `name` when distinct from `subject`) -> `default` scope
+ * - `groupCard` (when in a group channel) -> `group:<groupId>` scope
+ */
+export function extractCommandChatNames(
+  channel: string,
+  from: ChatIdentity,
+  target?: ChatIdentity | null,
+): ChatName[] {
+  const out: ChatName[] = [];
+  const collect = (identity: ChatIdentity | null | undefined) => {
+    if (!identity) return;
+    const names: Record<string, string> = {};
+    const explicitNick = chatName(identity.nickname);
+    const legacyName = chatName(identity.name);
+    const defaultNick = explicitNick ?? (legacyName && legacyName !== identity.subject ? legacyName : null);
+    if (defaultNick) names[DEFAULT_IDENTITY_NAME_SCOPE] = defaultNick;
+    const card = chatName(identity.groupCard);
+    const groupId = card ? extractChannelGroupId(channel, identity.provider) : null;
+    if (card && groupId) names[groupIdentityNameScope(groupId)] = card;
+    if (Object.keys(names).length) {
+      out.push({ provider: identity.provider, subject: identity.subject, names });
+    }
+  };
+  collect(from);
+  collect(target);
+  return out;
+}
+
+/** Persist any sender/target names observed on a bot command without blocking Worker replies when `waitUntil` is provided. */
+export async function recordCommandChatNames(
+  env: Env,
+  shopId: string,
+  channel: string,
+  from: ChatIdentity,
+  target?: ChatIdentity | null,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<void> {
+  const entries = extractCommandChatNames(channel, from, target);
+  if (!entries.length) return;
+  const work = recordChatNames(env, shopId, entries).catch((error) => {
+    log.warn("failed to persist observed bot command chat names", {
+      event: "bot_command_names_persist_failed",
+      shopId,
+      channel,
+      error,
+    });
+  });
+  if (waitUntil) waitUntil(work);
+  else await work;
+}
+
 /** `runBotCommand`, also saying how the command ended. */
 export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: Say[]; outcome: BotCommandOutcome }> {
   const replyTarget = resolveBotReplyTarget(input.bot.config, input.channel, input.from.provider);
@@ -1083,6 +1152,8 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
       says: answer(ctx, "error", errorReply(input.name, effectiveArgs, refusal, checkInUrl)),
       outcome: refusal.status >= 500 ? { status: "failed", code: refusal.code } : { status: "refused", code: refusal.code },
     };
+  } finally {
+    await recordCommandChatNames(input.env, input.shop.id, input.channel, input.from, input.target, input.waitUntil);
   }
 }
 

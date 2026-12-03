@@ -158,11 +158,11 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(parseQqCommandText("<@!9999> /入场")).toEqual({ name: "login", args: [] });
     expect(parseQqCommandText("/ADD 10 20", [
       { id: "bot-id", is_you: true },
-      { id: "user-2", member_openid: "OPENID_TARGET", member_nickname: "小红" },
+      { id: "user-2", member_openid: "OPENID_TARGET", username: "小红全局", member_nickname: "小红" },
     ])).toEqual({
       name: "add",
       args: ["10", "20"],
-      target: { provider: "qqbot", subject: "OPENID_TARGET", name: "小红" },
+      target: { provider: "qqbot", subject: "OPENID_TARGET", name: "小红全局", nickname: "小红全局", groupCard: "小红" },
     });
     expect(parseQqCommandText("普通聊天内容")).toBeNull();
 

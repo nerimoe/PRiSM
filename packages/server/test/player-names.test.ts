@@ -14,6 +14,7 @@ import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/loca
 import { getOrCreateShopDependencies } from "../src/middleware/tenant.js";
 import { runBotCommand } from "../src/resources/bot-commands.js";
 import { capabilities } from "../src/resources/capabilities/catalog.js";
+import { extractCommandChatNames, recordCommandChatNames } from "../src/resources/bot-commands.js";
 import { chatNames, listShopIdentityNameSources, recordChatNames } from "../src/resources/player-names.js";
 import { listAccountPlatformIdentities } from "../src/resources/platform-identities.js";
 import { withPrismAccountIdentities } from "../src/routes/shops/shop-player-identities.js";
@@ -353,6 +354,44 @@ describe("what chat platforms call a shop's players", () => {
     expect(
       defaultName({ playerId: "p-empty", identities: [] }),
     ).toBe("p-empty");
+    sqlite.close();
+  });
+
+  it("extracts and persists sender & target nickname/groupCard uniformly from incoming bot commands", async () => {
+    const { db, sqlite, player } = fixture();
+    player("p-staff", "p-staff", [["onebot", "100"]]);
+    player("p-target", "p-target", [["onebot", "200"]]);
+
+    // Protocol frame preserves structured nickname + groupCard on both `from` and `target`.
+    const parsed = parseBotFrame(JSON.stringify({
+      type: "command",
+      id: "cmd-1",
+      name: "wallet",
+      args: [],
+      channel: "onebot:999",
+      from: { provider: "onebot", subject: "100", nickname: "店员小王", groupCard: "店长-小王" },
+      target: { provider: "onebot", subject: "200", nickname: "玩家小李", groupCard: "音游小李" },
+    }));
+    expect(parsed?.type).toBe("command");
+    if (parsed?.type !== "command") throw new Error("expected command frame");
+
+    await recordCommandChatNames(nameEnv(db), SHOP, parsed.channel, parsed.from, parsed.target);
+
+    const staffRow = sqlite.query("SELECT names_json FROM player_identities WHERE shop_id = ? AND provider = 'onebot' AND subject = '100'").get(SHOP) as { names_json: string };
+    const targetRow = sqlite.query("SELECT names_json FROM player_identities WHERE shop_id = ? AND provider = 'onebot' AND subject = '200'").get(SHOP) as { names_json: string };
+    expect(JSON.parse(staffRow.names_json)).toEqual({ default: "店员小王", "group:999": "店长-小王" });
+    expect(JSON.parse(targetRow.names_json)).toEqual({ default: "玩家小李", "group:999": "音游小李" });
+
+    // Private channels keep `default` nickname only (never attach a group card) and ignore legacy `name === subject`.
+    expect(
+      extractCommandChatNames(
+        "onebot:private:100",
+        { provider: "onebot", subject: "100", nickname: "店员小王", groupCard: "不应写入" },
+        { provider: "onebot", subject: "200", name: "200" },
+      ),
+    ).toEqual([
+      { provider: "onebot", subject: "100", names: { default: "店员小王" } },
+    ]);
     sqlite.close();
   });
 });

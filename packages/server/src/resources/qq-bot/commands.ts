@@ -21,6 +21,7 @@ import {
   botCommands,
   botStaffId,
   judgeBotCommand,
+  recordCommandChatNames,
   type BotCommandOutcome,
   type StaffPlayerRef,
 } from "../bot-commands.js";
@@ -131,12 +132,16 @@ export function parseQqCommandText(
   const args = tokens.slice(1).filter((token) => !/^<@!?[^>]+>$/.test(token));
   const targetMention = mentions?.find((m) => !m.is_you && !m.bot && (m.member_openid || m.id));
   const targetSubject = targetMention?.member_openid || targetMention?.id;
-  const targetName = targetMention?.member_nickname || targetMention?.username;
+  const targetNickname = targetMention?.username?.trim() || undefined;
+  const targetGroupCard = targetMention?.member_nickname?.trim() || undefined;
+  const targetName = targetNickname || targetGroupCard;
   const target: ChatIdentity | undefined = targetSubject
     ? {
         provider: QQ_BOT_PROVIDER,
         subject: targetSubject,
         ...(targetName ? { name: targetName } : {}),
+        ...(targetNickname ? { nickname: targetNickname } : {}),
+        ...(targetGroupCard ? { groupCard: targetGroupCard } : {}),
       }
     : undefined;
 
@@ -397,19 +402,27 @@ export async function executeQqCommandAndReply(input: {
   isPrivate: boolean;
   userOpenId: string;
   groupOpenId: string;
-  authorName?: string;
+  authorNickname?: string;
+  authorGroupCard?: string;
   msgId?: string;
   eventId?: string;
   waitUntil?: (promise: Promise<unknown>) => void;
   sendTypingIndicator?: boolean;
 }): Promise<void> {
-  const { env, loaded, client, parsed, isPrivate, userOpenId, groupOpenId, authorName, msgId, eventId } = input;
+  const { env, loaded, client, parsed, isPrivate, userOpenId, groupOpenId, authorNickname, authorGroupCard, msgId, eventId } = input;
   const observedGroups = !isPrivate ? await readQqBotGroupsState(env.DB, loaded.shopId, loaded.bot.id) : [];
   const mergedGroups = !isPrivate ? mergeQqKnownGroups(loaded.qqOfficial.knownGroups, observedGroups) : [];
   const currentGroup = !isPrivate ? mergedGroups.find((g) => g.groupOpenId === groupOpenId) : undefined;
   const groupName = currentGroup?.name?.trim() || undefined;
 
-  const from: ChatIdentity = { provider: QQ_BOT_PROVIDER, subject: userOpenId, ...(authorName ? { name: authorName } : {}) };
+  const authorFallbackName = authorNickname || authorGroupCard;
+  const from: ChatIdentity = {
+    provider: QQ_BOT_PROVIDER,
+    subject: userOpenId,
+    ...(authorFallbackName ? { name: authorFallbackName } : {}),
+    ...(authorNickname ? { nickname: authorNickname } : {}),
+    ...(authorGroupCard ? { groupCard: authorGroupCard } : {}),
+  };
   const channel = isPrivate ? `${QQ_BOT_PROVIDER}:private:${userOpenId}` : `${QQ_BOT_PROVIDER}:${groupOpenId}`;
   const shopRow = await readTenantShop(env.DB, loaded.shopId);
   if (!shopRow) return;
@@ -423,7 +436,8 @@ export async function executeQqCommandAndReply(input: {
     void client.sendPrivateInputNotify(userOpenId, { msgId, msgSeq: nextSeq(), inputSecond: 15 }).catch(() => {});
   }
 
-  const defer = input.waitUntil ?? ((p: Promise<unknown>) => { void p; });
+  const pending: Promise<unknown>[] = [];
+  const defer = input.waitUntil ?? ((p: Promise<unknown>) => { pending.push(p); });
   const origin: FactOrigin = {
     via: { channel: "bot", resourceId: loaded.bot.id },
     botChannel: channel,
@@ -449,12 +463,13 @@ export async function executeQqCommandAndReply(input: {
       env, loaded, client, shop, from, parsed, isPrivate, isStaffUser,
       staffCommandsEnabled: view.settings.staffCommands, groupOpenId, groupName, observedGroups, defer,
     }));
+    await recordCommandChatNames(env, loaded.shopId, channel, from, parsed.target, input.waitUntil);
   } else {
     try {
       const result = await fromOrigin(origin, () =>
         judgeBotCommand({
           env,
-          waitUntil: defer,
+          waitUntil: input.waitUntil ?? defer,
           shop,
           deps: withOrigin(getOrCreateShopDependencies(env.DB, shop, env.URL_ENCRYPTION_KEY, env), { db: env.DB, env, shopId: loaded.shopId }, origin),
           bot: loaded.bot,
@@ -512,4 +527,6 @@ export async function executeQqCommandAndReply(input: {
         error,
       }),
     );
+
+  if (pending.length) await Promise.allSettled(pending);
 }
