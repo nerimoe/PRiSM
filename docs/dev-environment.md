@@ -61,7 +61,7 @@ bun run check:platform
 
 - **配色与表面层次**：参考 Material 3 / Gemini 浅色与深色 tonal 层次（亮色画布 `#F8FAFD` + 无描边纯白 `16px` 圆角卡片与柔和阴影；暗色画布 `#13151A` + `#1E2025` 卡片），主选中态采用 `#D3E3FD` / `#0B57D0`（暗色 `#1E3A5F` / `#A8C7FA`），表单输入采用 tonal 填充并在聚焦时切为卡片底色与蓝色高亮边框。
 - **可折叠侧栏与移动端顶栏**：宽屏/横屏下（`lg` 及以上）无顶栏，所有状态与操作归入与画布同底色、无竖向分割线的左侧可折叠导航栏（状态持久化在 `localStorage` 的 `prism.admin.sidebarCollapsed`），侧栏底部统一收拢运行状态灯、中英文切换、店铺状态摘要、快捷入口与退出按钮；竖屏/窄屏下（`< lg`）显示紧凑吸顶顶栏（含菜单按钮、当前页面标题、中英文切换与运行状态灯）与滑出抽屉导航。
-- **统一控件原语**：[shared.tsx](../packages/prism-web/src/ui/merchant/shared.tsx) 与 [styles.css](../packages/prism-web/src/styles.css) 提供胶囊按钮（`button` / `primary` / `buttonSolid` / `buttonDanger` / `buttonQuiet`）、tonal 输入框、自定义 Material 3 开关（`.admin-switch`，用于单项布尔开关）、复选框（仅用于多选列表与危险确认）与单选框（作用域限定在 `.admin-shell` 与 `.admin-modal`，排除 `.sr-only` 自定义开关）、`28px` 圆角弹窗与无外框表格；仪表板、玩家、资源（含资源编辑弹窗侧栏与能力卡片）、计费、资产、历史与平台管理页统一使用胶囊导航、胶囊筛选与语义状态徽章。
+- **统一控件原语**：[shared.tsx](../packages/prism-web/src/ui/merchant/shared.tsx) 与 [styles.css](../packages/prism-web/src/styles.css) 提供胶囊按钮（`button` / `primary` / `buttonSolid` / `buttonDanger` / `buttonQuiet`）、胶囊分段按钮组（`.admin-segmented` / `.admin-seg-btn`）、tonal 输入框、自定义 Material 3 开关（`.admin-switch`，用于单项布尔开关）、复选框（仅用于多选列表与危险确认）与单选框（作用域限定在 `.admin-shell` 与 `.admin-modal`，排除 `.sr-only` 自定义开关）、`28px` 圆角弹窗与无外框表格；仪表板、玩家、资源（含资源编辑弹窗侧栏与能力卡片）、计费、资产、历史、设置与平台管理页统一使用胶囊导航、胶囊分段控制、胶囊筛选与语义状态徽章。
 
 ## 商户设置页
 

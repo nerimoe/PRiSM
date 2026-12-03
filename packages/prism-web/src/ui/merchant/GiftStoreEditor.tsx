@@ -475,7 +475,7 @@ export function GiftStoreEditor({
           {sortedOffers.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <div
-                className="inline-flex rounded-xl bg-ink/[0.05] p-0.5"
+                className="admin-segmented inline-flex"
                 role="group"
                 aria-label={t("筛选上架状态")}
               >
@@ -491,11 +491,7 @@ export function GiftStoreEditor({
                     type="button"
                     aria-pressed={statusFilter === value}
                     onClick={() => setStatusFilter(value)}
-                    className={`focus-ring rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                      statusFilter === value
-                        ? "bg-panel text-ink shadow-sm"
-                        : "text-ink/60 hover:text-ink"
-                    }`}
+                    className="focus-ring admin-seg-btn !px-3 !py-1 !text-xs"
                   >
                     {t(label)}
                   </button>

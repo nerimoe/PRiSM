@@ -1754,14 +1754,13 @@ export function HostFileManager({
       {!hasOverlay && (
         <>
           {/* Mobile pane switcher (< md) */}
-          <div className="grid grid-cols-2 gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1 md:hidden">
+          <div className="admin-segmented grid grid-cols-2 md:hidden">
             {(["left", "right"] as const).map((pane) => (
               <button
                 key={pane}
                 type="button"
-                className={`focus-ring truncate rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
-                  activePane === pane ? "bg-panel font-medium text-ink shadow-xs" : "text-ink/60"
-                }`}
+                aria-pressed={activePane === pane}
+                className="focus-ring admin-seg-btn truncate !px-2.5 !py-1.5 !text-xs"
                 onClick={() => setActivePane(pane)}
               >
                 {t(pane === "left" ? "左栏" : "右栏")} · {baseNameOf(panes[pane].path) || panes[pane].path}

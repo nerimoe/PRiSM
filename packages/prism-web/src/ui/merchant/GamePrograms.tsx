@@ -214,12 +214,10 @@ function Segments<Value extends string>({ options, value, onChange }: {
 }) {
   const { t } = useI18n();
   return (
-    <div className="inline-flex flex-wrap gap-1 justify-self-start rounded-xl border border-ink/10 bg-ink/[0.03] p-1">
+    <div className="admin-segmented inline-flex flex-wrap justify-self-start">
       {options.map(([one, label]) => (
         <button key={one} type="button" aria-pressed={value === one}
-          className={`focus-ring rounded-lg px-3.5 py-1.5 text-xs transition-colors ${
-            value === one ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"
-          }`}
+          className="focus-ring admin-seg-btn !px-3.5 !py-1.5 !text-xs"
           onClick={() => onChange(one)}>
           {t(label)}
         </button>

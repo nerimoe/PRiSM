@@ -440,7 +440,7 @@ function ConceptGallery({
           </p>
         </div>
         <div
-          className="flex flex-wrap gap-1 rounded-xl bg-ink/[0.04] p-1"
+          className="admin-segmented flex flex-wrap"
           role="tablist"
           aria-label={t("系统图解")}
         >
@@ -450,11 +450,7 @@ function ConceptGallery({
               type="button"
               role="tab"
               aria-selected={effectiveTab === key}
-              className={`focus-ring rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                effectiveTab === key
-                  ? "bg-panel text-ink shadow-sm"
-                  : "text-ink/60 hover:text-ink"
-              }`}
+              className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
               onClick={() => setTab(key)}
             >
               {t(label)}
@@ -472,7 +468,7 @@ function ConceptGallery({
                   {t("1. 计费组怎么用？以音游店「月宫」为例一步步看")}
                 </p>
                 <div
-                  className="flex flex-wrap gap-1 rounded-lg bg-ink/[0.04] p-1"
+                  className="admin-segmented flex flex-wrap"
                   role="tablist"
                   aria-label={t("开店分组示例")}
                 >
@@ -482,11 +478,7 @@ function ConceptGallery({
                       type="button"
                       role="tab"
                       aria-selected={activeExample[0] === key}
-                      className={`focus-ring rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                        activeExample[0] === key
-                          ? "bg-mint/15 text-mint"
-                          : "text-ink/60 hover:text-ink"
-                      }`}
+                      className="focus-ring admin-seg-btn !px-2.5 !py-1 !text-xs"
                       onClick={() => setExample(key)}
                     >
                       {t(label)}

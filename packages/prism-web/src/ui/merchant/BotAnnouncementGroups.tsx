@@ -127,15 +127,15 @@ export function BotAnnouncementGroups({
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
         {value.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1" role="tablist" aria-label={t("播报组")}>
+          <div className="admin-segmented flex flex-wrap items-center" role="tablist" aria-label={t("播报组")}>
             {value.map((one) => (
               <button key={one.id} type="button" role="tab" aria-selected={one.id === group?.id}
-                className={`focus-ring rounded-lg px-3 py-1.5 text-xs transition-colors ${one.id === group?.id ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"}`}
+                className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
                 onClick={() => setGroupId(one.id)}>{one.name}</button>
             ))}
           </div>
         )}
-        <button type="button" className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs border-dashed`} onClick={() => add(newGroup(value))}>
+        <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => add(newGroup(value))}>
           <Plus size={14} aria-hidden="true" />
           {t("新建播报组")}
         </button>
@@ -542,7 +542,7 @@ function ScheduleRuleEditor({
         <div className="grid gap-2">
           <span className="text-sm font-medium">{t("重复方式")}</span>
           <div
-            className="grid grid-cols-3 gap-1 rounded-xl border border-ink/10 bg-panel p-1"
+            className="admin-segmented grid grid-cols-3"
             role="radiogroup"
             aria-label={t("重复方式")}
           >
@@ -552,11 +552,7 @@ function ScheduleRuleEditor({
                 type="button"
                 role="radio"
                 aria-checked={mode === key}
-                className={`focus-ring rounded-lg px-3 py-1.5 text-sm transition-colors ${
-                  mode === key
-                    ? "bg-mint/[0.12] font-medium text-ink shadow-sm"
-                    : "text-ink/60 hover:text-ink"
-                }`}
+                className="focus-ring admin-seg-btn !py-1.5 !text-sm"
                 onClick={() => onChange(switchScheduleMode(rule, key, defaultDate))}
               >
                 {t(label)}

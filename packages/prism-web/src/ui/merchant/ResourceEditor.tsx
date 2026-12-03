@@ -975,7 +975,7 @@ export function ResourceEditor({
                   <div
                     role="group"
                     aria-label={t("感应距离覆盖")}
-                    className="grid min-h-10 grid-cols-4 gap-1 rounded-full bg-[var(--admin-surface-hi)] p-1"
+                    className="admin-segmented grid min-h-10 grid-cols-4"
                   >
                     {(
                       [
@@ -999,11 +999,7 @@ export function ResourceEditor({
                           key={String(preset.value)}
                           type="button"
                           aria-pressed={active}
-                          className={`focus-ring rounded-full px-1.5 py-1.5 text-xs font-medium transition-colors ${
-                            active
-                              ? "bg-[var(--admin-nav-on)] text-[var(--admin-nav-on-fg)]"
-                              : "text-[var(--admin-text-2)] hover:bg-[var(--admin-surface-press)] hover:text-[var(--admin-text)]"
-                          }`}
+                          className="focus-ring admin-seg-btn !px-1.5 !py-1.5 !text-xs"
                           onClick={() => setLocRssiThreshold(preset.value)}
                         >
                           {t(preset.label)}
@@ -2377,7 +2373,7 @@ function Segmented({
     <div className="grid gap-2">
       <span className="text-sm font-medium">{label}</span>
       <div
-        className="grid grid-cols-2 gap-1 rounded-full bg-[var(--admin-surface-hi)] p-1"
+        className="admin-segmented grid grid-cols-2"
         role="radiogroup"
         aria-label={label}
       >
@@ -2387,11 +2383,7 @@ function Segmented({
             type="button"
             role="radio"
             aria-checked={value === key}
-            className={`focus-ring rounded-full px-3 py-1.5 text-sm transition-colors ${
-              value === key
-                ? "bg-[var(--admin-nav-on)] font-medium text-[var(--admin-nav-on-fg)]"
-                : "text-[var(--admin-text-2)] hover:text-[var(--admin-text)]"
-            }`}
+            className="focus-ring admin-seg-btn !py-1.5 !text-sm"
             onClick={() => onChange(key)}
           >
             {text}

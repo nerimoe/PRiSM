@@ -82,12 +82,12 @@ export function BotReplyEditor({
     <section aria-label={t("命令回复")} className="grid gap-3">
       {onGroupsChange && (
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-ink/10 bg-ink/[0.03] p-1" role="tablist" aria-label={t("回复组")}>
+          <div className="admin-segmented flex flex-wrap items-center" role="tablist" aria-label={t("回复组")}>
             <button
               type="button"
               role="tab"
               aria-selected={!group}
-              className={`focus-ring rounded-lg px-3 py-1.5 text-xs transition-colors ${!group ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"}`}
+              className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
               onClick={() => setActiveTab("__default__")}
             >
               {t("默认模板")}
@@ -98,14 +98,14 @@ export function BotReplyEditor({
                 type="button"
                 role="tab"
                 aria-selected={one.id === group?.id}
-                className={`focus-ring rounded-lg px-3 py-1.5 text-xs transition-colors ${one.id === group?.id ? "bg-panel font-medium text-ink shadow-sm" : "text-ink/60 hover:text-ink"}`}
+                className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
                 onClick={() => setActiveTab(one.id)}
               >
                 {one.name}
               </button>
             ))}
           </div>
-          <button type="button" className={`${button} !min-h-8 !rounded-xl !px-3 !py-1 !text-xs`} onClick={() => addGroup(newReplyGroup(groups))}>
+          <button type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => addGroup(newReplyGroup(groups))}>
             {t("新建回复组")}
           </button>
         </div>

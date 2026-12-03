@@ -724,6 +724,42 @@ a.admin-kpi:hover {
   background: var(--admin-surface-press);
 }
 
+/* Unified Material 3 Segmented Controls */
+.admin-segmented {
+  background: var(--admin-surface-hi);
+  border-radius: var(--admin-r-pill);
+  padding: 3px;
+  gap: 2px;
+}
+.admin-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--admin-r-pill);
+  padding: 6px 14px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-weight: 450;
+  color: var(--admin-text-2);
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.admin-seg-btn:hover:not(:disabled) {
+  background: var(--admin-surface-press);
+  color: var(--admin-text);
+}
+.admin-seg-btn:is(
+  .is-active,
+  [aria-pressed="true"],
+  [aria-checked="true"],
+  [aria-selected="true"]
+) {
+  background: var(--admin-nav-on);
+  color: var(--admin-nav-on-fg);
+  font-weight: 500;
+}
+
 /* Unified Pill Tabs & Filter Chips */
 .admin-chip {
   display: inline-flex;
