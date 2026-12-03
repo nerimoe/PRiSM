@@ -788,7 +788,7 @@ function ReportArchiveAction({
   return (
     <div className="grid gap-1">
       <button
-        className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-sm`}
+        className={`${button} !min-h-8 !px-3.5 !py-1 !text-[13px]`}
         disabled={busy}
         onClick={() => void change()}
         title={t(

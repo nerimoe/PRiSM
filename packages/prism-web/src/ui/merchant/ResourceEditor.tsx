@@ -2227,7 +2227,7 @@ function EdgeTokenPanel({
             type="submit"
             name="intent"
             value={intent}
-            className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}
+            className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}
           >
             {t(rotateConfirmLabel)}
           </button>
@@ -2270,7 +2270,7 @@ function BotTokenPanel({
           label="轮换 Bot 凭据"
           warn="轮换后旧凭据立刻失效，正在用它的 Koishi 会断线，需要把新凭据重新填进去才能连上。"
         >
-          <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
+          <button type="submit" name="intent" value="rotate-bot" className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}>
             {t("确认轮换 Bot 凭据")}
           </button>
         </RotateTokenConfirm>
@@ -2318,7 +2318,7 @@ function DirectConnectPanel({
           label="轮换设备令牌"
           warn="轮换后机台上的旧令牌立即失效，机台会掉线，需要把新令牌重新写进 INI 并重启才能连上。"
         >
-          <button type="submit" name="intent" value="issue" className={`${primary} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs justify-self-start`}>
+          <button type="submit" name="intent" value="issue" className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs justify-self-start`}>
             {t("确认轮换设备令牌")}
           </button>
         </RotateTokenConfirm>

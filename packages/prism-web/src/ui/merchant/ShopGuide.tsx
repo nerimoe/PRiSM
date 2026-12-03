@@ -38,7 +38,7 @@ import { BillingExplainer } from "./BillingExplainer";
 import { GuideDiagram } from "./GuideDiagrams";
 import { IdentityPolicyPicker } from "./IdentityPolicyPicker";
 import { idlePath } from "./IdlePowerSettings";
-import { Modal, button, buttonQuiet, primary, useCopy, useMerchant } from "./shared";
+import { Modal, button, buttonQuiet, buttonSolid, primary, useCopy, useMerchant } from "./shared";
 import {
   identityPolicySettings,
   setupStatus,
@@ -235,7 +235,7 @@ export function ShopGuide() {
   return (
     <div className="grid gap-5">
       {/* Hero launchpad: progress, operating mode, and game-style tour entry */}
-      <section className="grid gap-4 rounded-2xl border border-mint/30 bg-panel p-5 shadow-soft">
+      <section className="admin-card grid gap-4 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -274,7 +274,7 @@ export function ShopGuide() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            className={`${button} tour-btn`}
+            className={buttonSolid}
             onClick={() => tour.start({ fromIncomplete: !status.complete })}
           >
             <Play size={16} aria-hidden="true" />
@@ -758,12 +758,12 @@ function StepCard({
   return (
     <li
       data-step={id}
-      className={`rounded-xl border bg-panel p-4 transition-colors ${next ? "border-mint/60 ring-1 ring-mint/15" : "border-ink/10"}`}
+      className={`admin-card p-4 transition-colors ${next ? "ring-2 ring-mint/30" : ""}`}
     >
       <div className="flex items-start gap-3.5">
         <span
           aria-hidden="true"
-          className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold ${done ? "bg-mint/15 text-mint" : next ? "bg-primary text-primary-foreground" : "bg-ink/5 text-ink/60"}`}
+          className={`grid size-7 shrink-0 place-items-center rounded-full text-xs font-semibold ${done ? "bg-mint/15 text-mint" : next ? "bg-[var(--admin-nav-on-fg)] text-[var(--admin-solid-fg)]" : "bg-ink/5 text-ink/60"}`}
         >
           {done ? <CheckCircle2 size={16} /> : index}
         </span>
@@ -781,8 +781,8 @@ function StepCard({
                 onClick={onGuide}
                 className={
                   next
-                    ? `${button} tour-btn !min-h-8 !rounded-lg !px-3 !py-1 !text-xs`
-                    : `${button} !min-h-8 !rounded-lg !border-tour/35 !px-2.5 !py-1 !text-xs text-tour hover:bg-tour/10`
+                    ? `${buttonSolid} !min-h-8 !px-3.5 !py-1 !text-xs`
+                    : `${primary} !min-h-8 !px-3 !py-1 !text-xs`
                 }
               >
                 <Compass size={13} aria-hidden="true" />
@@ -1089,7 +1089,7 @@ function PlatformSupport() {
         </code>
         <button
           type="button"
-          className={`${button} !min-h-8 !rounded-lg !px-2.5 !py-1 !text-xs`}
+          className={`${button} !min-h-8 !px-3 !py-1 !text-xs`}
           onClick={() => void copy(SUPPORT_QQ_GROUP)}
         >
           {copyState === "copied"

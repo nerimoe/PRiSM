@@ -62,7 +62,7 @@ type PurchaseChannel = { label: string; url: string };
 
 type ApiOffer = Omit<Offer, "enabled"> & { enabled: boolean | number };
 
-const compactBtn = `${button} !min-h-9 !rounded-xl !px-3 !py-1.5 !text-xs`;
+const compactBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-xs`;
 
 function normalizeOffers(raw: readonly ApiOffer[]): Offer[] {
   return sortStoreOffers(
@@ -745,23 +745,15 @@ export function GiftStoreEditor({
                       <div className="flex items-center justify-between gap-2 md:justify-end">
                         <span className="text-xs text-ink/50 md:hidden">{t("上架状态")}</span>
                         {canWrite ? (
-                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+                          <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs">
                             <input
                               type="checkbox"
                               role="switch"
-                              className="peer sr-only"
+                              className="admin-switch"
                               checked={offer.enabled}
                               disabled={busy}
                               aria-label={t("上架 {name}", { name: giftName })}
                               onChange={(e) => toggleEnabled(offer.presentId, e.target.checked)}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                                offer.enabled ? "bg-mint" : "bg-ink/20"
-                              } after:absolute after:left-0.5 after:top-0.5 after:size-4 after:rounded-full after:bg-white after:transition-transform ${
-                                offer.enabled ? "after:translate-x-4" : ""
-                              } peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-mint`}
                             />
                             <span
                               className={`min-w-[3rem] font-medium ${
@@ -1136,7 +1128,7 @@ function OfferEditorModal({
         </div>
 
         {/* Shelf toggle */}
-        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink/10 bg-ink/[0.02] px-3.5 py-3">
+        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-[var(--admin-bg)] px-3.5 py-3">
           <span className="min-w-0">
             <span className="block text-sm font-medium text-ink">{t("上架到自助商店")}</span>
             <span className="mt-0.5 block text-xs text-ink/55">
@@ -1146,17 +1138,9 @@ function OfferEditorModal({
           <input
             type="checkbox"
             role="switch"
-            className="peer sr-only"
+            className="admin-switch"
             checked={enabled}
             onChange={(e) => setEnabled(e.target.checked)}
-          />
-          <span
-            aria-hidden="true"
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-              enabled ? "bg-mint" : "bg-ink/20"
-            } after:absolute after:left-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:transition-transform ${
-              enabled ? "after:translate-x-5" : ""
-            } peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-mint`}
           />
         </label>
 

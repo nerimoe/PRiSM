@@ -151,6 +151,9 @@ input::placeholder {
   --color-on-primary: var(--admin-solid-fg);
   --color-coral: var(--admin-fail);
   --color-warning: var(--admin-warn);
+  --color-tour: #6750a4;
+  --color-tour-fill: #6750a4;
+  --color-tour-glow: #7c5dfa;
   --shadow-soft: var(--admin-shadow);
 
   font-family: var(--admin-sans);
@@ -177,7 +180,7 @@ input::placeholder {
     --admin-nav-on-hover: #264975;
     --admin-nav-on-fg: #a8c7fa;
     --admin-solid-fg: #062e6f;
-    --admin-solid-hover: #3367d6;
+    --admin-solid-hover: #c2d8fa;
 
     --admin-text: #e8eaed;
     --admin-text-2: #c4c7c5;
@@ -204,6 +207,9 @@ input::placeholder {
     --color-on-primary: #ffffff;
     --color-coral: var(--admin-fail);
     --color-warning: var(--admin-warn);
+    --color-tour: #d0bcff;
+    --color-tour-fill: #7c5dfa;
+    --color-tour-glow: #a78bfa;
     --shadow-soft: var(--admin-shadow);
   }
 }
@@ -629,7 +635,7 @@ a.admin-kpi:hover {
 /* Harmonize existing .bg-panel cards across all 90+ merchant sub-components so
    no subpage looks like a bordered gray box against the Gemini canvas. */
 .admin-shell
-  :is(section, article, form, div).bg-panel.border:not(.border-dashed):not(
+  :is(section, article, form, div, details).bg-panel.border:not(.border-dashed):not(
     .border-coral\/30
   ):not(.border-coral\/35):not(.border-mint\/30):not(.border-mint\/40):not(
     .border-amber-500\/25
@@ -639,7 +645,7 @@ a.admin-kpi:hover {
   border-radius: var(--admin-r-card);
 }
 /* Inside modals, nested cards sit on white so they switch to subtle tonal surface. */
-.admin-modal :is(section, article, form, div).bg-panel.border:not(.border-dashed) {
+.admin-modal :is(section, article, form, div, details).bg-panel.border:not(.border-dashed) {
   background: var(--admin-bg);
   border-color: var(--admin-outline-soft);
   box-shadow: none;
@@ -2143,6 +2149,17 @@ button.credential-row:not(:disabled):active {
 }
 .tour-btn:hover:not(:disabled) {
   filter: brightness(1.06);
+}
+.admin-shell .tour-btn,
+.admin-modal .tour-btn {
+  background: var(--admin-nav-on-fg);
+  color: var(--admin-solid-fg);
+  border-color: transparent;
+}
+.admin-shell .tour-btn:hover:not(:disabled),
+.admin-modal .tour-btn:hover:not(:disabled) {
+  background: var(--admin-solid-hover);
+  filter: none;
 }
 @keyframes tour-ring-pulse {
   0%,

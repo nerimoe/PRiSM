@@ -76,7 +76,7 @@ export function BotReplyEditor({
     botMessage(definition.text),
     definition.samples,
   );
-  const presetBtn = `${button} !min-h-8 !rounded-lg !px-3 !py-1 !text-xs`;
+  const presetBtn = `${button} !min-h-8 !px-3 !py-1 !text-xs`;
   const paneScroll = "sm:max-h-[calc(90dvh-14rem)] sm:overflow-y-auto";
   return (
     <section aria-label={t("命令回复")} className="grid gap-3">
@@ -123,14 +123,14 @@ export function BotReplyEditor({
           <div className="flex flex-wrap items-end gap-2">
             <button
               type="button"
-              className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs`}
+              className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
               onClick={() => addGroup({ ...structuredClone(group), id: newReplyGroup(groups).id, name: `${group.name}（副本）` })}
             >
               {t("复制")}
             </button>
             <button
               type="button"
-              className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs border-coral/25 text-coral hover:bg-coral/5`}
+              className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs border-coral/25 text-coral hover:bg-coral/5`}
               onClick={() => {
                 if (!onGroupsChange) return;
                 const rest = groups.filter((one) => one.id !== group.id);
@@ -219,7 +219,7 @@ export function BotReplyEditor({
         <div className={`grid min-w-0 content-start gap-3.5 bg-ink/[0.01] p-4 ${paneScroll}`}>
           <div className="grid gap-1.5">
             <span className="text-xs font-medium text-ink/55">{t("回复场景")}</span>
-            <div role="tablist" aria-label={t("回复场景")} className="flex flex-wrap gap-1.5">
+            <div role="tablist" aria-label={t("回复场景")} className="admin-segmented inline-flex flex-wrap items-center">
               {choices.map(item => {
                 const active = item.key === definition.key;
                 const sceneCustom = !!activeTemplates[item.key]?.trim();
@@ -230,11 +230,7 @@ export function BotReplyEditor({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setScene(item.key)}
-                    className={`focus-ring inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
-                      active
-                        ? "border-mint bg-mint/[0.10] font-semibold text-ink"
-                        : "border-ink/10 bg-panel text-ink/70 hover:bg-ink/[0.03] hover:text-ink"
-                    }`}
+                    className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
                   >
                     <span>{t(item.label)}</span>
                     {sceneCustom && <span className="size-1.5 rounded-full bg-mint" aria-hidden="true" />}

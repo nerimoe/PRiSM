@@ -29,7 +29,7 @@ export function GamePrograms({ programs, onChange, onRemoved }: {
         <span className="text-sm font-medium">{t("可切换的游戏")}</span>
         <button
           type="button"
-          className={`${button} !min-h-9 !rounded-xl !px-3.5 !py-1.5 !text-xs border-dashed`}
+          className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
           onClick={() => { onChange([...programs, { name: newProgramName(), title: "", path: "" }]); setOpen(programs.length); }}
         >
           <Plus size={14} aria-hidden="true" />
@@ -122,7 +122,7 @@ function Editor({ program, groups, onChange, onRemove }: {
           </span>
           <button
             type="button"
-            className={`${buttonQuiet} !min-h-8 !rounded-lg !px-2.5 !text-xs`}
+            className={`${buttonQuiet} !min-h-8 !px-2.5 !text-xs`}
             disabled={(program.dataDirs?.length ?? 0) >= 16}
             onClick={() => onChange({ ...program, dataDirs: [...(program.dataDirs ?? []), ""] })}
           >

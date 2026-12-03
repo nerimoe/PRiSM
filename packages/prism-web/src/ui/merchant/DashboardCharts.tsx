@@ -781,7 +781,7 @@ export function TopDevicesCard({
         </div>
         <Link
           to={`/merchant/${segment(shopCode)}/resources`}
-          className="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-mint hover:bg-mint/10"
+          className="focus-ring inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-mint hover:bg-mint/10"
         >
           <Activity size={13} aria-hidden="true" />
           {t("全部资源")}

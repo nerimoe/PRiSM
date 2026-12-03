@@ -577,7 +577,7 @@ export function PricingPage() {
             <span className="flex-1" />
             <button
               type="button"
-              className="focus-ring inline-flex min-h-8 items-center rounded-lg px-2.5 text-xs font-medium text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink disabled:opacity-50"
+              className="focus-ring inline-flex min-h-8 items-center rounded-full px-3 text-xs font-medium text-[var(--admin-muted)] transition-colors hover:bg-[var(--admin-surface-press)] hover:text-[var(--admin-text)] disabled:opacity-50"
               disabled={busy}
               onClick={discardDraft}
             >
@@ -585,7 +585,7 @@ export function PricingPage() {
             </button>
             <button
               type="button"
-              className="focus-ring inline-flex min-h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs`}
               disabled={busy || Boolean(edit)}
               title={edit ? t("请先完成当前方案的编辑") : undefined}
               onClick={commitDraft}
@@ -602,7 +602,7 @@ export function PricingPage() {
           <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(17rem,21rem)_minmax(0,1fr)] lg:divide-x lg:divide-[var(--admin-outline-soft)]">
             <div className="flex min-h-0 flex-col border-b border-[var(--admin-outline-soft)] lg:border-b-0">
               <div className="shrink-0 border-b border-[var(--admin-outline-soft)] p-2.5">
-                <div className="grid grid-cols-2 gap-1.5" role="tablist" aria-label={t("计费计划")}>
+                <div className="admin-segmented grid grid-cols-2" role="tablist" aria-label={t("计费计划")}>
                   {([["plans", "方案", rows.length], ["bindings", "资源计费", Object.keys(bindings?.groups ?? {}).length]] as const).map(([key, label, count]) => (
                     <button
                       key={key}
@@ -610,9 +610,7 @@ export function PricingPage() {
                       role="tab"
                       data-tour={key === "plans" ? "pricing-tab-plans" : "pricing-tab-bindings"}
                       aria-selected={tab === key}
-                      className={`focus-ring admin-chip justify-center !py-1.5 !text-[13px] ${
-                        tab === key ? "is-active" : ""
-                      }`}
+                      className="focus-ring admin-seg-btn justify-center !py-1.5 !text-[13px]"
                       onClick={() => leaveEditor(() => {
                         setTab(key);
                         if (pick?.kind === "simulator") setPick(null);

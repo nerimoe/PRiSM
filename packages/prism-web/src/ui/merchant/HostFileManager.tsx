@@ -863,7 +863,7 @@ export function HostFileManager({
               />
               <button
                 type="button"
-                className={`${primary} !min-h-7 !rounded-lg !px-2.5 !py-0.5 !text-[11px]`}
+                className={`${primary} !min-h-7 !px-3 !py-0.5 !text-[11px]`}
                 disabled={!newDirName.trim() || !!busy}
                 onClick={() => void createDirectory(pane)}
               >
@@ -1213,7 +1213,7 @@ export function HostFileManager({
             {arcAwaitingConfirm && (
               <button
                 type="button"
-                className={`${primary} !min-h-7 !rounded-lg !px-2.5 !py-1 !text-[11px]`}
+                className={`${primary} !min-h-7 !px-3 !py-1 !text-[11px]`}
                 onClick={() => {
                   setArcForm(null);
                   setMoving(null);
@@ -1278,7 +1278,7 @@ export function HostFileManager({
             </div>
             <button
               type="button"
-              className={`${primary} !min-h-7 !rounded-lg !px-2.5 !py-1 !text-xs`}
+              className={`${primary} !min-h-7 !px-3 !py-1 !text-xs`}
               disabled={disabled || offline || !!busy || !openFile.dirty}
               onClick={() => void saveOpenFile()}
             >
@@ -1305,12 +1305,11 @@ export function HostFileManager({
                 <ArrowLeft size={13} aria-hidden="true" />
                 {t("返回")}
               </button>
-              <div className="inline-flex items-center gap-1 rounded-lg border border-ink/10 bg-ink/[0.03] p-0.5">
+              <div className="admin-segmented inline-flex items-center">
                 <button
                   type="button"
-                  className={`focus-ring inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors ${
-                    arcForm.smart ? "bg-panel font-medium text-ink shadow-xs" : "text-ink/60 hover:text-ink"
-                  }`}
+                  aria-pressed={arcForm.smart}
+                  className="focus-ring admin-seg-btn !px-2.5 !py-1 !text-xs"
                   onClick={() =>
                     setArcForm({
                       ...arcForm,
@@ -1324,9 +1323,8 @@ export function HostFileManager({
                 </button>
                 <button
                   type="button"
-                  className={`focus-ring inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors ${
-                    !arcForm.smart ? "bg-panel font-medium text-ink shadow-xs" : "text-ink/60 hover:text-ink"
-                  }`}
+                  aria-pressed={!arcForm.smart}
+                  className="focus-ring admin-seg-btn !px-2.5 !py-1 !text-xs"
                   onClick={() =>
                     setArcForm({
                       ...arcForm,
@@ -1457,7 +1455,7 @@ export function HostFileManager({
             </div>
             <button
               type="button"
-              className={`${primary} !min-h-8 !rounded-lg !px-3.5 !py-1.5 !text-xs`}
+              className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs`}
               disabled={
                 disabled ||
                 offline ||
@@ -1641,7 +1639,7 @@ export function HostFileManager({
             </div>
             <button
               type="button"
-              className={`${primary} !min-h-8 !rounded-lg !px-3.5 !py-1.5 !text-xs`}
+              className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs`}
               disabled={
                 disabled ||
                 offline ||
@@ -1739,7 +1737,7 @@ export function HostFileManager({
             </label>
             <button
               type="button"
-              className={`${primary} !min-h-8 !rounded-lg !px-3.5 !py-1.5 !text-xs`}
+              className={`${primary} !min-h-8 !px-3.5 !py-1 !text-xs`}
               disabled={disabled || offline || !!busy || !moving.destDir.trim()}
               onClick={() => void moveEntryToDir(moving.entry, moving.destDir, moving.overwrite)}
             >
