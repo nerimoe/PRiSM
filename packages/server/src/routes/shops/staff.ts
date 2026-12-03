@@ -47,6 +47,7 @@ import { getShop, getShopDeps } from "../../middleware/tenant.js";
 import { runPlayerOperation } from "./player-operation.js";
 import { listShopOperationEvents } from "../../events/operation-history.js";
 import { listShopOrders, markShopOrder } from "../../resources/orders.js";
+import { listShopIdentityNameSources } from "../../resources/player-names.js";
 import { withPrismAccountIdentities } from "./shop-player-identities.js";
 import {
   toGrantAssetsView,
@@ -1093,8 +1094,13 @@ staffRouter.post("/resources/:resourceId/stock", async (c) => {
 
 staffRouter.get("/settings", async (c) => {
   // This settings DTO contains HA / TTLock access tokens and Hinata passwords.
-  await requireShopOwner(c, getShop(c), "Owner principal required.");
-  return c.json({ settings: await getShopDeps(c).staffSettingsCommands.getSettings() });
+  const shop = getShop(c);
+  await requireShopOwner(c, shop, "Owner principal required.");
+  const [settings, identityNameSources] = await Promise.all([
+    getShopDeps(c).staffSettingsCommands.getSettings(),
+    listShopIdentityNameSources(c.env.DB, shop.id),
+  ]);
+  return c.json({ settings, identityNameSources });
 });
 staffRouter.put("/settings", async (c) => {
   const principal = await requireShopOwner(c, getShop(c), "Owner principal required.", { ensureStaffRow: true });

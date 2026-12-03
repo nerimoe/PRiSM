@@ -428,6 +428,8 @@ export type Player = {
   paymentMode?: "cashier";
   id: string;
   displayName: string;
+  /** Dynamically referenced display name resolved by the shop's `player.display_name_rule`. */
+  defaultName?: string;
   walletTotal: number;
   status: string;
   activeSessionId: string | null;
@@ -473,6 +475,8 @@ export type LivePlayer = {
   identities?: { provider: string; subject: string; names?: Record<string, string>; displayName?: string }[];
   playerId: string;
   displayName: string;
+  /** Dynamically referenced display name resolved by the shop's `player.display_name_rule`. */
+  defaultName?: string;
   walletTotal: number;
   stayDurationMinutes: number;
   estimatedTotal: number | null;

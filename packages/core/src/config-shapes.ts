@@ -129,6 +129,13 @@ export const settingRules = {
   },
   "player.registration": { log: "show", fields: { defaultPresentId: show } },
   "player.privacy": { log: "show", fields: { enabled: show } },
+  "player.display_name_rule": {
+    log: "show",
+    fields: {
+      sources: { log: "show", each: { provider: show, scope: show } },
+      fallbackToNickname: show,
+    },
+  },
   "cashier.settings": { log: "show", fields: { enabled: show, resourceId: show } },
   "reports.settings": { log: "show", fields: { stayCapHours: show } },
   "ai.model": { log: "show", fields: { endpoint: show, model: show, apiKey: mask, maxTokens: show, contextWindow: show } },

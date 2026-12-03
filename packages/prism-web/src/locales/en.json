@@ -4418,5 +4418,19 @@
   "查看店铺内各小卖铺每件商品的当前剩余数量、不限量或已售罄状态；可附带小卖铺名称筛选。": "View remaining stock, unlimited, or sold-out status for each item across shop kiosks; optionally filter by kiosk name.",
   "店员小卖铺补货": "Restock kiosk items (staff)",
   "仅限有写权限的店员使用。为指定小卖铺计数商品增加库存数量，操作会记入店铺审计日志。": "Staff with write permission only. Adds inventory to a tracked kiosk product and logs the change.",
-  "??": "Commands"
+  "??": "Commands",
+  "后台玩家默认名称规则": "Default player display name rule",
+  "玩家唯一识别代号始终为 PRiSM ID；后台展示的默认名称不保存静态副本，而是按以下优先级动态引用对应身份下的群名片或昵称。": "A player's canonical identifier is always their PRiSM ID. The merchant display name does not store a static copy—it dynamically references identity group cards or nicknames in the priority order below.",
+  "保存默认名称规则": "Save display name rule",
+  "未指定优先来源：默认直接引用已绑定身份的全局昵称（或可用别名），无名称时显示 PRiSM ID。": "No priority source configured: references bound identity global nickname (or any available name), falling back to PRiSM ID.",
+  "任意平台": "Any platform",
+  "QQ 官方机器人 (qqbot)": "QQ Official Bot (qqbot)",
+  "全局昵称": "Global nickname",
+  "任意可用名称": "Any available name",
+  "选择已发现的平台与群名片来源…": "Select a discovered platform & group card source…",
+  "添加来源": "Add source",
+  "作用域（如 group:<群号> 或 default）": "Scope (e.g. group:<groupId> or default)",
+  "添加自定义": "Add custom",
+  "未命中上述来源时回退到身份昵称": "Fall back to identity nickname when sources miss",
+  "优先回退到规则内平台的全局昵称（default），再回退到其他已绑定平台昵称，均无名称时显示 PRiSM ID。": "Falls back to the global nickname (default) on configured providers first, then other bound identities, and finally the PRiSM ID."
 }

@@ -1,3 +1,9 @@
+import {
+  DEFAULT_IDENTITY_NAME_SCOPE,
+  DEFAULT_PLAYER_DISPLAY_NAME_RULE,
+  type PlayerDisplayNameRule,
+  type PlayerDisplayNameSource,
+} from "@prism/core";
 import { ModelSettings } from "./ModelSettings";
 import { IdlePowerSettings } from "./IdlePowerSettings";
 import { LocationSettings } from "./LocationSettings";
@@ -25,11 +31,18 @@ import {
   useStaffApi,
 } from "./shared";
 
+type IdentityNameSourceOption = {
+  provider: string;
+  scope: string;
+  label?: string;
+};
+
 type Settings = {
   store: { name: string; timeZone: string };
   operations: { coinCooldownMs: number };
   registration: { defaultPresentId: string | null };
   privacyModeEnabled?: boolean;
+  playerDisplayNameRule?: PlayerDisplayNameRule;
   homeAssistantConnection: { url: string; token: string };
   ttLockConnection?: {
     baseUrl: string;
@@ -128,9 +141,10 @@ export function SettingsPage({
   const [params] = useSearchParams();
   const group =
     visibleGroups.find((item) => item.id === params.get("group")) ?? visibleGroups[0];
-  const settings = useResource<{ settings: Settings }>(
-    owner ? "settings" : null,
-  );
+  const settings = useResource<{
+    settings: Settings;
+    identityNameSources?: IdentityNameSourceOption[];
+  }>(owner ? "settings" : null);
   const deviceSettings = useResource<{
     settings: Pick<Settings, "operations" | "ttLockConnection">;
   }>(canDevices ? "device-settings" : null);
@@ -239,6 +253,15 @@ export function SettingsPage({
                     enabled={!!settings.data.settings.privacyModeEnabled}
                     onSave={async (privacyModeEnabled) => {
                       await saveSettings({ privacyModeEnabled });
+                      window.dispatchEvent(new Event("prism-shop-settings"));
+                      saved("players");
+                    }}
+                  />
+                  <PlayerDisplayNameRuleSettings
+                    rule={settings.data.settings.playerDisplayNameRule ?? DEFAULT_PLAYER_DISPLAY_NAME_RULE}
+                    availableSources={settings.data.identityNameSources ?? []}
+                    onSave={async (playerDisplayNameRule) => {
+                      await saveSettings({ playerDisplayNameRule });
                       window.dispatchEvent(new Event("prism-shop-settings"));
                       saved("players");
                     }}
@@ -455,6 +478,223 @@ function PrivacyModeSettings({
             </span>
           </span>
         </label>
+      </ActionForm>
+    </section>
+  );
+}
+
+function formatSourceOptionLabel(
+  source: { provider: string; scope: string; label?: string },
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  const providerLabel =
+    source.provider === "*"
+      ? t("任意平台")
+      : source.provider === "qqbot"
+        ? t("QQ 官方机器人 (qqbot)")
+        : source.provider;
+  if (source.scope === DEFAULT_IDENTITY_NAME_SCOPE) {
+    return `${providerLabel} · ${t("全局昵称")} (default)`;
+  }
+  if (source.scope === "*") {
+    return `${providerLabel} · ${t("任意可用名称")} (*)`;
+  }
+  if (source.label) {
+    return `${providerLabel} · ${source.label} (${source.scope})`;
+  }
+  return `${providerLabel} · ${source.scope}`;
+}
+
+function PlayerDisplayNameRuleSettings({
+  rule,
+  availableSources,
+  onSave,
+}: {
+  rule: PlayerDisplayNameRule;
+  availableSources: IdentityNameSourceOption[];
+  onSave: (rule: PlayerDisplayNameRule) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [sources, setSources] = useState<PlayerDisplayNameSource[]>(rule.sources);
+  const [fallbackToNickname, setFallbackToNickname] = useState(rule.fallbackToNickname);
+  const [pickedKey, setPickedKey] = useState("");
+  const [customProvider, setCustomProvider] = useState("qqbot");
+  const [customScope, setCustomScope] = useState("");
+
+  useEffect(() => {
+    setSources(rule.sources);
+    setFallbackToNickname(rule.fallbackToNickname);
+  }, [rule]);
+
+  const labelByKey = new Map(
+    availableSources.map((item) => [`${item.provider}\u0000${item.scope}`, item.label]),
+  );
+  const selectedKeys = new Set(sources.map((s) => `${s.provider}\u0000${s.scope}`));
+  const remainingOptions = availableSources.filter(
+    (item) => !selectedKeys.has(`${item.provider}\u0000${item.scope}`),
+  );
+
+  const addSource = (provider: string, scope: string) => {
+    const cleanProvider = provider.trim().toLowerCase();
+    const cleanScope = scope.trim();
+    if (!cleanProvider || !cleanScope) return;
+    if (selectedKeys.has(`${cleanProvider}\u0000${cleanScope}`)) return;
+    setSources((prev) => [...prev, { provider: cleanProvider, scope: cleanScope }]);
+  };
+
+  const moveSource = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= sources.length) return;
+    setSources((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved!);
+      return next;
+    });
+  };
+
+  const removeSource = (index: number) => {
+    setSources((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  return (
+    <section className="rounded-xl border border-ink/10 bg-panel p-5">
+      <h4 className="mb-1.5 font-semibold">{t("后台玩家默认名称规则")}</h4>
+      <p className="mb-4 text-xs leading-relaxed text-ink/55">
+        {t("玩家唯一识别代号始终为 PRiSM ID；后台展示的默认名称不保存静态副本，而是按以下优先级动态引用对应身份下的群名片或昵称。")}
+      </p>
+      <ActionForm
+        label="保存默认名称规则"
+        done={() => {}}
+        submit={() => onSave({ sources, fallbackToNickname })}
+      >
+        <div className="grid gap-3">
+          {sources.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-ink/15 px-3 py-2.5 text-xs text-ink/55">
+              {t("未指定优先来源：默认直接引用已绑定身份的全局昵称（或可用别名），无名称时显示 PRiSM ID。")}
+            </p>
+          ) : (
+            <ol className="grid gap-2">
+              {sources.map((source, index) => {
+                const key = `${source.provider}\u0000${source.scope}`;
+                return (
+                  <li
+                    key={key}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-ink/10 bg-ink/[0.02] px-3 py-2 text-sm"
+                  >
+                    <span className="w-5 text-xs font-mono text-ink/45">{index + 1}.</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {formatSourceOptionLabel(
+                        { ...source, label: labelByKey.get(key) },
+                        t,
+                      )}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        className="rounded border border-ink/15 px-2 py-0.5 text-xs text-ink/70 hover:bg-ink/5 disabled:opacity-35"
+                        disabled={index === 0}
+                        onClick={() => moveSource(index, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-ink/15 px-2 py-0.5 text-xs text-ink/70 hover:bg-ink/5 disabled:opacity-35"
+                        disabled={index === sources.length - 1}
+                        onClick={() => moveSource(index, 1)}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-coral/30 px-2 py-0.5 text-xs text-coral hover:bg-coral/10"
+                        onClick={() => removeSource(index)}
+                      >
+                        {t("移除")}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+
+          {remainingOptions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className={`${input} min-w-[14rem] flex-1`}
+                value={pickedKey}
+                onChange={(e) => setPickedKey(e.target.value)}
+              >
+                <option value="">{t("选择已发现的平台与群名片来源…")}</option>
+                {remainingOptions.map((item) => {
+                  const key = `${item.provider}\u0000${item.scope}`;
+                  return (
+                    <option key={key} value={key}>
+                      {formatSourceOptionLabel(item, t)}
+                    </option>
+                  );
+                })}
+              </select>
+              <button
+                type="button"
+                className={button}
+                disabled={!pickedKey}
+                onClick={() => {
+                  const [provider, scope] = pickedKey.split("\u0000");
+                  if (provider && scope) {
+                    addSource(provider, scope);
+                    setPickedKey("");
+                  }
+                }}
+              >
+                {t("添加来源")}
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              className={`${input} w-36 font-mono text-xs`}
+              placeholder="provider (如 qqbot / onebot / *)"
+              value={customProvider}
+              onChange={(e) => setCustomProvider(e.target.value)}
+            />
+            <input
+              className={`${input} min-w-[12rem] flex-1 font-mono text-xs`}
+              placeholder={t("作用域（如 group:<群号> 或 default）")}
+              value={customScope}
+              onChange={(e) => setCustomScope(e.target.value)}
+            />
+            <button
+              type="button"
+              className={button}
+              disabled={!customProvider.trim() || !customScope.trim()}
+              onClick={() => {
+                addSource(customProvider, customScope);
+                setCustomScope("");
+              }}
+            >
+              {t("添加自定义")}
+            </button>
+          </div>
+
+          <label className="mt-1 flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-[var(--color-mint)]"
+              checked={fallbackToNickname}
+              onChange={(event) => setFallbackToNickname(event.target.checked)}
+            />
+            <span className="grid gap-1">
+              <span className="font-medium">{t("未命中上述来源时回退到身份昵称")}</span>
+              <span className="text-xs leading-relaxed text-ink/55">
+                {t("优先回退到规则内平台的全局昵称（default），再回退到其他已绑定平台昵称，均无名称时显示 PRiSM ID。")}
+              </span>
+            </span>
+          </label>
+        </div>
       </ActionForm>
     </section>
   );

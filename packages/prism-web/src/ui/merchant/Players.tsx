@@ -76,12 +76,12 @@ export function Players({ live = false }: { live?: boolean }) {
   const [bind, setBind] = useState(false);
   const [params, setParams] = useSearchParams();
   const players: Player[] | undefined = live ? onSite.data?.players.map(p => ({
-    id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, status: p.status, walletTotal: p.walletTotal,
+    id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, defaultName: p.defaultName, status: p.status, walletTotal: p.walletTotal,
     identities: p.identities, activeSessionId: p.sessions.find(s => !s.endedAt)?.id ?? null,
   })) : list.data?.players;
   const playerParam = params.get("player");
   const selected = players?.find(
-    (p) => p.id === playerParam || (!!playerParam && p.displayName === playerParam),
+    (p) => p.id === playerParam || (!!playerParam && (p.displayName === playerParam || p.defaultName === playerParam)),
   );
   const refresh = () => {
     list.reload();
@@ -89,7 +89,7 @@ export function Players({ live = false }: { live?: boolean }) {
   };
   const rows = players?.filter(
     (player) =>
-      `${player.displayName} ${player.identities?.map((i) => `${identityText(i)} ${i.provider}:${i.subject}`).join(" ")}`
+      `${player.id} ${player.defaultName ?? ""} ${player.displayName} ${player.identities?.map((i) => `${identityText(i)} ${i.provider}:${i.subject}`).join(" ")}`
         .toLowerCase()
         .includes(search.toLowerCase()),
   );

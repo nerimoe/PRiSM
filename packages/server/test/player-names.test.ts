@@ -2,15 +2,22 @@ import type { Env } from "../src/bindings.js";
 import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createD1Executor } from "@prism/adapter-d1";
-import { isPlaceholderPlayerName, parseIdentityNames, resolveIdentityName } from "@prism/core";
+import {
+  PLAYER_DISPLAY_NAME_RULE_KEY,
+  defaultName,
+  isPlaceholderPlayerName,
+  parseIdentityNames,
+  resolveIdentityName,
+} from "@prism/core";
 import { createSqlReadModels } from "@prism/storage-sql";
 import { sha256 } from "../src/crypto.js";
 import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/local-server.js";
 import { getOrCreateShopDependencies } from "../src/middleware/tenant.js";
 import { runBotCommand } from "../src/resources/bot-commands.js";
 import { capabilities } from "../src/resources/capabilities/catalog.js";
-import { chatNames, recordChatNames } from "../src/resources/player-names.js";
+import { chatNames, listShopIdentityNameSources, recordChatNames } from "../src/resources/player-names.js";
 import { listAccountPlatformIdentities } from "../src/resources/platform-identities.js";
+import { withPrismAccountIdentities } from "../src/routes/shops/shop-player-identities.js";
 import { validateRows } from "../src/routes/shops/data/shop-data-v2-format.js";
 import { parseBotFrame } from "../src/durable-objects/shop-hub-bot.js";
 import { eventPlayer } from "../src/resources/shop-events.js";
@@ -258,6 +265,97 @@ describe("what chat platforms call a shop's players", () => {
       created_at: now,
       names_json: null,
     });
+    sqlite.close();
+  });
+
+  it("parses multi-scope chatNames payloads and resolves dynamic defaultName by live reference", async () => {
+    // chatNames supports both legacy `name` and flat multi-scope `names` (for Koishi / future bots).
+    expect(chatNames([
+      { provider: "OneBot", subject: "100", name: "全局昵称", names: { "group:G1": "一群名片" } },
+      { provider: "onebot", subject: "100", names: { "group:G2": "二群名片" } },
+    ])).toEqual([
+      {
+        provider: "onebot",
+        subject: "100",
+        name: "全局昵称",
+        names: { "group:G1": "一群名片", "group:G2": "二群名片" },
+      },
+    ]);
+
+    const { sqlite, db, player } = fixture();
+    const now = "2026-01-01T00:00:00.000Z";
+    player("p-a", "p-a", [["qqbot", "QQ_A"], ["onebot", "OB_A"]]);
+    player("p-b", "p-b", [["qqbot", "QQ_B"]]);
+    player("p-c", "Player 99", [["qqbot", "QQ_C"]]);
+    await recordChatNames(nameEnv(db), SHOP, [
+      { provider: "qqbot", subject: "QQ_A", names: { default: "QQ昵称A", "group:GRP_MAIN": "主群名片A" } },
+      { provider: "onebot", subject: "OB_A", names: { default: "OneBot昵称A" } },
+      { provider: "qqbot", subject: "QQ_B", names: { default: "QQ昵称B", "group:GRP_OTHER": "副群名片B" } },
+    ]);
+
+    // Configure shop `player.display_name_rule`: prefer qqbot main group card -> nickname fallback -> PRiSM ID.
+    const rule = {
+      sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
+      fallbackToNickname: true,
+    };
+    sqlite.run(
+      "INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
+      [SHOP, PLAYER_DISPLAY_NAME_RULE_KEY, JSON.stringify(rule), now],
+    );
+    // Add a QQ Official Bot capability with a group remark to verify auto-discovery labels.
+    sqlite.run(
+      "INSERT INTO device_capabilities(shop_id, device_id, capability, config_json, secret_json, created_at, updated_at) VALUES (?, 'bot-1', 'bot', ?, '{}', ?, ?)",
+      [SHOP, JSON.stringify({ qqOfficial: { appId: "111", knownGroups: [{ groupOpenId: "GRP_MAIN", name: "一号店大群", showAdminCommands: false }] } }), now, now],
+    );
+
+    const sources = await listShopIdentityNameSources(db, SHOP);
+    expect(sources).toContainEqual({ provider: "qqbot", scope: "group:GRP_MAIN", label: "一号店大群" });
+    expect(sources).toContainEqual({ provider: "qqbot", scope: "default" });
+    expect(sources).toContainEqual({ provider: "onebot", scope: "default" });
+
+    const queries = createSqlReadModels({ executor: createD1Executor(db, SHOP), now: () => new Date() });
+    const enriched1 = (await withPrismAccountIdentities(db, SHOP, {
+      players: await queries.staffQueries.listPlayers(),
+    })) as { players: Array<{ id: string; displayName: string; defaultName?: string }> };
+
+    const byId1 = new Map(enriched1.players.map((p) => [p.id, p]));
+    // p-a matches qqbot group:GRP_MAIN card directly.
+    expect(byId1.get("p-a")?.defaultName).toBe("主群名片A");
+    expect(byId1.get("p-a")?.displayName).toBe("主群名片A");
+    // p-b is not in GRP_MAIN -> falls back to qqbot default nickname.
+    expect(byId1.get("p-b")?.defaultName).toBe("QQ昵称B");
+    // p-c has no identity names and a stand-in stored name -> falls back to PRiSM ID (`p-c`).
+    expect(byId1.get("p-c")?.defaultName).toBe("p-c");
+
+    // Live reference: changing the player's group card immediately updates defaultName without rewriting players.display_name!
+    await recordChatNames(nameEnv(db), SHOP, [
+      { provider: "qqbot", subject: "QQ_A", names: { "group:GRP_MAIN": "主群新名片A" } },
+    ]);
+    const enriched2 = (await withPrismAccountIdentities(db, SHOP, {
+      players: await queries.staffQueries.listPlayers({ playerIds: ["p-a"] }),
+    })) as { players: Array<{ id: string; displayName: string; defaultName?: string }> };
+    expect(enriched2.players[0]?.defaultName).toBe("主群新名片A");
+
+    // Pure `defaultName` helper: default rule (empty sources, fallbackToNickname=true) live-references
+    // identity nickname without reading stored display_name, and fallbackToNickname=false drops straight to PRiSM ID.
+    expect(
+      defaultName({
+        playerId: "p-b",
+        identities: [{ provider: "qqbot", names: { default: "QQ昵称B" } }],
+      }),
+    ).toBe("QQ昵称B");
+    expect(
+      defaultName(
+        {
+          playerId: "p-b",
+          identities: [{ provider: "qqbot", names: { default: "QQ昵称B" } }],
+        },
+        { sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }], fallbackToNickname: false },
+      ),
+    ).toBe("p-b");
+    expect(
+      defaultName({ playerId: "p-empty", identities: [] }),
+    ).toBe("p-empty");
     sqlite.close();
   });
 });

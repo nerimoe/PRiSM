@@ -9,17 +9,23 @@
  * stand-in (an imported "Player 75", `isPlaceholderPlayerName`); after that it
  * is the shop's or the player's, and no chat changes it.
  */
+import type { D1DatabaseLike } from "@prism/adapter-d1";
 import {
   DEFAULT_IDENTITY_NAME_SCOPE,
+  PLAYER_DISPLAY_NAME_RULE_KEY,
   chatName,
+  groupIdentityNameScope,
   mergeIdentityNames,
+  normalizePlayerDisplayNameRule,
   parseIdentityNames,
   resolveIdentityName,
   type EventEffect,
+  type PlayerDisplayNameRule,
 } from "@prism/core";
 import type { Env } from "../bindings.js";
 import { shopRepositories } from "../events/shop-repositories.js";
 import { logger } from "../log.js";
+import { mergeQqKnownGroups, readQqBotGroupsState } from "./qq-bot/store.js";
 
 const log = logger("player-names");
 
@@ -44,9 +50,37 @@ export function chatNames(value: unknown): ChatName[] {
     const record = raw as Record<string, unknown>;
     const provider = typeof record.provider === "string" ? record.provider.trim().toLowerCase() : "";
     const subject = typeof record.subject === "string" ? record.subject.trim() : "";
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(provider) || !subject || subject.length > 256) continue;
     const name = chatName(record.name);
-    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(provider) || !subject || subject.length > 256 || !name) continue;
-    seen.set(`${provider}\u0000${subject}`, { provider, subject, name });
+    const scoped: Record<string, string> = {};
+    if (record.names && typeof record.names === "object" && !Array.isArray(record.names)) {
+      for (const [scope, rawVal] of Object.entries(record.names as Record<string, unknown>)) {
+        const cleanScope = scope.trim().slice(0, 160);
+        const cleanVal = chatName(rawVal);
+        if (cleanScope && cleanVal) scoped[cleanScope] = cleanVal;
+      }
+    }
+    const hasScoped = Object.keys(scoped).length > 0;
+    if (!name && !hasScoped) continue;
+    const key = `${provider}\u0000${subject}`;
+    const prev = seen.get(key);
+    if (!prev) {
+      seen.set(key, {
+        provider,
+        subject,
+        ...(name ? { name } : {}),
+        ...(hasScoped ? { names: scoped } : {}),
+      });
+    } else {
+      const mergedNames = { ...(prev.names ?? {}), ...scoped };
+      const hasMerged = Object.keys(mergedNames).length > 0;
+      seen.set(key, {
+        provider,
+        subject,
+        ...(name ? { name } : prev.name ? { name: prev.name } : {}),
+        ...(hasMerged ? { names: mergedNames } : {}),
+      });
+    }
   }
   return [...seen.values()];
 }
@@ -187,4 +221,111 @@ export async function recordChatNames(env: Env, shopId: string, names: readonly 
   }
   if (renamed.length) log.info(`kept ${renamed.length} chat name(s) of ${names.length} reported`, { shopId, reported: names.length, changed: renamed.length });
   return renamed.length;
+}
+
+/** Read a shop's dynamic `defaultName` reference rule (`app_settings` key `player.display_name_rule`). */
+export async function readPlayerDisplayNameRule(
+  db: D1DatabaseLike,
+  shopId: string,
+): Promise<PlayerDisplayNameRule> {
+  const row = await db
+    .prepare("SELECT value_json FROM app_settings WHERE shop_id = ? AND key = ?")
+    .bind(shopId, PLAYER_DISPLAY_NAME_RULE_KEY)
+    .first<{ value_json: string }>();
+  if (!row?.value_json) return normalizePlayerDisplayNameRule(null);
+  try {
+    return normalizePlayerDisplayNameRule(JSON.parse(row.value_json));
+  } catch {
+    return normalizePlayerDisplayNameRule(null);
+  }
+}
+
+export type ShopIdentityNameSourceOption = {
+  provider: string;
+  scope: string;
+  /** Optional human-readable label (e.g. QQ group remark name or fetched group name). */
+  label?: string;
+};
+
+/**
+ * Auto-discover selectable `{ provider, scope }` name reference options for a shop from:
+ * 1. Configured and observed QQ Official Bot groups (`knownGroups` + `device_state` `bot/qq_groups`).
+ * 2. Distinct `(provider, scope)` keys already stored in `player_identities.names_json`.
+ */
+export async function listShopIdentityNameSources(
+  db: D1DatabaseLike,
+  shopId: string,
+): Promise<ShopIdentityNameSourceOption[]> {
+  const byKey = new Map<string, ShopIdentityNameSourceOption>();
+  const add = (provider: string, scope: string, label?: string) => {
+    const cleanProvider = provider.trim().toLowerCase();
+    const cleanScope = scope.trim();
+    if (!cleanProvider || !cleanScope || cleanProvider === "web-account" || cleanProvider === "aime") return;
+    const key = `${cleanProvider}\u0000${cleanScope}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { provider: cleanProvider, scope: cleanScope, ...(label ? { label } : {}) });
+    } else if (!existing.label && label) {
+      existing.label = label;
+    }
+  };
+
+  const [identityRows, botRows] = await Promise.all([
+    db
+      .prepare(
+        `SELECT provider, names_json FROM player_identities
+         WHERE shop_id = ? AND provider NOT IN ('web-account', 'aime')`,
+      )
+      .bind(shopId)
+      .all<{ provider: string; names_json: string | null }>(),
+    db
+      .prepare(
+        `SELECT device_id, config_json FROM device_capabilities
+         WHERE shop_id = ? AND capability = 'bot'`,
+      )
+      .bind(shopId)
+      .all<{ device_id: string; config_json: string | null }>(),
+  ]);
+
+  // 1. QQ Official Bot known & observed groups (with merchant remarks / fetched group names).
+  for (const row of botRows.results) {
+    let rawConfig: Record<string, unknown> = {};
+    try {
+      rawConfig = JSON.parse(row.config_json || "{}") as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const qqRaw = rawConfig.qqOfficial;
+    if (!qqRaw || typeof qqRaw !== "object" || Array.isArray(qqRaw)) continue;
+    add("qqbot", DEFAULT_IDENTITY_NAME_SCOPE);
+    const configured = Array.isArray((qqRaw as { knownGroups?: unknown }).knownGroups)
+      ? ((qqRaw as { knownGroups: Array<{ groupOpenId?: string; name?: string; showAdminCommands?: boolean }> }).knownGroups
+          .filter((g) => typeof g?.groupOpenId === "string" && g.groupOpenId.trim())
+          .map((g) => ({
+            groupOpenId: g.groupOpenId!.trim(),
+            ...(typeof g.name === "string" && g.name.trim() ? { name: g.name.trim() } : {}),
+            showAdminCommands: Boolean(g.showAdminCommands),
+          })))
+      : [];
+    const observed = await readQqBotGroupsState(db, shopId, row.device_id).catch(() => []);
+    for (const group of mergeQqKnownGroups(configured, observed)) {
+      add("qqbot", groupIdentityNameScope(group.groupOpenId), group.name);
+    }
+  }
+
+  // 2. All providers and scopes observed on this shop's bound platform identities.
+  for (const row of identityRows.results) {
+    add(row.provider, DEFAULT_IDENTITY_NAME_SCOPE);
+    const parsed = parseIdentityNames(row.names_json);
+    for (const scope of Object.keys(parsed)) {
+      add(row.provider, scope);
+    }
+  }
+
+  return [...byKey.values()].sort((a, b) => {
+    if (a.provider !== b.provider) return a.provider.localeCompare(b.provider);
+    if (a.scope === DEFAULT_IDENTITY_NAME_SCOPE) return 1;
+    if (b.scope === DEFAULT_IDENTITY_NAME_SCOPE) return -1;
+    return a.scope.localeCompare(b.scope);
+  });
 }
