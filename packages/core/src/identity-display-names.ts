@@ -9,6 +9,9 @@
 
 export const DEFAULT_IDENTITY_NAME_SCOPE = "default";
 
+/** Special identity provider bound automatically when a front-desk cashier card profile is registered. */
+export const CASHIER_IDENTITY_PROVIDER = "cashier";
+
 export type IdentityNames = Record<string, string>;
 
 /** Convenience helper to build the scope key for a chat group's member card. */

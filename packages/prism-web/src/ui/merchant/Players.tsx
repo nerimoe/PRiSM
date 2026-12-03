@@ -64,9 +64,13 @@ export function Players({ live = false }: { live?: boolean }) {
   const canOperateSessions = can("sessions.operate");
   const identityText = (identity: NonNullable<Player["identities"]>[number]) => {
     const label = formatIdentityDisplayName(identity, t);
-    return `${identity.provider === "web-account" ? t("PRiSM 账号") : identity.provider}: ${
-      label ? `${label} · ` : ""
-    }${identity.subject}`;
+    const providerLabel =
+      identity.provider === "web-account"
+        ? t("PRiSM 账号")
+        : identity.provider === "cashier"
+          ? t("前台档案")
+          : identity.provider;
+    return `${providerLabel}: ${label ? `${label} · ` : ""}${identity.subject}`;
   };
   const request = useStaffApi();
   const list = useResource<{ players: Player[] }>(live ? null : "players");

@@ -492,7 +492,9 @@ function formatSourceOptionLabel(
       ? t("任意平台")
       : source.provider === "qqbot"
         ? t("QQ 官方机器人 (qqbot)")
-        : source.provider;
+        : source.provider === "cashier"
+          ? t("前台档案 (cashier)")
+          : source.provider;
   if (source.scope === DEFAULT_IDENTITY_NAME_SCOPE) {
     return `${providerLabel} · ${t("全局昵称")} (default)`;
   }

@@ -108,7 +108,9 @@ const STATUS_DOT_TEXT: Record<StatusTone, string> = {
 };
 
 function identityProviderLabel(provider: string, t: Translate): string {
-  return provider === "web-account" ? t("PRiSM 账号") : provider;
+  if (provider === "web-account") return t("PRiSM 账号");
+  if (provider === "cashier") return t("前台档案");
+  return provider;
 }
 
 function identityValueLabel(identity: NonNullable<Player["identities"]>[number], t: Translate): string {

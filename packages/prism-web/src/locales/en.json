@@ -4425,6 +4425,8 @@
   "未指定优先来源：默认直接引用已绑定身份的全局昵称（或可用别名），无名称时显示 PRiSM ID。": "No priority source configured: references bound identity global nickname (or any available name), falling back to PRiSM ID.",
   "任意平台": "Any platform",
   "QQ 官方机器人 (qqbot)": "QQ Official Bot (qqbot)",
+  "前台档案 (cashier)": "Front desk profile (cashier)",
+  "前台档案": "Front desk profile",
   "全局昵称": "Global nickname",
   "任意可用名称": "Any available name",
   "选择已发现的平台与群名片来源…": "Select a discovered platform & group card source…",

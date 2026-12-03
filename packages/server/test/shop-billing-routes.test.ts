@@ -1088,6 +1088,26 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
     expect(regData.profile.uid).toBe("11223344");
     const cashierPlayerId = regData.profile.id;
 
+    // Cashier registration binds a special `cashier` identity (never exposing raw card UID)
+    // so `defaultName` automatically resolves to the front-desk name via the unified identity rule.
+    const cashierPlayersRes = await app.fetch(
+      new Request(`https://prism.test/api/v1/shops/${publicId}/staff/players`, { headers: authHeaders }),
+      env,
+    );
+    expect(cashierPlayersRes.status).toBe(200);
+    const cashierPlayersBody = (await cashierPlayersRes.json()) as {
+      players: Array<{ id: string; defaultName?: string; displayName: string; identities?: Array<{ provider: string; subject: string; names?: Record<string, string> }> }>;
+    };
+    const listedCashier = cashierPlayersBody.players.find((p) => p.id === cashierPlayerId);
+    expect(listedCashier?.defaultName).toBe("Cashier Player Bob");
+    expect(listedCashier?.identities).toContainEqual(
+      expect.objectContaining({
+        provider: "cashier",
+        subject: cashierPlayerId,
+        names: { default: "Cashier Player Bob" },
+      }),
+    );
+
     // 2. Lookup Cashier Card via POST /lookup
     const lookupRes = await app.fetch(
       new Request(`https://prism.test/api/v1/shops/${publicId}/cashier/lookup`, {
