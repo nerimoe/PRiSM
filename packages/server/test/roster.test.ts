@@ -53,7 +53,7 @@ async function fixture_() {
   sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','dave','Dave','active',?)", [NOW]);
   // Carol left every plan but has not paid: only her bill remains.
   sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','carol','Carol','active',?)", [NOW]);
-  sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','carol','onebot','303',?)", [NOW]);
+  sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','carol','onebot','303','{\"default\":\"Carol\"}',?)", [NOW]);
   sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,ended_at,status,pricing_config_ids_json,payment_status,label)
     VALUES ('shop','carol-visit','carol',?,?,'closed','["base"]','unpaid','entry')`, [NOW, NOW]);
 

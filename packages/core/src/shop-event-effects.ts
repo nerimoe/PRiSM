@@ -53,7 +53,7 @@ export type EventEffect =
   /** The player the event is about was created. */
   | { kind: "player"; player: Player }
   /** The player's profile or shop-level options changed. */
-  | { kind: "player_update"; status?: PlayerStatus; displayName?: string; reportExcluded?: boolean; privacyMode?: boolean }
+  | { kind: "player_update"; status?: PlayerStatus; reportExcluded?: boolean; privacyMode?: boolean }
   /** An external identity was bound to or removed from the player. */
   | { kind: "player_identity"; action: "bind" | "unbind"; provider: string; subject: string; createdAt?: Date }
   /** What an identity's platform now calls the player (global nickname and/or per-group cards). */

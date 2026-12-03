@@ -27,7 +27,6 @@ const PLAYER_STATUS_TEXT: Record<PlayerStatus, string> = { active: "已启用", 
 export const player_update = effect<"player_update">()({
   fields: {
     status: { log: "show", column: "status" },
-    displayName: { log: "show", column: "display_name" },
     reportExcluded: { log: "show", column: "report_excluded" },
     privacyMode: { log: "show", column: "privacy_mode" },
   },
@@ -43,7 +42,6 @@ export const player_update = effect<"player_update">()({
       params[name] = text;
     };
     if (record.status !== undefined) say("status", "状态", PLAYER_STATUS_TEXT[record.status] ?? record.status);
-    if (record.displayName !== undefined) say("displayName", "昵称", record.displayName);
     if (record.reportExcluded !== undefined) say("reportExcluded", "报表", record.reportExcluded ? "排除" : "计入");
     if (record.privacyMode !== undefined) say("privacyMode", "隐私模式", record.privacyMode ? "开启" : "关闭");
     params.changes = parts.join("，") || "更新资料";

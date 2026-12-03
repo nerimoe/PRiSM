@@ -4,4 +4,6 @@ export * from "./render.js";
 export * from "./store.js";
 export * from "./panels.js";
 export * from "./announcements.js";
+export * from "./lifecycle.js";
+export * from "./commands.js";
 export * from "./webhook.js";

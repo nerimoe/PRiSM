@@ -15,7 +15,6 @@ import type {
 import {
   DEFAULT_IDENTITY_NAME_SCOPE,
   chatName,
-  isPlaceholderPlayerName,
   normalizeExternalIdentity,
   parseIdentityKey,
   PrismDomainError,
@@ -139,32 +138,25 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
     const existing = await dependencies.playerIdentities.findPlayerByIdentity(identity.provider, identity.subject);
     const said = chatName(input.displayName);
     if (existing) {
-      // Each platform's name stays on its own identity, so a player bound on two
-      // platforms is not renamed back and forth. Their own name is filled from it
-      // only while it is still a stand-in.
+      // Each platform's name stays exclusively on its own identity (`names_json`),
+      // never copied into `players.display_name`.
       if (said) {
         const held = (await dependencies.playerIdentities.listByPlayerId(existing.id))
           .find((candidate) => candidate.provider === identity.provider && candidate.subject === identity.subject);
         const currentDefault = held?.names?.[DEFAULT_IDENTITY_NAME_SCOPE];
-        const renames = !!held && currentDefault !== said;
-        const nextNamesJson = renames
-          ? serializeIdentityNames({ ...(held.names ?? {}), [DEFAULT_IDENTITY_NAME_SCOPE]: said })
-          : null;
-        const fills = said !== existing.displayName && isPlaceholderPlayerName(existing.displayName, identity);
-        if ((renames && nextNamesJson) || fills) {
-          const previousDisplayName = existing.displayName;
-          if (fills) existing.displayName = said;
-          await dependencies.events.commit({
-            id: dependencies.id(),
-            // Only a player's own name changing is news; a chat's name for them is just kept.
-            name: fills ? "player.changed" : "player.renamed",
-            playerId: existing.id,
-            occurredAt: dependencies.now(),
-            payload: { source: "integration", ...(fills ? { displayName: said, previousDisplayName } : {}) },
-          }, [
-            ...(renames && nextNamesJson ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, namesJson: nextNamesJson, displayName: said }] : []),
-            ...(fills ? [{ kind: "player_update" as const, displayName: said }] : []),
-          ]);
+        if (held && currentDefault !== said) {
+          const nextNamesJson = serializeIdentityNames({ ...(held.names ?? {}), [DEFAULT_IDENTITY_NAME_SCOPE]: said });
+          if (nextNamesJson) {
+            await dependencies.events.commit({
+              id: dependencies.id(),
+              name: "player.renamed",
+              playerId: existing.id,
+              occurredAt: dependencies.now(),
+              payload: { source: "integration" },
+            }, [
+              { kind: "player_identity", action: "rename", provider: identity.provider, subject: identity.subject, namesJson: nextNamesJson, displayName: said },
+            ]);
+          }
         }
       }
       return existing;

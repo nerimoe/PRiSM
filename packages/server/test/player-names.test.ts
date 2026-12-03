@@ -5,7 +5,6 @@ import { createD1Executor } from "@prism/adapter-d1";
 import {
   PLAYER_DISPLAY_NAME_RULE_KEY,
   defaultName,
-  isPlaceholderPlayerName,
   parseIdentityNames,
   resolveIdentityName,
 } from "@prism/core";
@@ -49,14 +48,7 @@ function fixture() {
 }
 
 describe("what chat platforms call a shop's players", () => {
-  it("tells a stand-in name from a real one", () => {
-    for (const name of ["", "  ", "玩家", "Player 75"]) expect(isPlaceholderPlayerName(name)).toBe(true);
-    const identity = { provider: "onebot", subject: "12345" };
-    for (const name of ["12345", "onebot:12345", "onebot 12345"]) expect(isPlaceholderPlayerName(name, identity)).toBe(true);
-    for (const name of ["小明", "Player One", "Player 75 小号"]) expect(isPlaceholderPlayerName(name, identity)).toBe(false);
-  });
-
-  it("keeps each platform's name on its own identity, and fills only a stand-in player name", async () => {
+  it("keeps each platform's name exclusively on its own identity without mutating players.display_name", async () => {
     const { db, player, name, identityName } = fixture();
     player("imported", "Player 75", [["onebot", "75"]]);
     player("named", "店里叫他阿明", [["onebot", "1"], ["discord", "d1"]]);
@@ -69,18 +61,19 @@ describe("what chat platforms call a shop's players", () => {
       // Someone the shop does not know is not kept.
       { provider: "onebot", subject: "404", name: "路人" },
     ]);
-    expect(name("imported")).toBe("雾雪");
-    expect(name("idOnly")).toBe("九号");
-    // A real name stays; each platform's name is on its own identity, so neither undoes the other.
+    // Static players.display_name is never overwritten by chat name reports; names live only on identities.
+    expect(name("imported")).toBe("Player 75");
+    expect(name("idOnly")).toBe("onebot:9");
     expect(name("named")).toBe("店里叫他阿明");
+    expect(identityName("onebot", "75")).toBe("雾雪");
     expect(identityName("onebot", "1")).toBe("QQ 小明");
     expect(identityName("discord", "d1")).toBe("Ming");
+    expect(identityName("onebot", "9")).toBe("九号");
     await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "1", name: "QQ 新名字" }]);
     expect(identityName("onebot", "1")).toBe("QQ 新名字");
     expect(identityName("discord", "d1")).toBe("Ming");
-    // Once filled, the player's name is theirs: a later chat name does not change it.
     await recordChatNames(nameEnv(db), SHOP, [{ provider: "onebot", subject: "75", name: "雾雪改名" }]);
-    expect(name("imported")).toBe("雾雪");
+    expect(name("imported")).toBe("Player 75");
     expect(identityName("onebot", "75")).toBe("雾雪改名");
     // Each change is an event of its player's, and a report that changes nothing writes none.
     const renames = () => (db as unknown as { prepare(sql: string): { bind(): { first<T>(): Promise<T> } } })
@@ -171,7 +164,7 @@ describe("what chat platforms call a shop's players", () => {
     });
 
     expect(identityName("onebot", "1015929452")).toBe("雾雪");
-    expect(name("p1")).toBe("雾雪");
+    expect(name("p1")).toBe("Player 1");
 
     const queries = createSqlReadModels({ executor: createD1Executor(db, SHOP), now: () => new Date() });
     const players = await queries.staffQueries.listPlayers({ playerIds: ["p1"] });
@@ -205,8 +198,8 @@ describe("what chat platforms call a shop's players", () => {
       "group:GRP_B": "群B名片",
       "guild:SRV_1": "服名片",
     });
-    // Stand-in player name is filled from default scope.
-    expect(name("p2")).toBe("全局昵称");
+    // players.display_name is untouched; dynamic defaultName references the identity name live.
+    expect(name("p2")).toBe("Player 2");
 
     // Reporting identical scoped names again writes no extra event.
     const changed2 = await recordChatNames(nameEnv(db), SHOP, [

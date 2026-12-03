@@ -815,6 +815,10 @@ describe("Direct Multi-Tenant Shop Billing Routes Suite", () => {
       [shopId],
     );
     sqlite.run(
+      "INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES (?, 'on-site-player', 'onebot', '90001', '2026-10-02T02:00:00Z', ?)",
+      [shopId, JSON.stringify({ default: "在店玩家示例" })],
+    );
+    sqlite.run(
       "INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES (?, 'active-visit', 'on-site-player', '2026-10-02T02:08:00Z', 'active', 'unpaid', '[]')",
       [shopId],
     );

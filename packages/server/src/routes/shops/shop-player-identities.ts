@@ -1,5 +1,5 @@
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { resolvePlayerDefaultNameMatch } from "@prism/core";
+import { resolvePlayerDefaultName } from "@prism/core";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 import { readPlayerDisplayNameRule } from "../../resources/player-names.js";
 
@@ -75,15 +75,15 @@ export async function withPrismAccountIdentities(
             },
           ]
         : player.identities;
-      const match = resolvePlayerDefaultNameMatch(
+      const defaultName = resolvePlayerDefaultName(
         { playerId, identities },
         displayNameRule,
       );
       return {
         ...player,
         ...(identities ? { identities } : {}),
-        defaultName: match.name,
-        displayName: match.via.kind !== "prism_id" ? match.name : (player.displayName || match.name),
+        defaultName,
+        displayName: defaultName,
       };
     }),
   };
