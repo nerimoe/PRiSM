@@ -40,6 +40,12 @@ export function merchantPlayerDeepLink(appOrigin: string | undefined, shopCode: 
   return `${origin}/merchant/${encodeURIComponent(shopCode)}/players?player=${encodeURIComponent(playerId)}`;
 }
 
+export function merchantPlayersListDeepLink(appOrigin: string | undefined, shopCode: string): string | null {
+  const origin = (appOrigin ?? "").trim().replace(/\/+$/, "");
+  if (!isHttpsUrl(origin) || !shopCode.trim()) return null;
+  return `${origin}/merchant/${encodeURIComponent(shopCode)}/players`;
+}
+
 export function shopPlayerWebDeepLink(appOrigin: string | undefined, shopCode: string): string | null {
   const origin = (appOrigin ?? "").trim().replace(/\/+$/, "");
   if (!isHttpsUrl(origin) || !shopCode.trim()) return null;
@@ -146,21 +152,56 @@ function formatStaffPlayerActionFooter(
   const addxCmd = `/${botCommandDisplayLabel("addx", options.commandAliases)}`;
   const delCmd = `/${botCommandDisplayLabel("del", options.commandAliases)}`;
   const overwriteCmd = `/${botCommandDisplayLabel("overwrite", options.commandAliases)}`;
+  const tableJoinCmd = `/${botCommandDisplayLabel("table.join", options.commandAliases)}`;
+  const tableLeaveCmd = `/${botCommandDisplayLabel("table.leave", options.commandAliases)}`;
+  const billingCmd = `/${botCommandDisplayLabel("billing", options.commandAliases)}`;
   const targetId = player.playerId;
   const idTag = qqInlineInputTag(targetId, targetId);
   const label = player.displayName && player.displayName !== targetId
     ? `**${player.displayName}** (${idTag})`
     : idTag;
 
-  const actions = [
+  const billingActions = [
     qqInlineInputTag(`${addCmd} ${targetId} `, "加赠送"),
     qqInlineInputTag(`${addxCmd} ${targetId} `, "加付费"),
     qqInlineInputTag(`${delCmd} ${targetId} `, "扣余额"),
     ...(player.inShop !== false ? [qqInlineInputTag(`${overwriteCmd} ${targetId} `, "调价结账")] : []),
   ];
+  const opsActions = [
+    qqInlineInputTag(`${tableJoinCmd} ${targetId} `, "代上桌"),
+    qqInlineCmdTag(`${tableLeaveCmd} ${targetId}`, "代下桌", options.isPrivate),
+    qqInlineCmdTag(`${billingCmd} ${targetId}`, "刷新概览", options.isPrivate),
+  ];
   const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
-  const linkPart = link ? ` · [打开后台](${link})` : "";
-  return `***\n> 🛠️ 店员快捷（${label}）：${actions.join(" · ")}${linkPart}`;
+  if (link) opsActions.push(`[打开后台](${link})`);
+  return `***\n> 🛠️ 店员快捷（${label}）：${billingActions.join(" · ")}\n> 🎯 代办与后台：${opsActions.join(" · ")}`;
+}
+
+function formatStaffWorkbenchFooter(options: {
+  commandName: string;
+  shopCode: string;
+  appOrigin?: string;
+  commandAliases?: BotCommandAliasMap | null;
+}): string {
+  const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) =>
+    `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const link = merchantPlayersListDeepLink(options.appOrigin, options.shopCode);
+  if (options.commandName === "库存") {
+    const items = [
+      qqInlineInputTag(`${c("shop.restock")} `, "快速补货"),
+      ...(link ? [`[商家后台](${link})`] : []),
+    ];
+    return `***\n> 🛠️ 店员快捷：${items.join(" · ")}`;
+  }
+  const items = [
+    qqInlineInputTag(`${c("billing")} `, "查玩家"),
+    qqInlineInputTag(`${c("add")} `, "加赠送"),
+    qqInlineInputTag(`${c("addx")} `, "加付费"),
+    qqInlineInputTag(`${c("del")} `, "扣余额"),
+    qqInlineInputTag(`${c("shop.restock")} `, "补货"),
+    ...(link ? [`[商家后台](${link})`] : []),
+  ];
+  return `***\n> 🛠️ 店员常用：${items.join(" · ")}`;
 }
 
 /**
@@ -209,6 +250,17 @@ export function formatQqStaffEnrichedMarkdown(options: {
       const prefix = isEvents ? `- ${eventKindIcon(p.eventKind)} ` : "- ";
       lines.push(`${prefix}${cmdTag}${idChip}${detailPart}${linkPart}`);
     }
+    if (isEvents || isList) {
+      lines.push(
+        "",
+        formatStaffWorkbenchFooter({
+          commandName: options.commandName,
+          shopCode: options.shopCode,
+          appOrigin: options.appOrigin,
+          commandAliases: options.commandAliases,
+        }),
+      );
+    }
     return lines.join("\n");
   }
 
@@ -217,6 +269,16 @@ export function formatQqStaffEnrichedMarkdown(options: {
       shopCode: options.shopCode,
       appOrigin: options.appOrigin,
       isPrivate: options.isPrivate,
+      commandAliases: options.commandAliases,
+    });
+    return `${options.baseMarkdown}\n\n${footer}`;
+  }
+
+  if (options.commandName === "list" || options.commandName === "events" || options.commandName === "库存") {
+    const footer = formatStaffWorkbenchFooter({
+      commandName: options.commandName,
+      shopCode: options.shopCode,
+      appOrigin: options.appOrigin,
       commandAliases: options.commandAliases,
     });
     return `${options.baseMarkdown}\n\n${footer}`;
@@ -447,9 +509,110 @@ export function buildQqEntityButtons(actions: readonly BotReplyAction[]): QqKeyb
 }
 
 /**
- * Build row-0 contextual buttons for staff inspecting or receiving a broadcast about a specific player.
+ * Build 1–2 organized contextual button rows for staff inspecting or receiving a broadcast about a specific player.
  * Every command uses canonical `player.playerId` to avoid nickname collisions or spaces.
  */
+export function buildQqStaffPlayerRows(
+  player: StaffPlayerRef,
+  options: {
+    shopCode: string;
+    appOrigin?: string;
+    commandAliases?: BotCommandAliasMap | null;
+    mode?: "reply" | "broadcast";
+    announcementKey?: string;
+  },
+): QqKeyboardRow[] {
+  const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) =>
+    `/${botCommandDisplayLabel(id, options.commandAliases)}`;
+  const id = player.playerId;
+  const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, id);
+  const shortName = (player.displayName || id).slice(0, 12);
+  const freeCheckoutBtn = callbackButton("stf_free", "免单结账", `${c("overwrite")} ${id} 0 店员免单`, {
+    style: 3,
+    modal: { content: `确认免单(0元)为「${shortName}」结账吗？`, confirm_text: "免单", cancel_text: "取消" },
+  });
+  const logoutBtn = callbackButton("stf_out", "代为退场", `${c("logout")} ${id}`, {
+    style: 3,
+    modal: { content: `确认代「${shortName}」退场结账吗？`, confirm_text: "退场", cancel_text: "取消" },
+  });
+  const webBtn = link ? urlButton("stf_web", "打开后台", link, { style: 1 }) : null;
+
+  if (options.mode === "broadcast") {
+    const row0: QqKeyboardButton[] = [
+      callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }),
+      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+    ];
+    if (player.inShop === true) {
+      row0.push(logoutBtn, freeCheckoutBtn);
+    } else if (player.inShop === false) {
+      row0.push(
+        callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 }),
+        callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
+      );
+    } else if (options.announcementKey === "checkout.refused") {
+      row0.push(freeCheckoutBtn, callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`));
+    } else {
+      row0.push(callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`));
+    }
+    const rows: QqKeyboardRow[] = [{ buttons: row0.slice(0, 5) }];
+    if (webBtn) {
+      rows.push({
+        buttons: [
+          callbackButton("stf_ev", "近期动态", c("events")),
+          callbackButton("stf_lst", "在店名单", c("list")),
+          webBtn,
+        ],
+      });
+    }
+    return rows;
+  }
+
+  if (player.inShop === true) {
+    const row0: QqKeyboardButton[] = [
+      callbackButton("stf_bill", "刷新账单", `${c("billing")} ${id}`, { style: 1 }),
+      logoutBtn,
+      freeCheckoutBtn,
+      callbackButton("stf_tl", "代下桌", `${c("table.leave")} ${id}`),
+    ];
+    const row1: QqKeyboardButton[] = [
+      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+      callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
+      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
+      ...(webBtn ? [webBtn] : []),
+    ];
+    return [{ buttons: row0 }, { buttons: row1 }];
+  }
+
+  if (player.inShop === false) {
+    const row0: QqKeyboardButton[] = [
+      callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 }),
+      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+      callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
+      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
+    ];
+    const row1: QqKeyboardButton[] = [
+      callbackButton("stf_ev", "近期动态", c("events")),
+      callbackButton("stf_lst", "在店名单", c("list")),
+      ...(webBtn ? [webBtn] : []),
+    ];
+    return [{ buttons: row0 }, { buttons: row1 }];
+  }
+
+  const row0: QqKeyboardButton[] = [
+    callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }),
+    callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
+    callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
+    callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
+  ];
+  const row1: QqKeyboardButton[] = [
+    callbackButton("stf_in", "代为入场", `${c("login")} ${id}`),
+    logoutBtn,
+    ...(webBtn ? [webBtn] : []),
+  ];
+  return [{ buttons: row0 }, { buttons: row1 }];
+}
+
+/** Single-row helper wrapper around `buildQqStaffPlayerRows` (returns flattened buttons capped at 5). */
 export function buildQqStaffPlayerButtons(
   player: StaffPlayerRef,
   options: {
@@ -457,55 +620,10 @@ export function buildQqStaffPlayerButtons(
     appOrigin?: string;
     commandAliases?: BotCommandAliasMap | null;
     mode?: "reply" | "broadcast";
+    announcementKey?: string;
   },
 ): QqKeyboardButton[] {
-  const c = (id: Parameters<typeof botCommandDisplayLabel>[0]) =>
-    `/${botCommandDisplayLabel(id, options.commandAliases)}`;
-  const id = player.playerId;
-  const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, id);
-  const shortName = (player.displayName || id).slice(0, 12);
-  const buttons: QqKeyboardButton[] = [];
-
-  if (options.mode === "broadcast") {
-    buttons.push(callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }));
-    if (player.inShop === true) {
-      buttons.push(
-        callbackButton("stf_out", "代为退场", `${c("logout")} ${id}`, {
-          style: 3,
-          modal: { content: `确认代「${shortName}」退场结账吗？`, confirm_text: "退场", cancel_text: "取消" },
-        }),
-      );
-    } else if (player.inShop === false) {
-      buttons.push(callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`));
-    }
-    if (link) buttons.push(urlButton("stf_web", "打开后台", link, { style: 1 }));
-    return buttons;
-  }
-
-  if (player.inShop === true) {
-    buttons.push(
-      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
-      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
-      callbackButton("stf_out", "代为退场", `${c("logout")} ${id}`, {
-        style: 3,
-        modal: { content: `确认代「${shortName}」退场结账吗？`, confirm_text: "退场", cancel_text: "取消" },
-      }),
-    );
-  } else if (player.inShop === false) {
-    buttons.push(
-      callbackButton("stf_in", "代为入场", `${c("login")} ${id}`, { style: 1 }),
-      callbackButton("stf_his", "游玩记录", `${c("history")} ${id}`),
-      callbackButton("stf_itm", "拥有物品", `${c("items")} ${id}`),
-    );
-  } else {
-    buttons.push(
-      callbackButton("stf_view", "玩家概览", `${c("billing")} ${id}`, { style: 1 }),
-      callbackButton("stf_wal", "查钱包", `${c("wallet")} ${id}`),
-    );
-  }
-
-  if (link) buttons.push(urlButton("stf_web", "打开后台", link, { style: 1 }));
-  return buttons.slice(0, 5);
+  return buildQqStaffPlayerRows(player, options).flatMap((r) => r.buttons).slice(0, 5);
 }
 
 const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [item.id, item]));
@@ -513,7 +631,7 @@ const BOT_QUICK_ACTION_BY_ID = new Map(BOT_QUICK_ACTION_CATALOG.map((item) => [i
 /**
  * Build a QQ inline `keyboard` from the merchant's ordered `quickActions` list
  * (defaulting to `DEFAULT_BOT_QUICK_ACTIONS` when omitted; empty array disables quick buttons).
- * Optionally prepends entity-specific `prefixButtons` on row 0.
+ * Optionally prepends entity-specific `prefixRows` or `prefixButtons` at the top.
  */
 export function buildQqQuickActionsKeyboard(options: {
   quickActions?: readonly BotQuickActionId[] | null;
@@ -523,6 +641,7 @@ export function buildQqQuickActionsKeyboard(options: {
   isAdminGroup?: boolean;
   commandAliases?: BotCommandAliasMap | null;
   prefixButtons?: readonly QqKeyboardButton[];
+  prefixRows?: readonly QqKeyboardRow[];
 }): QqKeyboardPayload | undefined {
   const readonly = options.playerCommands === "readonly";
   const allowStaffButtons = Boolean(options.isStaff || options.isAdminGroup);
@@ -563,7 +682,13 @@ export function buildQqQuickActionsKeyboard(options: {
   }
 
   const rows: QqKeyboardRow[] = [];
-  if (options.prefixButtons && options.prefixButtons.length > 0) {
+  if (options.prefixRows && options.prefixRows.length > 0) {
+    for (const row of options.prefixRows) {
+      if (row.buttons.length > 0 && rows.length < 5) {
+        rows.push({ buttons: row.buttons.slice(0, 5) });
+      }
+    }
+  } else if (options.prefixButtons && options.prefixButtons.length > 0) {
     rows.push({ buttons: options.prefixButtons.slice(0, 5) });
   }
   // Pack configured quick actions cleanly at up to 3 buttons per row (QQ allows up to 5 rows × 5 cols).

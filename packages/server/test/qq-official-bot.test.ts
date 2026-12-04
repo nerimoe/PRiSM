@@ -1118,12 +1118,14 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(overviewMsg?.body.markdown.content).toContain("25 猫粮");
     expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
     expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/del p-guest "));
-    // Row 0 has offline staff actions including `/login p-guest` and URL button to merchant drawer.
-    const row0Btns = overviewMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
-    expect(row0Btns.some((b: any) => b.action.data === "cmd:/login p-guest")).toBe(true);
-    expect(row0Btns.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
+    expect(overviewMsg?.body.markdown.content).toContain(encodeURIComponent("/table.join p-guest "));
+    // 2 organized rows for offline staff actions: row 0 has `/login p-guest` + wallet/items/history; row 1 has events/list + URL button.
+    const overviewRows = overviewMsg?.body.keyboard?.content?.rows ?? [];
+    expect(overviewRows[0]?.buttons.some((b: any) => b.action.data === "cmd:/login p-guest")).toBe(true);
+    expect(overviewRows[0]?.buttons.some((b: any) => b.action.data === "cmd:/wallet p-guest")).toBe(true);
+    expect(overviewRows[1]?.buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
 
-    // 2. Staff `/events` includes `checkout.refused` + `checkout.settled` (in yuan: 15 猫粮) + filter buttons + playerId links.
+    // 2. Staff `/events` includes `checkout.refused` + `checkout.settled` (in yuan: 15 猫粮) + filter buttons + staff workbench bar.
     const beforeEvents = sent.length;
     await sendSigned({
       op: 0,
@@ -1141,6 +1143,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(eventsAllMsg?.body.markdown.content).toContain("15 猫粮");
     expect(eventsAllMsg?.body.markdown.content).toContain("余额不足");
     expect(eventsAllMsg?.body.markdown.content).toContain(encodeURIComponent("/billing p-guest"));
+    expect(eventsAllMsg?.body.markdown.content).toContain("店员常用");
     const evRow0 = eventsAllMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
     expect(evRow0.map((b: any) => b.id)).toEqual(["ev_all", "ev_leave", "ev_refused", "ev_list"]);
 
@@ -1184,6 +1187,8 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(adminGrpMsg?.body.markdown.content).toContain("店员快捷");
     expect(adminGrpMsg?.body.markdown.content).toContain(encodeURIComponent("/add p-guest "));
     expect(adminGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/logout p-guest")).toBe(true);
+    expect(adminGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/overwrite p-guest 0 店员免单")).toBe(true);
+    expect(adminGrpMsg?.body.keyboard.content.rows[1].buttons.some((b: any) => b.action.type === 0 && b.action.data === "https://prism.test/merchant/shop-code/players?player=p-guest")).toBe(true);
     expect(staffDmMsg?.body.markdown.content).toContain("店员快捷");
     expect(staffDmMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/billing p-guest")).toBe(true);
     expect(playerGrpMsg?.body.markdown.content).toContain('**玩家群名片** (<qqbot-cmd-input text="p-guest" show="p-guest" />)');

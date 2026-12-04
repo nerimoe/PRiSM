@@ -960,6 +960,7 @@ export const botCommands: Record<string, BotCommand> = {
             { id: "list_refresh", label: "刷新名单", command: name ? `${cmdSlash(ctx, "list")} ${name}` : cmdSlash(ctx, "list"), style: "primary" },
             { id: "list_events", label: "近期动态", command: cmdSlash(ctx, "events") },
             { id: "list_events_leave", label: "刚离店", command: `${cmdSlash(ctx, "events")} 离店` },
+            { id: "list_events_refused", label: "异常/被拒", command: `${cmdSlash(ctx, "events")} 异常` },
           ]
         : [
             { id: "list_refresh", label: "刷新名单", command: name ? `${cmdSlash(ctx, "list")} ${name}` : cmdSlash(ctx, "list"), style: "primary" },
@@ -1118,7 +1119,12 @@ export const botCommands: Record<string, BotCommand> = {
         "success",
         stockMessage(wanted),
         {},
-        { markdown: stockMarkdown(wanted, { shopName: ctx.shop.name }) },
+        {
+          markdown: stockMarkdown(wanted, { shopName: ctx.shop.name }),
+          actions: [
+            { id: "stock_refresh", label: "刷新库存", command: name ? `${cmdSlash(ctx, "shop.stock")} ${name}` : cmdSlash(ctx, "shop.stock"), style: "primary" },
+          ],
+        },
       );
     },
   },

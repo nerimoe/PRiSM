@@ -30,7 +30,7 @@ import { syncQqBotPanelsForShop } from "./panels.js";
 import {
   buildQqEntityButtons,
   buildQqQuickActionsKeyboard,
-  buildQqStaffPlayerButtons,
+  buildQqStaffPlayerRows,
   extractQqBotImages,
   formatQqMarkdownReply,
   formatQqPlayerEnrichedMarkdown,
@@ -319,19 +319,19 @@ async function deliverQqCommandSays(input: {
     const passiveEventId = sameChannel && !passiveMsgId ? eventId : undefined;
 
     const entityButtons = useRich && say.actions?.length ? buildQqEntityButtons(say.actions) : [];
-    const staffButtons = useRich && isStaffUser && say.staffPlayer
-      ? buildQqStaffPlayerButtons(say.staffPlayer, {
+    const staffRows = useRich && isStaffUser && say.staffPlayer
+      ? buildQqStaffPlayerRows(say.staffPlayer, {
           shopCode: shop.public_id,
           appOrigin: env.APP_ORIGIN,
           commandAliases: loaded.bot.config.commandAliases,
           mode: "reply",
         })
       : [];
-    const prefixButtons = staffButtons.length > 0 ? staffButtons : entityButtons;
+    const prefixRows = staffRows.length > 0 ? staffRows : entityButtons.length > 0 ? [{ buttons: entityButtons }] : [];
 
     const keyboard = !useRich || !sameChannel
       ? undefined
-      : prefixButtons.length > 0
+      : prefixRows.length > 0
         ? buildQqQuickActionsKeyboard({
             quickActions: loaded.qqOfficial.quickActions,
             isPrivate,
@@ -339,7 +339,7 @@ async function deliverQqCommandSays(input: {
             isStaff: isStaffUser,
             isAdminGroup,
             commandAliases: loaded.bot.config.commandAliases,
-            prefixButtons,
+            prefixRows,
           })
         : isLastSay
           ? defaultQuickKeyboard
@@ -355,7 +355,14 @@ async function deliverQqCommandSays(input: {
             renderQqBotMessage(say.message, { nameDisplayMode, groupOpenId: renderGroupOpenId, markdown: true }).trim() || text,
             { shopName: shop.name, commandName },
           );
-          const markdown = isStaffUser && (say.staffPlayer || say.staffPlayers?.length)
+          const hasStaffContext = isStaffUser && (
+            say.staffPlayer ||
+            say.staffPlayers?.length ||
+            commandName === "list" ||
+            commandName === "events" ||
+            commandName === "库存"
+          );
+          const markdown = hasStaffContext
             ? formatQqStaffEnrichedMarkdown({
                 baseMarkdown,
                 commandName,

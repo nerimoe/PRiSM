@@ -20,7 +20,7 @@ import {
 import { QQ_BOT_PROVIDER, QqBotOpenApiClient, parseQqDestination, type QqFetchFn } from "./client.js";
 import {
   buildQqQuickActionsKeyboard,
-  buildQqStaffPlayerButtons,
+  buildQqStaffPlayerRows,
   formatQqAnnouncementMarkdown,
   formatQqMarkdownReply,
   renderQqBotMessage,
@@ -65,16 +65,17 @@ async function deliverMessageToDestinations(options: {
     const isStaffChannel = isStaffDest || isAdminGroup;
     const activeStaffPlayer = isStaffChannel ? staffPlayer : undefined;
 
-    const prefixButtons = useRich && activeStaffPlayer && shopCode
-      ? buildQqStaffPlayerButtons(activeStaffPlayer, {
+    const prefixRows = useRich && activeStaffPlayer && shopCode
+      ? buildQqStaffPlayerRows(activeStaffPlayer, {
           shopCode,
           appOrigin: env.APP_ORIGIN,
           commandAliases: loaded.bot.config.commandAliases,
           mode: "broadcast",
+          announcementKey,
         })
       : undefined;
 
-    const keyboard = attachQuickActions || (prefixButtons && prefixButtons.length > 0)
+    const keyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
       ? buildQqQuickActionsKeyboard({
           quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
           isPrivate,
@@ -82,7 +83,7 @@ async function deliverMessageToDestinations(options: {
           isStaff: isStaffDest,
           isAdminGroup,
           commandAliases: loaded.bot.config.commandAliases,
-          ...(prefixButtons && prefixButtons.length > 0 ? { prefixButtons } : {}),
+          ...(prefixRows && prefixRows.length > 0 ? { prefixRows } : {}),
         })
       : undefined;
 

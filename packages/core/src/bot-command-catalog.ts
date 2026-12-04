@@ -556,6 +556,7 @@ export type BotQuickActionId =
   | "items"
   | "history"
   | "lock"
+  | "shop.stock"
   | "events";
 
 export type BotQuickActionSpec = {
@@ -586,6 +587,7 @@ export const BOT_QUICK_ACTION_CATALOG: readonly BotQuickActionSpec[] = [
   { id: "items", label: "拥有物品", commandId: "items" },
   { id: "history", label: "游玩记录", commandId: "history" },
   { id: "lock", label: "门锁密码", commandId: "lock", requiresEffect: true },
+  { id: "shop.stock", label: "小卖铺库存", commandId: "shop.stock" },
   { id: "events", label: "近期动态", commandId: "events", staffOnly: true },
 ];
 
@@ -596,6 +598,7 @@ export const DEFAULT_BOT_QUICK_ACTIONS: readonly BotQuickActionId[] = [
   "login",
   "logout",
   "billing",
+  "events",
 ];
 
 const BOT_QUICK_ACTION_ID_SET = new Set<string>(BOT_QUICK_ACTION_CATALOG.map((item) => item.id));
