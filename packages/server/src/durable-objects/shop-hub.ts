@@ -77,9 +77,7 @@ type PageAttachment = { kind: "page"; deviceId: string; userId: string; v?: 2 };
 type BoardAttachment = { kind: "board" };
 /** A write a bot sent is answered from here if it arrives again (a resend after a lost reply). */
 const REPLAY_MS = 10 * 60_000;
-/** Fallback dedup window for older bot plugins that do not report `sentAt`. */
-export const CROSS_BOT_COMMAND_DEDUP_MS = 3_000;
-/** Maximum number of exact `sentAt` command fingerprints retained in memory (FIFO eviction). */
+/** Maximum number of claimed group command fingerprints retained in memory (FIFO eviction). */
 export const MAX_CLAIMED_COMMANDS = 512;
 
 function normalizeSentAtSeconds(sentAt: number): number {
@@ -87,33 +85,30 @@ function normalizeSentAtSeconds(sentAt: number): number {
 }
 
 /**
- * Fingerprints for cross-bot group command deduplication.
- * Returns null for private chats, where messaging two bots is two distinct user actions.
- * When `frame.sentAt` is provided, `exact` uniquely identifies that platform message (to the second)
- * so deduplication does not rely on a fixed time window.
+ * Fingerprint for cross-bot group command deduplication.
+ * Returns null when `frame.sentAt` is absent or for private chats (where messaging two bots
+ * is two distinct user actions). Including the platform send timestamp (normalized to seconds)
+ * uniquely identifies that message without relying on a fixed time window.
  */
 function crossBotCommandFingerprint(
   frame: BotCommandFrame,
   commandAliases?: BotCommandAliasMap | null,
-): { base: string; exact: string | null } | null {
+): string | null {
+  if (frame.sentAt === undefined) return null;
   const channel = normalizeBotReplyChannel(frame.channel, frame.from.provider);
   if (!channel || channel.startsWith("private:") || /^[^:]+:private:/i.test(channel)) return null;
   const target = frame.target ? `${frame.target.provider}:${frame.target.subject}` : "";
   const commandId = resolveBotCommand(frame.name, commandAliases)?.id
     ?? normalizeBotCommandToken(frame.name).toLowerCase();
-  const baseParts = [
+  return JSON.stringify([
     channel,
     frame.from.provider,
     frame.from.subject,
     commandId,
     frame.args.map((arg) => arg.trim()),
     target,
-  ];
-  const base = JSON.stringify(baseParts);
-  const exact = frame.sentAt !== undefined
-    ? JSON.stringify([...baseParts, normalizeSentAtSeconds(frame.sentAt)])
-    : null;
-  return { base, exact };
+    normalizeSentAtSeconds(frame.sentAt),
+  ]);
 }
 
 let BaseDurableObject: typeof DurableObject;
@@ -307,10 +302,8 @@ const WRITE_CHUNK = 40;
 export class ShopHub extends BaseDurableObject<Env> {
   /** Requests running now, so a resend while the first is in flight is not run twice. */
   private readonly running = new Set<string>();
-  /** Exact group command fingerprints (with platform `sentAt`) already claimed; bounded FIFO set. */
+  /** Group command fingerprints (with platform `sentAt`) already claimed; bounded FIFO set. */
   private readonly claimedCommands = new Set<string>();
-  /** Fallback recent group commands claimed by a bot (for older plugins without `sentAt`). */
-  private readonly recentCommands = new Map<string, { botId: string; at: number }>();
   /** What each connected commands bot is told, by token; cleared whenever the shop's bots are told something changed. */
   private readonly botViews = new Map<string, { bot: BotResource; view: BotView }>();
   private shop: string | null = null;
@@ -974,7 +967,7 @@ export class ShopHub extends BaseDurableObject<Env> {
       if (
         found.bot.enabled
         && resolveBotReplyTarget(found.bot.config, frame.channel, frame.from.provider).allowed
-        && !this.claimCrossBotCommand(found.bot.id, frame, found.bot.config.commandAliases)
+        && !this.claimCrossBotCommand(frame, found.bot.config.commandAliases)
       ) {
         // Another eligible bot in this shop already claimed the same group command within the dedup window.
         await this.remember(replayKey, { frames: [] } as never);
@@ -1020,39 +1013,23 @@ export class ShopHub extends BaseDurableObject<Env> {
   }
 
   /**
-   * Claims a group command for this bot.
-   * - When `frame.sentAt` is present, claims the exact `(channel, from, commandId, args, target, sentAtSec)`
-   *   fingerprint once without relying on a fixed time window (also deduplicating same-second spam).
-   * - Otherwise falls back to `CROSS_BOT_COMMAND_DEDUP_MS` for older plugins without `sentAt`,
-   *   allowing same-bot consecutive commands.
-   * Private chats are never deduplicated across bots.
+   * Claims a group command fingerprint once using `(channel, from, commandId, args, target, sentAtSec)`
+   * without relying on a fixed time window (also deduplicating same-second spam).
+   * Private chats and frames without `sentAt` are not deduplicated.
    */
   private claimCrossBotCommand(
-    botId: string,
     frame: BotCommandFrame,
     commandAliases?: BotCommandAliasMap | null,
   ): boolean {
     const fingerprint = crossBotCommandFingerprint(frame, commandAliases);
     if (!fingerprint) return true;
-    const now = Date.now();
-    for (const [key, entry] of this.recentCommands) {
-      if (now - entry.at >= CROSS_BOT_COMMAND_DEDUP_MS) this.recentCommands.delete(key);
+    if (this.claimedCommands.has(fingerprint)) return false;
+    this.claimedCommands.add(fingerprint);
+    while (this.claimedCommands.size > MAX_CLAIMED_COMMANDS) {
+      const oldest = this.claimedCommands.values().next().value;
+      if (oldest === undefined) break;
+      this.claimedCommands.delete(oldest);
     }
-    if (fingerprint.exact) {
-      if (this.claimedCommands.has(fingerprint.exact)) return false;
-      this.claimedCommands.add(fingerprint.exact);
-      while (this.claimedCommands.size > MAX_CLAIMED_COMMANDS) {
-        const oldest = this.claimedCommands.values().next().value;
-        if (oldest === undefined) break;
-        this.claimedCommands.delete(oldest);
-      }
-      // Also record in the fallback map so older plugins without `sentAt` still dedup during rolling upgrades.
-      this.recentCommands.set(fingerprint.base, { botId, at: now });
-      return true;
-    }
-    const existing = this.recentCommands.get(fingerprint.base);
-    if (existing && existing.botId !== botId) return false;
-    this.recentCommands.set(fingerprint.base, { botId, at: now });
     return true;
   }
 

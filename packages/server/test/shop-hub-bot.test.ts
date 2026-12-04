@@ -1000,7 +1000,7 @@ describe("what a page drawn from /session/page hears", () => {
       await hub.webSocketMessage(ws2 as any, JSON.stringify({ type: "hello", commands: 1 }));
       const says = (ws: FakeSocket) => ws.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.type === "say");
 
-      // 1. Both bots concurrently receive the exact same non-idempotent `/add` command in a group: only ONE executes and replies.
+      // 1. Both bots concurrently receive the exact same non-idempotent `/add` command in a group (same `sentAt`): only ONE executes and replies.
       const addCmd = {
         type: "command",
         name: "add",
@@ -1008,6 +1008,7 @@ describe("what a page drawn from /session/page hears", () => {
         from: { provider: "onebot", subject: "10001", name: "店员" },
         target: { provider: "onebot", subject: "20002", name: "玩家A" },
         channel: "onebot:group-1",
+        sentAt: 1733320000000,
       };
       await Promise.all([
         hub.webSocketMessage(ws1 as any, JSON.stringify({ ...addCmd, id: "b1-add-1" })),
@@ -1019,47 +1020,60 @@ describe("what a page drawn from /session/page hears", () => {
       const cmdEvents = (sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='bot.command'").get() as { n: number }).n;
       expect(cmdEvents).toBe(1);
 
-      // 2. Canonical alias dedup: bot-1 receives `login` and bot-2 receives `入场` for the same user in the same group -> only 1 reply.
+      // 2. Canonical alias dedup: bot-1 receives `login` (ms) and bot-2 receives `入场` (sec) for the same second -> only 1 reply.
       const before1 = says(ws1).length;
       const before2 = says(ws2).length;
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
         type: "command", id: "b1-alias", name: "login", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+        sentAt: 1733320010000,
       }));
       await hub.webSocketMessage(ws2 as any, JSON.stringify({
         type: "command", id: "b2-alias", name: "入场", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+        sentAt: 1733320010,
       }));
       expect(says(ws1).length - before1).toBe(1);
       expect(says(ws2).length - before2).toBe(0);
 
-      // 3. Same bot sending the same command with a new id within the window is NOT blocked.
+      // 3. Same-second duplicate spam is deduplicated, while the next second succeeds immediately (even on a different bot).
       const beforeSame = says(ws1).length;
+      const beforeOther = says(ws2).length;
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
         type: "command", id: "b1-wallet-1", name: "wallet", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+        sentAt: 1733320020000,
       }));
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
-        type: "command", id: "b1-wallet-2", name: "wallet", args: [],
+        type: "command", id: "b1-wallet-spam", name: "wallet", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+        sentAt: 1733320020500,
       }));
-      expect(says(ws1).length - beforeSame).toBe(2);
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-wallet-next-sec", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+        sentAt: 1733320021000,
+      }));
+      expect(says(ws1).length - beforeSame).toBe(1);
+      expect(says(ws2).length - beforeOther).toBe(1);
 
-      // 4. Private chats are NOT deduplicated across bots.
+      // 4. Private chats are NOT deduplicated across bots even with identical `sentAt`.
       const beforeDm1 = says(ws1).length;
       const beforeDm2 = says(ws2).length;
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
         type: "command", id: "b1-dm", name: "wallet", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "private:20002",
+        sentAt: 1733320030000,
       }));
       await hub.webSocketMessage(ws2 as any, JSON.stringify({
         type: "command", id: "b2-dm", name: "wallet", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "private:20002",
+        sentAt: 1733320030000,
       }));
       expect(says(ws1).length - beforeDm1).toBe(1);
       expect(says(ws2).length - beforeDm2).toBe(1);
 
-      // 5. A bot filtered out by replyGroups arriving first must NOT block an eligible second bot.
+      // 5. A bot filtered out by replyGroups arriving first must NOT claim the fingerprint or block an eligible second bot.
       sqlite.run(
         `UPDATE device_capabilities SET config_json=? WHERE shop_id='shop' AND device_id='bot-1' AND capability='bot'`,
         [JSON.stringify({ tokenId: "t1", replyGroups: [{ id: "only-other", name: "其他群", to: ["onebot:other-group"], templates: {} }] })],
@@ -1070,10 +1084,12 @@ describe("what a page drawn from /session/page hears", () => {
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
         type: "command", id: "b1-filtered", name: "wallet", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-2",
+        sentAt: 1733320040000,
       }));
       await hub.webSocketMessage(ws2 as any, JSON.stringify({
         type: "command", id: "b2-eligible", name: "wallet", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-2",
+        sentAt: 1733320040000,
       }));
       expect(says(ws1).length - beforeFilter1).toBe(0);
       expect(says(ws2).length - beforeFilter2).toBe(1);
@@ -1095,10 +1111,12 @@ describe("what a page drawn from /session/page hears", () => {
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
         type: "command", id: "b1-custom-login", name: "摸鱼", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+        sentAt: 1733320050000,
       }));
       await hub.webSocketMessage(ws2 as any, JSON.stringify({
         type: "command", id: "b2-custom-login", name: "login", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+        sentAt: 1733320050000,
       }));
       expect(says(ws1).length - beforeCustom1).toBe(1);
       expect(says(ws2).length - beforeCustom2).toBe(0);
@@ -1108,53 +1126,15 @@ describe("what a page drawn from /session/page hears", () => {
       await hub.webSocketMessage(ws1 as any, JSON.stringify({
         type: "command", id: "b1-custom-table", name: "开台", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+        sentAt: 1733320060000,
       }));
       await hub.webSocketMessage(ws2 as any, JSON.stringify({
         type: "command", id: "b2-legacy-table", name: "麻将列表", args: [],
         from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+        sentAt: 1733320060000,
       }));
       expect(says(ws1).length - beforeTable1).toBe(1);
       expect(says(ws2).length - beforeTable2).toBe(0);
-
-      // 7. Exact `sentAt` fingerprint dedup (no fixed time window):
-      // - ms and sec timestamps for the same second collide across bots
-      // - same-second duplicate spam from the same bot is also deduplicated
-      // - next second (`sentAt + 1000`) is allowed immediately even from a different bot
-      // - rolling upgrade: a legacy bot without `sentAt` arriving right after a `sentAt` bot is still deduplicated
-      const beforeSent1 = says(ws1).length;
-      const beforeSent2 = says(ws2).length;
-      await hub.webSocketMessage(ws1 as any, JSON.stringify({
-        type: "command", id: "b1-sent-1", name: "wallet", args: [],
-        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
-        sentAt: 1733320000000,
-      }));
-      // Same second expressed in Unix seconds from bot-2 -> deduped
-      await hub.webSocketMessage(ws2 as any, JSON.stringify({
-        type: "command", id: "b2-sent-1", name: "wallet", args: [],
-        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
-        sentAt: 1733320000,
-      }));
-      // Same second duplicate spam from bot-1 (different frame id) -> deduped
-      await hub.webSocketMessage(ws1 as any, JSON.stringify({
-        type: "command", id: "b1-sent-spam", name: "wallet", args: [],
-        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
-        sentAt: 1733320000500,
-      }));
-      // Legacy bot-2 without `sentAt` arriving right after -> deduped via fallback map
-      await hub.webSocketMessage(ws2 as any, JSON.stringify({
-        type: "command", id: "b2-legacy-after-sent", name: "wallet", args: [],
-        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
-      }));
-      expect(says(ws1).length - beforeSent1).toBe(1);
-      expect(says(ws2).length - beforeSent2).toBe(0);
-
-      // Next second (`1733320001000`) from bot-2 succeeds immediately without waiting 3s
-      await hub.webSocketMessage(ws2 as any, JSON.stringify({
-        type: "command", id: "b2-sent-next-sec", name: "wallet", args: [],
-        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
-        sentAt: 1733320001000,
-      }));
-      expect(says(ws2).length - beforeSent2).toBe(1);
     } finally {
       sqlite.close();
     }
