@@ -1,6 +1,8 @@
 import type { Env } from "../src/bindings.js";
 import { describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { createD1Executor } from "@prism/adapter-d1";
 import {
   PLAYER_DISPLAY_NAME_RULE_KEY,
@@ -8,14 +10,14 @@ import {
   parseIdentityNames,
   resolveIdentityName,
 } from "@prism/core";
-import { createSqlReadModels } from "@prism/storage-sql";
+import { createSqlReadModels, splitD1MigrationStatements } from "@prism/storage-sql";
 import { sha256 } from "../src/crypto.js";
 import { createD1DatabaseFromSqlite, initializeLocalDatabase } from "../src/local-server.js";
 import { getOrCreateShopDependencies } from "../src/middleware/tenant.js";
 import { runBotCommand } from "../src/resources/bot-commands.js";
 import { capabilities } from "../src/resources/capabilities/catalog.js";
 import { extractCommandChatNames, recordCommandChatNames } from "../src/resources/bot-commands.js";
-import { chatNames, listShopIdentityNameSources, recordChatNames } from "../src/resources/player-names.js";
+import { chatNames, listShopIdentityNameSources, recordChatNames, resolveShopPlayerDisplayNames } from "../src/resources/player-names.js";
 import { listAccountPlatformIdentities } from "../src/resources/platform-identities.js";
 import { withPrismAccountIdentities } from "../src/routes/shops/shop-player-identities.js";
 import { validateRows } from "../src/routes/shops/data/shop-data-v2-format.js";
@@ -383,6 +385,64 @@ describe("what chat platforms call a shop's players", () => {
     ).toEqual([
       { provider: "onebot", subject: "100", names: { default: "店员小王" } },
     ]);
+    sqlite.close();
+  });
+
+  it("migration 20261203074112 losslessly backfills legacy players.display_name before dropping the column", async () => {
+    const sqlite = new Database(":memory:");
+    sqlite.run("PRAGMA foreign_keys=OFF");
+    const migrationsDir = resolve(import.meta.dir, "../../../migrations");
+    const allFiles = readdirSync(migrationsDir).filter((file) => file.endsWith(".sql")).sort();
+    const targetFile = "20261203074112_identity_names_json_and_bot_dedup.sql";
+    const targetIdx = allFiles.indexOf(targetFile);
+    expect(targetIdx).toBeGreaterThan(0);
+
+    // Apply all migrations prior to 20261203074112.
+    for (const file of allFiles.slice(0, targetIdx)) {
+      for (const sql of splitD1MigrationStatements(readFileSync(resolve(migrationsDir, file), "utf8"))) {
+        sqlite.run(sql);
+      }
+    }
+
+    const now = "2026-01-01T00:00:00.000Z";
+    sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('u1','user',?,?)", [now, now]);
+    sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','Test',0,0,80,'u1')");
+    // 1. Cashier profile player -> backfills legacy players.display_name onto synthetic `cashier` identity
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-cashier','前台顾客','active',?)", [now]);
+    sqlite.run("INSERT INTO cashier_profiles(shop_id,player_id,card_kind,card_uid,created_at) VALUES ('shop','p-cashier','felica','0123456789ABCDEF',?)", [now]);
+    // 2. Pre-0057 chat + web player (both identities have NULL display_name) -> backfills onto chat identity only
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-legacy-chat','老群友','active',?)", [now]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,display_name) VALUES ('shop','p-legacy-chat','web-account','u-chat',?,NULL)", [now]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,display_name) VALUES ('shop','p-legacy-chat','onebot','12345',?,NULL)", [now]);
+    // 3. Player who already had player_identities.display_name -> keeps identity name untouched
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-modern','旧玩家名','active',?)", [now]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,display_name) VALUES ('shop','p-modern','web-account','u-mod',?,NULL)", [now]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,display_name) VALUES ('shop','p-modern','onebot','54321',?,'新群昵称')", [now]);
+    // 4. Player whose legacy players.display_name equals their ID -> no fake nickname written
+    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p-rawid','p-rawid','active',?)", [now]);
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,display_name) VALUES ('shop','p-rawid','onebot','99999',?,NULL)", [now]);
+
+    // Apply 20261203074112 and any later migrations.
+    for (const file of allFiles.slice(targetIdx)) {
+      for (const sql of splitD1MigrationStatements(readFileSync(resolve(migrationsDir, file), "utf8"))) {
+        sqlite.run(sql);
+      }
+    }
+
+    const db = createD1DatabaseFromSqlite(sqlite);
+    const resolved = await resolveShopPlayerDisplayNames(db, "shop", ["p-cashier", "p-legacy-chat", "p-modern", "p-rawid"]);
+    expect(resolved.get("p-cashier")).toBe("前台顾客");
+    expect(resolved.get("p-legacy-chat")).toBe("老群友");
+    expect(resolved.get("p-modern")).toBe("新群昵称");
+    expect(resolved.get("p-rawid")).toBe("p-rawid");
+
+    // Verify p-legacy-chat backfilled onto `onebot` (leaving `web-account` NULL), and p-rawid kept names_json NULL.
+    const chatIdRow = sqlite.query("SELECT names_json FROM player_identities WHERE shop_id = 'shop' AND player_id = 'p-legacy-chat' AND provider = 'onebot'").get() as { names_json: string | null };
+    const chatWebRow = sqlite.query("SELECT names_json FROM player_identities WHERE shop_id = 'shop' AND player_id = 'p-legacy-chat' AND provider = 'web-account'").get() as { names_json: string | null };
+    const rawIdRow = sqlite.query("SELECT names_json FROM player_identities WHERE shop_id = 'shop' AND player_id = 'p-rawid'").get() as { names_json: string | null };
+    expect(JSON.parse(chatIdRow.names_json!)).toEqual({ default: "老群友" });
+    expect(chatWebRow.names_json).toBeNull();
+    expect(rawIdRow.names_json).toBeNull();
     sqlite.close();
   });
 });

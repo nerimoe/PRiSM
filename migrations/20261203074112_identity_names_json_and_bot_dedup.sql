@@ -17,6 +17,47 @@ SELECT cp.shop_id, cp.player_id, 'cashier', cp.player_id, cp.created_at,
 FROM cashier_profiles cp
 JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id;
 
+-- Preserve legacy `players.display_name` on an existing platform identity for players that still have
+-- no scoped name yet (e.g. pre-0057 chat players whose identity display_name was never backfilled),
+-- before dropping `players.display_name`.
+UPDATE player_identities
+SET names_json = (
+  SELECT json_object('default', TRIM(p.display_name))
+  FROM players p
+  WHERE p.shop_id = player_identities.shop_id
+    AND p.id = player_identities.player_id
+)
+WHERE provider NOT IN ('web-account', 'aime')
+  AND names_json IS NULL
+  AND EXISTS (
+    SELECT 1
+    FROM players p
+    WHERE p.shop_id = player_identities.shop_id
+      AND p.id = player_identities.player_id
+      AND p.display_name IS NOT NULL
+      AND TRIM(p.display_name) <> ''
+      AND TRIM(p.display_name) <> p.id
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM player_identities pi2
+    WHERE pi2.shop_id = player_identities.shop_id
+      AND pi2.player_id = player_identities.player_id
+      AND pi2.provider NOT IN ('web-account', 'aime')
+      AND pi2.names_json IS NOT NULL
+      AND TRIM(pi2.names_json) <> ''
+      AND TRIM(pi2.names_json) <> '{}'
+  )
+  AND player_identities.rowid = (
+    SELECT pi3.rowid
+    FROM player_identities pi3
+    WHERE pi3.shop_id = player_identities.shop_id
+      AND pi3.player_id = player_identities.player_id
+      AND pi3.provider NOT IN ('web-account', 'aime')
+    ORDER BY pi3.created_at ASC, pi3.rowid ASC
+    LIMIT 1
+  );
+
 -- Drop the redundant static `players.display_name` column now that all names live on `player_identities.names_json`.
 ALTER TABLE players DROP COLUMN display_name;
 
