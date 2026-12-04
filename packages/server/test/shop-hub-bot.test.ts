@@ -1115,6 +1115,46 @@ describe("what a page drawn from /session/page hears", () => {
       }));
       expect(says(ws1).length - beforeTable1).toBe(1);
       expect(says(ws2).length - beforeTable2).toBe(0);
+
+      // 7. Exact `sentAt` fingerprint dedup (no fixed time window):
+      // - ms and sec timestamps for the same second collide across bots
+      // - same-second duplicate spam from the same bot is also deduplicated
+      // - next second (`sentAt + 1000`) is allowed immediately even from a different bot
+      // - rolling upgrade: a legacy bot without `sentAt` arriving right after a `sentAt` bot is still deduplicated
+      const beforeSent1 = says(ws1).length;
+      const beforeSent2 = says(ws2).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-sent-1", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
+        sentAt: 1733320000000,
+      }));
+      // Same second expressed in Unix seconds from bot-2 -> deduped
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-sent-1", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
+        sentAt: 1733320000,
+      }));
+      // Same second duplicate spam from bot-1 (different frame id) -> deduped
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-sent-spam", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
+        sentAt: 1733320000500,
+      }));
+      // Legacy bot-2 without `sentAt` arriving right after -> deduped via fallback map
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-legacy-after-sent", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
+      }));
+      expect(says(ws1).length - beforeSent1).toBe(1);
+      expect(says(ws2).length - beforeSent2).toBe(0);
+
+      // Next second (`1733320001000`) from bot-2 succeeds immediately without waiting 3s
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-sent-next-sec", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-4",
+        sentAt: 1733320001000,
+      }));
+      expect(says(ws2).length - beforeSent2).toBe(1);
     } finally {
       sqlite.close();
     }
