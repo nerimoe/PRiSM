@@ -181,10 +181,23 @@ export function ResourceEditor({
 
   // All resources in this shop (for IoT controller picker and Bot door picker)
   const [shopResources, setShopResources] = useState<Resource[]>([]);
+  const [shopResourcesLoaded, setShopResourcesLoaded] = useState(false);
   useEffect(() => {
+    let cancelled = false;
+    setShopResourcesLoaded(false);
     Api.machines(shopId)
-      .then((r) => setShopResources(r.machines))
-      .catch(() => setShopResources([]));
+      .then((r) => {
+        if (!cancelled) setShopResources(r.machines);
+      })
+      .catch(() => {
+        if (!cancelled) setShopResources([]);
+      })
+      .finally(() => {
+        if (!cancelled) setShopResourcesLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [shopId]);
 
   const selfIotId = value?.iot?.nodeId ?? SELF_IOT_REF;
@@ -405,7 +418,7 @@ export function ResourceEditor({
       const warnings = result.warnings.map((w) => w.message);
       const { qqOfficial: importedQq, ...restSettings } = result.settings;
       if (importedQq && !bot.qqOfficial) {
-        warnings.push("当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置");
+        warnings.push(t("当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置"));
       }
       setBot((current) => {
         if (!importedQq || !current.qqOfficial) {
@@ -2101,6 +2114,7 @@ export function ResourceEditor({
               <button
                 type="button"
                 className={compactActionBtn}
+                disabled={!shopResourcesLoaded}
                 onClick={() => botImportInputRef.current?.click()}
                 title={t("从 JSON 导入 Bot 配置（保留当前接入凭据）")}
               >

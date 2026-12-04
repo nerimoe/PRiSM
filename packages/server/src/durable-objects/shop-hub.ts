@@ -11,7 +11,7 @@ import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyA
 import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
-import { announcementDeliveries, botMessage, canonicalBotCommand, maskBotMessagePlayers, normalizeBotReplyChannel, resolveBotReplyTarget, type BotMessage } from "@prism/core";
+import { announcementDeliveries, botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, resolveBotCommand, resolveBotReplyTarget, type BotCommandAliasMap, type BotMessage } from "@prism/core";
 import {
   applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
@@ -84,15 +84,20 @@ export const CROSS_BOT_COMMAND_DEDUP_MS = 3_000;
  * Fingerprint for cross-bot group command deduplication.
  * Returns null for private chats, where messaging two bots is two distinct user actions.
  */
-function crossBotCommandFingerprint(frame: BotCommandFrame): string | null {
+function crossBotCommandFingerprint(
+  frame: BotCommandFrame,
+  commandAliases?: BotCommandAliasMap | null,
+): string | null {
   const channel = normalizeBotReplyChannel(frame.channel, frame.from.provider);
   if (!channel || channel.startsWith("private:") || /^[^:]+:private:/i.test(channel)) return null;
   const target = frame.target ? `${frame.target.provider}:${frame.target.subject}` : "";
+  const commandId = resolveBotCommand(frame.name, commandAliases)?.id
+    ?? normalizeBotCommandToken(frame.name).toLowerCase();
   return JSON.stringify([
     channel,
     frame.from.provider,
     frame.from.subject,
-    canonicalBotCommand(frame.name),
+    commandId,
     frame.args.map((arg) => arg.trim()),
     target,
   ]);
@@ -954,7 +959,7 @@ export class ShopHub extends BaseDurableObject<Env> {
       if (
         found.bot.enabled
         && resolveBotReplyTarget(found.bot.config, frame.channel, frame.from.provider).allowed
-        && !this.claimCrossBotCommand(found.bot.id, frame)
+        && !this.claimCrossBotCommand(found.bot.id, frame, found.bot.config.commandAliases)
       ) {
         // Another eligible bot in this shop already claimed the same group command within the dedup window.
         await this.remember(replayKey, { frames: [] } as never);
@@ -1004,8 +1009,12 @@ export class ShopHub extends BaseDurableObject<Env> {
    * Returns false only when a *different* bot already claimed the same fingerprint
    * within the window; same-bot consecutive commands and private chats are always allowed.
    */
-  private claimCrossBotCommand(botId: string, frame: BotCommandFrame): boolean {
-    const fingerprint = crossBotCommandFingerprint(frame);
+  private claimCrossBotCommand(
+    botId: string,
+    frame: BotCommandFrame,
+    commandAliases?: BotCommandAliasMap | null,
+  ): boolean {
+    const fingerprint = crossBotCommandFingerprint(frame, commandAliases);
     if (!fingerprint) return true;
     const now = Date.now();
     for (const [key, entry] of this.recentCommands) {

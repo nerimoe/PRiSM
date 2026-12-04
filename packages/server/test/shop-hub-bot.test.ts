@@ -1077,6 +1077,44 @@ describe("what a page drawn from /session/page hears", () => {
       }));
       expect(says(ws1).length - beforeFilter1).toBe(0);
       expect(says(ws2).length - beforeFilter2).toBe(1);
+
+      // 6. Custom commandAliases resolve to the canonical English command ID for cross-bot dedup.
+      sqlite.run(
+        `UPDATE device_capabilities SET config_json=? WHERE shop_id='shop' AND device_id='bot-1' AND capability='bot'`,
+        [JSON.stringify({
+          tokenId: "t1",
+          commandAliases: {
+            login: { aliases: ["摸鱼"] },
+            "table.list": { label: "开台" },
+          },
+        })],
+      );
+      await hub.botsChanged();
+      const beforeCustom1 = says(ws1).length;
+      const beforeCustom2 = says(ws2).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-custom-login", name: "摸鱼", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+      }));
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-custom-login", name: "login", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+      }));
+      expect(says(ws1).length - beforeCustom1).toBe(1);
+      expect(says(ws2).length - beforeCustom2).toBe(0);
+
+      const beforeTable1 = says(ws1).length;
+      const beforeTable2 = says(ws2).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-custom-table", name: "开台", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+      }));
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-legacy-table", name: "麻将列表", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-3",
+      }));
+      expect(says(ws1).length - beforeTable1).toBe(1);
+      expect(says(ws2).length - beforeTable2).toBe(0);
     } finally {
       sqlite.close();
     }

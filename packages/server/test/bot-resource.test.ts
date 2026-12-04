@@ -434,4 +434,104 @@ describe("the bot seats players through the platform", () => {
     const nonBot = await call("GET", "/api/v1/merchant/machines/door/bot-config/export", OWNER);
     expect(nonBot.status).toBe(404);
   });
+
+  it("preserves QQ Official Bot credentials on import, skips when unconfigured, and rejects oversized payloads", async () => {
+    const { sqlite, call, createBot } = await fixture();
+    const qqSourceRes = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "QQ Bot 源",
+      bot: {
+        qqOfficial: {
+          appId: "102030405",
+          sandbox: true,
+          richMessages: false,
+          welcomeEnabled: false,
+          nameDisplayMode: "nickname",
+          quickActions: ["wallet"],
+          broadcastQuickActions: false,
+          knownGroups: [{ groupOpenId: "grp-open-1", name: "玩家群", showAdminCommands: true }],
+        },
+      },
+      qqOfficialSecret: "source-qq-secret",
+    });
+    expect(qqSourceRes.status).toBe(201);
+    const qqSourceId = qqSourceRes.body.machine.id as string;
+
+    const qqTargetRes = await call("POST", "/api/v1/merchant/machines", OWNER, {
+      shopId: "shop",
+      name: "QQ Bot 目标",
+      bot: {
+        qqOfficial: {
+          appId: "908070605",
+          sandbox: false,
+          richMessages: true,
+          welcomeEnabled: true,
+          nameDisplayMode: "group_card",
+          broadcastQuickActions: true,
+          knownGroups: [],
+        },
+      },
+      qqOfficialSecret: "target-qq-secret",
+    });
+    expect(qqTargetRes.status).toBe(201);
+    const qqTargetId = qqTargetRes.body.machine.id as string;
+    const beforeSecretRow = sqlite.query(
+      "SELECT secret_json FROM device_capabilities WHERE shop_id='shop' AND device_id=? AND capability='bot'",
+    ).get(qqTargetId) as { secret_json: string };
+
+    const exported = await call("GET", `/api/v1/merchant/machines/${qqSourceId}/bot-config/export`, OWNER);
+    expect(exported.status).toBe(200);
+    const exportedJson = JSON.stringify(exported.body);
+    expect(exportedJson).not.toContain("102030405");
+    expect(exportedJson).not.toContain("source-qq-secret");
+    expect(exportedJson).not.toContain("appId");
+    expect(exportedJson).not.toContain("appSecret");
+
+    // Importing into a configured QQ Official Bot preserves its appId and encrypted qqOfficialSecret.
+    const importedQq = await call("POST", `/api/v1/merchant/machines/${qqTargetId}/bot-config/import`, OWNER, {
+      ...exported.body,
+      settings: {
+        ...exported.body.settings,
+        qqOfficial: {
+          ...exported.body.settings.qqOfficial,
+          appId: "hijack-app-id",
+          appSecret: "hijack-secret",
+        },
+      },
+    });
+    expect(importedQq.status).toBe(200);
+    expect(importedQq.body.warnings.map((w: any) => w.code)).toEqual(["credentials_ignored"]);
+    expect(importedQq.body.machine.hasQqOfficialSecret).toBe(true);
+    expect(importedQq.body.machine.bot.qqOfficial).toMatchObject({
+      appId: "908070605",
+      sandbox: true,
+      richMessages: false,
+      welcomeEnabled: false,
+      nameDisplayMode: "nickname",
+      quickActions: ["wallet"],
+      broadcastQuickActions: false,
+    });
+    expect(importedQq.body.machine.bot.qqOfficial.knownGroups).toMatchObject([
+      { groupOpenId: "grp-open-1", name: "玩家群", showAdminCommands: true },
+    ]);
+    const afterSecretRow = sqlite.query(
+      "SELECT secret_json FROM device_capabilities WHERE shop_id='shop' AND device_id=? AND capability='bot'",
+    ).get(qqTargetId) as { secret_json: string };
+    expect(afterSecretRow.secret_json).toBe(beforeSecretRow.secret_json);
+
+    // Importing QQ Official settings into a Bot without QQ Official AppID skips them with a warning.
+    const plainTarget = await createBot();
+    const skipped = await call("POST", `/api/v1/merchant/machines/${plainTarget.id}/bot-config/import`, OWNER, exported.body);
+    expect(skipped.status).toBe(200);
+    expect(skipped.body.warnings.map((w: any) => w.code)).toEqual(["qq_official_skipped"]);
+    expect(skipped.body.machine.bot.qqOfficial ?? null).toBeNull();
+
+    // Oversized payloads (> 2 MiB) are rejected with 413.
+    const oversized = await call("POST", `/api/v1/merchant/machines/${plainTarget.id}/bot-config/import`, OWNER, {
+      ...exported.body,
+      padding: "x".repeat(2 * 1024 * 1024 + 64),
+    });
+    expect(oversized.status).toBe(413);
+    expect(oversized.body.error.code).toBe("BOT_CONFIG_IMPORT_TOO_LARGE");
+  });
 });

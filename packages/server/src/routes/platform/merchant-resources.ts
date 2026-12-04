@@ -2002,6 +2002,8 @@ merchantResourceRouter.get("/machines/:id/bot-config/export", async (c) => {
   return c.json(exportBotConfig(config));
 });
 
+const MAX_BOT_CONFIG_IMPORT_BYTES = 2 * 1024 * 1024;
+
 merchantResourceRouter.post("/machines/:id/bot-config/import", async (c) => {
   const user = requireUser(c);
   const id = c.req.param("id");
@@ -2017,13 +2019,20 @@ merchantResourceRouter.post("/machines/:id/bot-config/import", async (c) => {
   const stored = await storedCapabilities(c.env.DB, shopId, id);
   const botCap = stored.get("bot");
   if (!botCap) jsonError(404, "这个资源没有启用店铺 Bot 能力", "BOT_NOT_FOUND");
+  const contentLength = Number(c.req.header("content-length") ?? "");
+  if (Number.isFinite(contentLength) && contentLength > MAX_BOT_CONFIG_IMPORT_BYTES) {
+    jsonError(413, "配置文件过大（上限 2 MiB）", "BOT_CONFIG_IMPORT_TOO_LARGE");
+  }
+  const rawText = await c.req.text().catch(() => "");
+  if (new TextEncoder().encode(rawText).byteLength > MAX_BOT_CONFIG_IMPORT_BYTES) {
+    jsonError(413, "配置文件过大（上限 2 MiB）", "BOT_CONFIG_IMPORT_TOO_LARGE");
+  }
   const before = botCap.config as BotConfig;
-  const raw = await c.req.json().catch(() => null);
   const doorRows = await c.env.DB.prepare(
     "SELECT device_id FROM device_capabilities WHERE shop_id=? AND capability='door'",
   ).bind(shopId).all<{ device_id: string }>();
   const validDoorResourceIds = new Set(doorRows.results.map((row) => row.device_id));
-  const parsed = parseBotConfigImport(raw, { validDoorResourceIds });
+  const parsed = parseBotConfigImport(rawText, { validDoorResourceIds });
   if (!parsed.ok) {
     jsonError(422, parsed.error, "BOT_CONFIG_IMPORT_INVALID");
   }
@@ -2042,11 +2051,15 @@ merchantResourceRouter.post("/machines/:id/bot-config/import", async (c) => {
     }
   }
   // Never modify or overwrite the Bot's credentials (`tokenId`, `qqOfficial.appId`, `botCap.secrets`).
-  const config = capabilities.bot.config.parse({
+  const configParsed = capabilities.bot.config.safeParse({
     ...restSettings,
     ...(before.tokenId ? { tokenId: before.tokenId } : {}),
     ...(nextQqOfficial ? { qqOfficial: nextQqOfficial } : {}),
   });
+  if (!configParsed.success) {
+    jsonError(422, configParsed.error.issues[0]?.message ?? "Bot 配置无效", "BOT_CONFIG_IMPORT_INVALID");
+  }
+  const config = configParsed.data;
   const next = new Map(stored);
   next.set("bot", { config, secrets: botCap.secrets, credentialHash: botCap.credentialHash });
   await commitConfig({
