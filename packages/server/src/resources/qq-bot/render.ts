@@ -53,7 +53,8 @@ export function shopPlayerWebDeepLink(appOrigin: string | undefined, shopCode: s
  * `qqbot` identity (falling back to `displayName`), and ALWAYS keeps their canonical `playerId`
  * visible for unambiguous cross-group staff lookup:
  * - plain text: `群A名片 (p_1)`
- * - markdown (`markdown: true`): `**群A名片** (\`p_1\`)`
+ * - markdown (`markdown: true`): `**群A名片** (<qqbot-cmd-input text="p_1" show="p_1" />)`
+ *   so tapping the ID in any group/C2C immediately inserts it into the input box for easy copy.
  */
 export function renderQqBotMessage(
   message: BotMessage,
@@ -73,10 +74,14 @@ export function renderQqBotMessage(
       const qqLabel = resolveIdentityName(qqNames, { scope, preferScope: mode !== "nickname" });
       const fallbackDisplay = segment.player.displayName?.trim() || undefined;
       const label = qqLabel || (fallbackDisplay && fallbackDisplay !== canonicalId ? fallbackDisplay : undefined);
-      if (label && label !== canonicalId) {
-        return asMarkdown ? `**${label}** (\`${canonicalId}\`)` : `${label} (${canonicalId})`;
+      if (asMarkdown) {
+        const idTag = qqInlineInputTag(canonicalId, canonicalId);
+        return label && label !== canonicalId ? `**${label}** (${idTag})` : idTag;
       }
-      return asMarkdown ? `\`${canonicalId}\`` : canonicalId;
+      if (label && label !== canonicalId) {
+        return `${label} (${canonicalId})`;
+      }
+      return canonicalId;
     })
     .join("");
 }
@@ -142,9 +147,10 @@ function formatStaffPlayerActionFooter(
   const delCmd = `/${botCommandDisplayLabel("del", options.commandAliases)}`;
   const overwriteCmd = `/${botCommandDisplayLabel("overwrite", options.commandAliases)}`;
   const targetId = player.playerId;
+  const idTag = qqInlineInputTag(targetId, targetId);
   const label = player.displayName && player.displayName !== targetId
-    ? `**${player.displayName}** (\`${targetId}\`)`
-    : `\`${targetId}\``;
+    ? `**${player.displayName}** (${idTag})`
+    : idTag;
 
   const actions = [
     qqInlineInputTag(`${addCmd} ${targetId} `, "加赠送"),
@@ -154,7 +160,7 @@ function formatStaffPlayerActionFooter(
   ];
   const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
   const linkPart = link ? ` · [打开后台](${link})` : "";
-  return `---\n> 🛠️ 店员快捷（${label}）：${actions.join(" · ")}${linkPart}`;
+  return `***\n> 🛠️ 店员快捷（${label}）：${actions.join(" · ")}${linkPart}`;
 }
 
 /**
@@ -191,12 +197,12 @@ export function formatQqStaffEnrichedMarkdown(options: {
           ? `> 当前共 **${options.staffPlayers.length}** 人在店（点击玩家查看账单与操作）`
           : "> 请点击下方对应玩家 ID 继续操作";
 
-    const lines = [title, hintLine, "", "---"];
+    const lines = [title, hintLine, "", "***"];
     for (const p of options.staffPlayers) {
       const targetId = p.playerId;
       const showLabel = p.displayName && p.displayName !== targetId ? p.displayName : targetId;
       const cmdTag = qqInlineCmdTag(`${billingCmd} ${targetId}`, showLabel, options.isPrivate);
-      const idChip = p.displayName && p.displayName !== targetId ? ` (\`${targetId}\`)` : "";
+      const idChip = p.displayName && p.displayName !== targetId ? ` (${qqInlineInputTag(targetId, targetId)})` : "";
       const link = merchantPlayerDeepLink(options.appOrigin, options.shopCode, targetId);
       const linkPart = link ? ` · [后台](${link})` : "";
       const detailPart = p.detail ? ` · ${p.detail}` : "";
@@ -242,7 +248,7 @@ export function formatQqPlayerEnrichedMarkdown(options: {
       ...(webUrl ? [`[前往网页获取绑定码](${webUrl})`] : []),
     ];
     if (hints.length) {
-      return `${options.baseMarkdown}\n\n---\n> 🔗 快速绑定：${hints.join(" · ")}`;
+      return `${options.baseMarkdown}\n\n***\n> 🔗 快速绑定：${hints.join(" · ")}`;
     }
     return options.baseMarkdown;
   }
@@ -254,7 +260,7 @@ export function formatQqPlayerEnrichedMarkdown(options: {
       ...(webLink ? [webLink] : []),
     ];
     if (hints.length) {
-      return `${options.baseMarkdown}\n\n---\n> ⚡ 快捷入口：${hints.join(" · ")}`;
+      return `${options.baseMarkdown}\n\n***\n> ⚡ 快捷入口：${hints.join(" · ")}`;
     }
   }
 
@@ -268,7 +274,7 @@ export function formatQqPlayerEnrichedMarkdown(options: {
       qqInlineInputTag(`${keepCmd} `, "延迟关机"),
       ...(webLink ? [webLink] : []),
     ];
-    return `${options.baseMarkdown}\n\n---\n> 🎮 机台微操：${hints.join(" · ")}`;
+    return `${options.baseMarkdown}\n\n***\n> 🎮 机台微操：${hints.join(" · ")}`;
   }
 
   return options.baseMarkdown;
@@ -307,7 +313,7 @@ export function formatQqMarkdownReply(
   }
   const [first, ...rest] = rawLines;
   const restBody = rest.join("\n").trim();
-  return `### ${headerTitle}\n> ${first}\n\n---\n${restBody}`;
+  return `### ${headerTitle}\n> ${first}\n\n***\n${restBody}`;
 }
 
 /** Map a shop announcement key to a semantic QQ Markdown card title. */
@@ -598,7 +604,7 @@ export function buildQqWelcomeReply(options: {
     `### 👋 欢迎使用 ${options.shopName} 店铺助手`,
     `> 输入 \`/\` 呼出指令面板，或直接点击下方快捷按钮`,
     "",
-    "---",
+    "***",
     ...(readonly
       ? [
           `- **店内动态**：\`${c("list")}\` 在店名单 · \`${c("show")}\` 设备状态 · \`${c("table.list")}\` 桌游桌位`,
@@ -647,7 +653,7 @@ export function buildQqC2cAutoReply(options: {
   const markdown = [
     `### 🤖 ${options.shopName} · 自动服务助手`,
     `> 私聊仅支持查询类指令（输入 \`/\` 查看菜单）；入场、绑定、充值或联系店员请前往店铺群或店铺网页。`,
-    ...(webUrl ? ["", `---`, `> 🌐 [打开店铺网页自助办理](${webUrl})`] : []),
+    ...(webUrl ? ["", `***`, `> 🌐 [打开店铺网页自助办理](${webUrl})`] : []),
   ].join("\n");
   const row0: QqKeyboardButton[] = [
     callbackButton("c2c_list", "在店名单", c("list"), { style: 1 }),

@@ -363,7 +363,7 @@ export function rosterMarkdown(
   }
 
   const parts: Array<string | BotMessagePlayer> = [
-    `### 👥 在店玩家 · ${options.shopName}\n> 当前共 **${total}** 人在店\n\n---`,
+    `### 👥 在店玩家 · ${options.shopName}\n> 当前共 **${total}** 人在店\n\n***`,
   ];
   for (const group of shown) {
     parts.push(`\n**${group.icon} ${group.heading}**`);

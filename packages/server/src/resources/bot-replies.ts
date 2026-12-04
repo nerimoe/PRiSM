@@ -253,7 +253,7 @@ export function receiptMarkdown(
     summaryLines.push(`> ⚠️ **余额不足**，还差 **\`${amount(-balanceAfter)} ${currency}\`**，请先充值或联系店员`);
   }
 
-  const bodyLines: string[] = ["---"];
+  const bodyLines: string[] = ["***"];
 
   if (sessions.length) {
     bodyLines.push("**计费明细**");
@@ -329,7 +329,7 @@ export function walletMarkdown(
   return botMessage(
     `### 💰 钱包余额 · ${options.shopName}`,
     ...playerParts,
-    `\n> 可用总额：**\`${amount(total)} ${options.currency}\`**\n\n---\n${lines.join("\n")}`,
+    `\n> 可用总额：**\`${amount(total)} ${options.currency}\`**\n\n***\n${lines.join("\n")}`,
   );
 }
 
@@ -357,7 +357,7 @@ export function itemsMarkdown(
   return botMessage(
     `### 🎒 拥有物品 · ${options.shopName}`,
     ...playerParts,
-    `\n> 共持有 **${holdings.length}** 项物品与卡券\n\n---\n${lines.join("\n")}`,
+    `\n> 共持有 **${holdings.length}** 项物品与卡券\n\n***\n${lines.join("\n")}`,
   );
 }
 
@@ -387,7 +387,7 @@ export function historyMarkdown(
   return botMessage(
     `### 📜 游玩记录 · ${options.shopName}`,
     ...playerParts,
-    `\n> 最近 **${sessions.length}** 条场次记录\n\n---\n${lines.join("\n")}`,
+    `\n> 最近 **${sessions.length}** 条场次记录\n\n***\n${lines.join("\n")}`,
   );
 }
 
@@ -399,7 +399,7 @@ export function redeemMarkdown(granted: R[], options: { shopName: string }): Bot
     return botMessage(`### 🎁 兑换完成 · ${options.shopName}\n> 兑换成功，但本次未包含发放物品`);
   }
   const lines = granted.map((row) => `- **${row.assetName || row.assetCode || "资产"}** · **\`×${amount(row.quantity)}\`**`);
-  return botMessage(`### 🎁 兑换成功 · ${options.shopName}\n> 已发放以下物品到您的账户：\n\n---\n${lines.join("\n")}`);
+  return botMessage(`### 🎁 兑换成功 · ${options.shopName}\n> 已发放以下物品到您的账户：\n\n***\n${lines.join("\n")}`);
 }
 
 /**
@@ -477,7 +477,7 @@ export function staffPlayerOverviewMarkdown(options: {
   return botMessage(
     `### 👤 玩家概览 · ${shopName}`,
     ...playerParts,
-    `\n> 当前状态：**⚪ 不在店**\n> 可用余额：**\`${amount(total)} ${currency}\`**\n\n---\n${details.join("\n")}`,
+    `\n> 当前状态：**⚪ 不在店**\n> 可用余额：**\`${amount(total)} ${currency}\`**\n\n***\n${details.join("\n")}`,
   );
 }
 
@@ -499,7 +499,7 @@ export function entryMarkdown(
   return botMessage(
     `### ${result.created ? "🟢" : "ℹ️"} 入场打卡 · ${options.shopName}`,
     ...playerParts,
-    `\n${statusLine}${extraLines.length ? `\n\n---\n${extraLines.join("\n")}` : ""}`,
+    `\n${statusLine}${extraLines.length ? `\n\n***\n${extraLines.join("\n")}` : ""}`,
   );
 }
 
@@ -536,7 +536,7 @@ export function devicesMarkdown(
     ...(offCount ? [`⚪ 关机 **${offCount}**`] : []),
     ...(offlineCount ? [`🟡 离线 **${offlineCount}**`] : []),
   ];
-  return botMessage(`${header}\n> ${summaryParts.join(" · ")}\n\n---\n${rows.join("\n")}`);
+  return botMessage(`${header}\n> ${summaryParts.join(" · ")}\n\n***\n${rows.join("\n")}`);
 }
 
 /**
@@ -581,7 +581,7 @@ export function tablesMarkdown(
     ...(waitingCount ? [`🟡 等位 **${waitingCount}**`] : []),
     ...(playingCount ? [`🔴 对局 **${playingCount}**`] : []),
   ];
-  return botMessage(`${header}\n> ${summaryParts.join(" · ")}\n\n---\n${rows.join("\n")}`);
+  return botMessage(`${header}\n> ${summaryParts.join(" · ")}\n\n***\n${rows.join("\n")}`);
 }
 
 /**

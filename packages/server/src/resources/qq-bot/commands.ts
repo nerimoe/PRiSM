@@ -481,7 +481,7 @@ export async function executeQqCommandAndReply(input: {
             says: [{
               message: [{ text: msgText }],
               markdown: [{
-                text: `### 💡 请前往店铺群或网页操作 · ${shop.name}\n> ${msgText}${webUrl ? `\n\n---\n> 🌐 [打开店铺网页自助办理](${webUrl})` : ""}`,
+                text: `### 💡 请前往店铺群或网页操作 · ${shop.name}\n> ${msgText}${webUrl ? `\n\n***\n> 🌐 [打开店铺网页自助办理](${webUrl})` : ""}`,
               }],
               ...(webUrl ? { actions: [{ id: "c2c_web_go", label: "打开店铺网页", url: webUrl, style: "primary" as const }] } : {}),
             }],

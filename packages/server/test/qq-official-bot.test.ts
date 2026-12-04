@@ -442,7 +442,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(announceMsgs[0]!.url).toBe("https://api.bot.qq.com/v2/users/STAFF_OPENID/messages");
     expect(announceMsgs[0]!.body.msg_id).toBeUndefined();
     expect(announceMsgs[0]!.body.markdown.content).toContain("### 🚪 玩家入场 · Arcade");
-    expect(announceMsgs[0]!.body.markdown.content).toContain("**QQ小明** (`p-1`)");
+    expect(announceMsgs[0]!.body.markdown.content).toContain('**QQ小明** (<qqbot-cmd-input text="p-1" show="p-1" />)');
 
     // 5. Non-staff C2C side-effect commands (e.g. /bind) are refused with web guidance, and non-command C2C gets rich auto-reply.
     const beforeC2cGuard = sent.length;
@@ -613,7 +613,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_B" })).toBe("群B名片 (p_1) 已退场");
     expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_OTHER" })).toBe("QQ昵称B (p_1) 已退场");
     expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "nickname", groupOpenId: "GRP_A" })).toBe("QQ昵称B (p_1) 已退场");
-    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", markdown: true })).toBe("**群A名片** (`p_1`) 已退场");
+    expect(renderQqBotMessage(groupIdentityMsg, { nameDisplayMode: "group_card", groupOpenId: "GRP_A", markdown: true })).toBe('**群A名片** (<qqbot-cmd-input text="p_1" show="p_1" />) 已退场');
     expect(shortQqOpenIdLabel("A1B2C3D4E5F6")).toBe("未绑定QQ用户 (…E5F6)");
 
     // Staff Markdown enrichment ALWAYS passes canonical `playerId` in command payloads (even when displayName has spaces).
@@ -627,7 +627,7 @@ describe("QQ Official Bot Webhook adapter", () => {
       staffPlayers: [{ playerId: "p_1", displayName: "alice 空格名", detail: "1h20m" }],
     });
     expect(c2cStaffMd).toContain(`<qqbot-cmd-enter text="${encodeURIComponent("/billing p_1")}" />`);
-    expect(c2cStaffMd).toContain("(`p_1`)");
+    expect(c2cStaffMd).toContain('(<qqbot-cmd-input text="p_1" show="p_1" />)');
     expect(c2cStaffMd).toContain("[后台](https://prism.test/merchant/shop1/players?player=p_1)");
 
     const groupStaffMd = formatQqStaffEnrichedMarkdown({
@@ -973,7 +973,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(maskedMsg?.body.markdown.content).not.toContain("同名玩家");
     expect(maskedMsg?.body.markdown.content).not.toContain("隐私昵称");
     expect(maskedMsg?.body.markdown.content).toContain("玩家");
-    expect(unmaskedMsg?.body.markdown.content).toContain("**隐私昵称** (`p-dup-1`)");
+    expect(unmaskedMsg?.body.markdown.content).toContain('**隐私昵称** (<qqbot-cmd-input text="p-dup-1" show="p-dup-1" />)');
 
     // 5. Idle reminder & platform maintenance delivery.
     const beforeSys = sent.length;
@@ -1186,7 +1186,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(adminGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/logout p-guest")).toBe(true);
     expect(staffDmMsg?.body.markdown.content).toContain("店员快捷");
     expect(staffDmMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => b.action.data === "cmd:/billing p-guest")).toBe(true);
-    expect(playerGrpMsg?.body.markdown.content).toContain("**玩家群名片** (`p-guest`)");
+    expect(playerGrpMsg?.body.markdown.content).toContain('**玩家群名片** (<qqbot-cmd-input text="p-guest" show="p-guest" />)');
     expect(playerGrpMsg?.body.markdown.content).not.toContain("店员快捷");
     expect(playerGrpMsg?.body.keyboard.content.rows[0].buttons.some((b: any) => String(b.action.data).includes("p-guest"))).toBe(false);
 

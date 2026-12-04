@@ -43,7 +43,7 @@ export function stockMarkdown(kiosks: Kiosk[], options: { shopName: string }): B
       : ["- 还没有商品"];
     return [title, ...rows].join("\n");
   });
-  return botMessage(`### 📦 小卖铺库存 · ${options.shopName}\n\n---\n${sections.join("\n\n")}`);
+  return botMessage(`### 📦 小卖铺库存 · ${options.shopName}\n\n***\n${sections.join("\n\n")}`);
 }
 
 export const RESTOCK_USAGE = "用法：/补货 [小卖铺] 商品 数量，例如 /补货 可乐 12。商品名用 /库存 查看。";
