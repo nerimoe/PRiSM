@@ -11,7 +11,7 @@ import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyA
 import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
-import { announcementDeliveries, botMessage, maskBotMessagePlayers, type BotMessage } from "@prism/core";
+import { announcementDeliveries, botMessage, canonicalBotCommand, maskBotMessagePlayers, normalizeBotReplyChannel, resolveBotReplyTarget, type BotMessage } from "@prism/core";
 import {
   applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
@@ -77,6 +77,26 @@ type PageAttachment = { kind: "page"; deviceId: string; userId: string; v?: 2 };
 type BoardAttachment = { kind: "board" };
 /** A write a bot sent is answered from here if it arrives again (a resend after a lost reply). */
 const REPLAY_MS = 10 * 60_000;
+/** How long another bot hearing the same group command is silently ignored so multiple bots in one group do not double-run or double-reply. */
+export const CROSS_BOT_COMMAND_DEDUP_MS = 3_000;
+
+/**
+ * Fingerprint for cross-bot group command deduplication.
+ * Returns null for private chats, where messaging two bots is two distinct user actions.
+ */
+function crossBotCommandFingerprint(frame: BotCommandFrame): string | null {
+  const channel = normalizeBotReplyChannel(frame.channel, frame.from.provider);
+  if (!channel || channel.startsWith("private:") || /^[^:]+:private:/i.test(channel)) return null;
+  const target = frame.target ? `${frame.target.provider}:${frame.target.subject}` : "";
+  return JSON.stringify([
+    channel,
+    frame.from.provider,
+    frame.from.subject,
+    canonicalBotCommand(frame.name),
+    frame.args.map((arg) => arg.trim()),
+    target,
+  ]);
+}
 
 let BaseDurableObject: typeof DurableObject;
 try {
@@ -269,6 +289,8 @@ const WRITE_CHUNK = 40;
 export class ShopHub extends BaseDurableObject<Env> {
   /** Requests running now, so a resend while the first is in flight is not run twice. */
   private readonly running = new Set<string>();
+  /** Recent group commands claimed by a bot, so a second bot in the same group does not re-run or re-reply. */
+  private readonly recentCommands = new Map<string, { botId: string; at: number }>();
   /** What each connected commands bot is told, by token; cleared whenever the shop's bots are told something changed. */
   private readonly botViews = new Map<string, { bot: BotResource; view: BotView }>();
   private shop: string | null = null;
@@ -929,6 +951,15 @@ export class ShopHub extends BaseDurableObject<Env> {
         ws.close(4003, "credentials revoked");
         return;
       }
+      if (
+        found.bot.enabled
+        && resolveBotReplyTarget(found.bot.config, frame.channel, frame.from.provider).allowed
+        && !this.claimCrossBotCommand(found.bot.id, frame)
+      ) {
+        // Another eligible bot in this shop already claimed the same group command within the dedup window.
+        await this.remember(replayKey, { frames: [] } as never);
+        return;
+      }
       const dispatched = await dispatchBotCommand(
         {
           env: this.env,
@@ -966,6 +997,24 @@ export class ShopHub extends BaseDurableObject<Env> {
     // The command's own events have moved the timers; the alarm is set for them as they now stand.
     const hubShop = await this.shopId();
     if (hubShop) await this.touch(hubShop);
+  }
+
+  /**
+   * Claims a group command for this bot within `CROSS_BOT_COMMAND_DEDUP_MS`.
+   * Returns false only when a *different* bot already claimed the same fingerprint
+   * within the window; same-bot consecutive commands and private chats are always allowed.
+   */
+  private claimCrossBotCommand(botId: string, frame: BotCommandFrame): boolean {
+    const fingerprint = crossBotCommandFingerprint(frame);
+    if (!fingerprint) return true;
+    const now = Date.now();
+    for (const [key, entry] of this.recentCommands) {
+      if (now - entry.at >= CROSS_BOT_COMMAND_DEDUP_MS) this.recentCommands.delete(key);
+    }
+    const existing = this.recentCommands.get(fingerprint);
+    if (existing && existing.botId !== botId) return false;
+    this.recentCommands.set(fingerprint, { botId, at: now });
+    return true;
   }
 
   /**

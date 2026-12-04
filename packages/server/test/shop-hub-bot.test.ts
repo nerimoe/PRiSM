@@ -964,4 +964,121 @@ describe("what a page drawn from /session/page hears", () => {
     expect(frames(old).at(-1)).toEqual({ type: "refresh", reason: "binding" });
     sqlite.close();
   });
+
+  it("deduplicates the same group command across multiple bots while allowing same-bot retries, private chats, and filtered-bot fallback", async () => {
+    const { hub, ws: ws1, sqlite, sockets } = await fixture({ databaseLatency: true });
+    try {
+      const TOKEN2 = "integration_test_token_2";
+      sqlite.run(
+        `INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at)
+         VALUES ('shop','t2','bot2','integration','integ',?, 'active', '2026-01-01')`,
+        [await sha256Hex(TOKEN2)],
+      );
+      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','bot-1','bot-1-pub','bot-1','',1)");
+      sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
+        VALUES ('shop','bot-1','bot','{"tokenId":"t1"}','{}','2026-01-01','2026-01-01')`);
+      sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted,enabled) VALUES ('shop','bot-2','bot-2-pub','bot-2','',1)");
+      sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
+        VALUES ('shop','bot-2','bot','{"tokenId":"t2"}','{}','2026-01-01','2026-01-01')`);
+      sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','余额',1,'active')");
+      sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','free','赠送余额',1,'active')");
+      sqlite.run("INSERT INTO users(id,role,created_at,updated_at) VALUES ('owner-u','user','2026-01-01','2026-01-01')");
+      sqlite.run("INSERT INTO shop_members(id,shop_id,user_id,role) VALUES ('sm1','shop','owner-u','owner')");
+      sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','staff-p','active','2026-01-01')");
+      sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES ('shop','staff-p','web-account','owner-u','2026-01-01',NULL)");
+      sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES ('shop','staff-p','onebot','10001','2026-01-01','{\"default\":\"店员\"}')");
+      sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','target-p','active','2026-01-01')");
+      sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES ('shop','target-p','onebot','20002','2026-01-01','{\"default\":\"玩家A\"}')");
+
+      const res2 = await hub.fetch(new Request("https://prism.test/api/v1/shops/shop-code/integration/ws", {
+        headers: { Upgrade: "websocket", authorization: `Bearer ${TOKEN2}`, "x-prism-hub-shop": "shop", "x-prism-hub-shop-code": "shop-code" },
+      }));
+      expect(res2.status).toBe(101);
+      const ws2 = sockets[1]!;
+
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({ type: "hello", commands: 1 }));
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({ type: "hello", commands: 1 }));
+      const says = (ws: FakeSocket) => ws.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.type === "say");
+
+      // 1. Both bots concurrently receive the exact same non-idempotent `/add` command in a group: only ONE executes and replies.
+      const addCmd = {
+        type: "command",
+        name: "add",
+        args: ["10"],
+        from: { provider: "onebot", subject: "10001", name: "店员" },
+        target: { provider: "onebot", subject: "20002", name: "玩家A" },
+        channel: "onebot:group-1",
+      };
+      await Promise.all([
+        hub.webSocketMessage(ws1 as any, JSON.stringify({ ...addCmd, id: "b1-add-1" })),
+        hub.webSocketMessage(ws2 as any, JSON.stringify({ ...addCmd, id: "b2-add-1" })),
+      ]);
+      expect(says(ws1).length + says(ws2).length).toBe(1);
+      const balanceAfterOnce = (sqlite.query("SELECT quantity FROM asset_holdings WHERE shop_id='shop' AND player_id='target-p' AND asset_code='free'").get() as { quantity: number }).quantity;
+      expect(balanceAfterOnce).toBe(1000); // 10 yuan = 1000 cents, added once not twice
+      const cmdEvents = (sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='bot.command'").get() as { n: number }).n;
+      expect(cmdEvents).toBe(1);
+
+      // 2. Canonical alias dedup: bot-1 receives `login` and bot-2 receives `入场` for the same user in the same group -> only 1 reply.
+      const before1 = says(ws1).length;
+      const before2 = says(ws2).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-alias", name: "login", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+      }));
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-alias", name: "入场", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+      }));
+      expect(says(ws1).length - before1).toBe(1);
+      expect(says(ws2).length - before2).toBe(0);
+
+      // 3. Same bot sending the same command with a new id within the window is NOT blocked.
+      const beforeSame = says(ws1).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-wallet-1", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+      }));
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-wallet-2", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-1",
+      }));
+      expect(says(ws1).length - beforeSame).toBe(2);
+
+      // 4. Private chats are NOT deduplicated across bots.
+      const beforeDm1 = says(ws1).length;
+      const beforeDm2 = says(ws2).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-dm", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "private:20002",
+      }));
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-dm", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "private:20002",
+      }));
+      expect(says(ws1).length - beforeDm1).toBe(1);
+      expect(says(ws2).length - beforeDm2).toBe(1);
+
+      // 5. A bot filtered out by replyGroups arriving first must NOT block an eligible second bot.
+      sqlite.run(
+        `UPDATE device_capabilities SET config_json=? WHERE shop_id='shop' AND device_id='bot-1' AND capability='bot'`,
+        [JSON.stringify({ tokenId: "t1", replyGroups: [{ id: "only-other", name: "其他群", to: ["onebot:other-group"], templates: {} }] })],
+      );
+      await hub.botsChanged();
+      const beforeFilter1 = says(ws1).length;
+      const beforeFilter2 = says(ws2).length;
+      await hub.webSocketMessage(ws1 as any, JSON.stringify({
+        type: "command", id: "b1-filtered", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-2",
+      }));
+      await hub.webSocketMessage(ws2 as any, JSON.stringify({
+        type: "command", id: "b2-eligible", name: "wallet", args: [],
+        from: { provider: "onebot", subject: "20002" }, channel: "onebot:group-2",
+      }));
+      expect(says(ws1).length - beforeFilter1).toBe(0);
+      expect(says(ws2).length - beforeFilter2).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
 });
