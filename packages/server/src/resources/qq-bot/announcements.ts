@@ -2,7 +2,7 @@
  * Proactive announcement, idle reminder, and maintenance notice delivery for QQ Official Bots.
  * Shares privacy checks (`isPrivacyActiveForAnnouncement`) and template rendering with `ShopHub`.
  */
-import { announcementDeliveries, maskBotMessagePlayers, type BotMessage } from "@prism/core";
+import { announcementDeliveries, maskBotMessagePlayers, type BotMessage, type BotSceneButtonConfig } from "@prism/core";
 import type { Env } from "../../bindings.js";
 import type { MaintenanceNotice } from "../../deployment-gate.js";
 import { logger } from "../../log.js";
@@ -19,6 +19,7 @@ import {
 } from "../shop-events.js";
 import { QQ_BOT_PROVIDER, QqBotOpenApiClient, parseQqDestination, type QqFetchFn } from "./client.js";
 import {
+  applyQqSceneButtonConfig,
   buildQqQuickActionsKeyboard,
   buildQqStaffPlayerRows,
   formatQqAnnouncementMarkdown,
@@ -44,8 +45,11 @@ async function deliverMessageToDestinations(options: {
   staffOpenIds: ReadonlySet<string> | null;
   adminGroupIds: ReadonlySet<string>;
   staffPlayer?: StaffPlayerRef;
+  customMarkdown?: boolean;
+  buttonConfig?: BotSceneButtonConfig;
+  buttonContext?: Record<string, string>;
 }): Promise<void> {
-  const { env, loaded, client, destinations, message, title, announcementKey, logKey, staffOpenIds, adminGroupIds, shopName, shopCode, staffPlayer } = options;
+  const { env, loaded, client, destinations, message, title, announcementKey, logKey, staffOpenIds, adminGroupIds, shopName, shopCode, staffPlayer, customMarkdown, buttonConfig, buttonContext } = options;
   const useRich = loaded.qqOfficial.richMessages !== false;
   const attachQuickActions = useRich && loaded.qqOfficial.broadcastQuickActions !== false;
 
@@ -75,7 +79,7 @@ async function deliverMessageToDestinations(options: {
         })
       : undefined;
 
-    const keyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
+    const baseKeyboard = attachQuickActions || (prefixRows && prefixRows.length > 0)
       ? buildQqQuickActionsKeyboard({
           quickActions: attachQuickActions ? loaded.qqOfficial.quickActions : [],
           isPrivate,
@@ -87,18 +91,24 @@ async function deliverMessageToDestinations(options: {
         })
       : undefined;
 
-    const markdown = announcementKey
-      ? formatQqAnnouncementMarkdown({
-          content: mdContent,
-          announcementKey,
-          shopName,
-          shopCode,
-          appOrigin: env.APP_ORIGIN,
-          isPrivate,
-          commandAliases: loaded.bot.config.commandAliases,
-          ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
-        })
-      : formatQqMarkdownReply(mdContent, { title: title ? (shopName ? `${title} · ${shopName}` : title) : undefined });
+    const keyboard = useRich
+      ? applyQqSceneButtonConfig(baseKeyboard, buttonConfig, buttonContext)
+      : undefined;
+
+    const markdown = customMarkdown
+      ? mdContent
+      : announcementKey
+        ? formatQqAnnouncementMarkdown({
+            content: mdContent,
+            announcementKey,
+            shopName,
+            shopCode,
+            appOrigin: env.APP_ORIGIN,
+            isPrivate,
+            commandAliases: loaded.bot.config.commandAliases,
+            ...(activeStaffPlayer ? { staffPlayer: activeStaffPlayer } : {}),
+          })
+        : formatQqMarkdownReply(mdContent, { title: title ? (shopName ? `${title} · ${shopName}` : title) : undefined });
 
     try {
       if (useRich) {
@@ -204,7 +214,7 @@ export async function deliverQqOfficialAnnouncements(
       fetch: fetchImpl,
     });
 
-    for (const { to, templates, ignorePrivacyMode } of deliveries) {
+    for (const { to, templates, buttons, ignorePrivacyMode } of deliveries) {
       const destinations = filterQqDestinations(to, rejectedGroupIds, skip);
       if (!destinations.length) continue;
 
@@ -220,6 +230,20 @@ export async function deliverQqOfficialAnnouncements(
             ...(inShopHint !== undefined ? { inShop: inShopHint } : {}),
           }
         : undefined;
+      const customTemplateText = templates[`announce.${announcement.key}.message`];
+      const hasCustomTemplate = typeof customTemplateText === "string" && customTemplateText.trim().length > 0;
+      const buttonContext: Record<string, string> = {
+        shop: shopRow?.name || loaded.bot.name,
+        ...(announcement.resourceName ? { device: announcement.resourceName } : {}),
+        ...(announcement.player && !masked
+          ? { player: announcement.player.displayName || announcement.player.playerId, playerId: announcement.player.playerId }
+          : {}),
+        ...Object.fromEntries(
+          Object.entries(announcement.values ?? {})
+            .filter(([, v]) => v !== undefined && v !== null)
+            .map(([k, v]) => [k, String(v)]),
+        ),
+      };
 
       await deliverMessageToDestinations({
         env,
@@ -234,6 +258,8 @@ export async function deliverQqOfficialAnnouncements(
         logKey: announcement.key,
         staffOpenIds,
         adminGroupIds,
+        customMarkdown: hasCustomTemplate,
+        ...(buttons ? { buttonConfig: buttons, buttonContext } : {}),
         ...(staffPlayer ? { staffPlayer } : {}),
       });
     }

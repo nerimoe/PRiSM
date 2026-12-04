@@ -15,7 +15,16 @@
  *             Assistant itself, without recording the answer (see `device-state.ts`)
  */
 import { z } from "zod";
-import { botReplyTemplateError, isAnnouncementKey, isBotCommandId, isBotQuickActionId, isShopAnnouncementSource, type BotQuickActionId } from "@prism/core";
+import {
+  botReplyTemplateError,
+  botSceneButtonConfigError,
+  isAnnouncementKey,
+  isBotCommandId,
+  isBotQuickActionId,
+  isShopAnnouncementSource,
+  type BotQuickActionId,
+  type BotSceneButtonConfig,
+} from "@prism/core";
 import {
   launcherProgramSchema,
   launcherRootSchema,
@@ -29,6 +38,33 @@ export const botReplyTemplatesSchema = z.record(z.string(), z.string()).superRef
     if (message) ctx.addIssue({ code: "custom", path: [key], message });
   }
 });
+
+export const botCustomButtonSchema = z.object({
+  id: z.string().trim().min(1).max(40),
+  label: z.string().trim().min(1).max(20),
+  visitedLabel: z.string().trim().max(20).optional(),
+  actionType: z.enum(["callback", "command", "input", "link"]),
+  data: z.string().trim().min(1).max(200),
+  style: z.enum(["gray", "blue", "danger", "primary_solid"]).optional(),
+  permission: z.enum(["everyone", "admin_only"]).optional(),
+  unsupportTips: z.string().trim().max(60).optional(),
+  confirm: z.object({
+    content: z.string().trim().min(1).max(60),
+    confirmText: z.string().trim().max(8).optional(),
+    cancelText: z.string().trim().max(8).optional(),
+  }).optional(),
+  row: z.number().int().min(0).max(4).optional(),
+});
+
+export const botSceneButtonConfigSchema: z.ZodType<BotSceneButtonConfig> = z.object({
+  mode: z.enum(["default", "append", "replace", "none"]),
+  buttons: z.array(botCustomButtonSchema).max(25).optional(),
+}).superRefine((value, ctx) => {
+  const err = botSceneButtonConfigError(value);
+  if (err) ctx.addIssue({ code: "custom", message: err });
+});
+
+export const botSceneButtonsSchema = z.record(z.string(), botSceneButtonConfigSchema);
 
 export type CapabilityId =
   | "power"
@@ -617,6 +653,8 @@ export const announceGroupSchema = z.object({
     (templates) => Object.keys(templates).every((key) => key.startsWith("announce.")),
     "播报组只能保存播报文案",
   ).default({}),
+  /** Optional per-event custom button configs keyed by announcement event key. */
+  buttons: botSceneButtonsSchema.optional(),
   /** When true, player privacy mode does not hide names in broadcasts to this group. */
   ignorePrivacyMode: z.boolean().optional(),
 });
@@ -632,6 +670,8 @@ export const replyGroupSchema = z.object({
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
     "播报文案在播报组里设置",
   ).default({}),
+  /** Optional per-scene custom button configs overriding bot-level `replyButtons`. */
+  buttons: botSceneButtonsSchema.optional(),
   /** When true, commands in these chats ignore player privacy mode (e.g. `/list`). */
   ignorePrivacyMode: z.boolean().optional(),
 });
@@ -676,6 +716,8 @@ const botConfig = z.object({
     (templates) => Object.keys(templates).every((key) => !key.startsWith("announce.")),
     "播报文案在播报组里设置",
   ).default({}),
+  /** Optional per-scene custom button configs keyed by command reply scene key (e.g. `billing.success`). */
+  replyButtons: botSceneButtonsSchema.default({}),
   /** Optional command reply groups for target chat filtering, custom per-group replies, and privacy overrides. */
   replyGroups: z.array(replyGroupSchema).max(10).default([]),
   /** Optional shop-level command display labels & aliases keyed by canonical English command ID. */
