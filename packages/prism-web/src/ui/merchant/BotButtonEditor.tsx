@@ -53,12 +53,14 @@ export function BotButtonEditor({
   onChange,
   contextVars = [],
   commandAliases = {},
+  inheritedFromBot = false,
 }: {
   adapterCaps: BotAdapterCapabilities;
   value?: BotSceneButtonConfig;
   onChange: (next: BotSceneButtonConfig | undefined) => void;
   contextVars?: ReadonlyArray<{ key: string; label?: string }>;
   commandAliases?: BotCommandAliasMap;
+  inheritedFromBot?: boolean;
 }) {
   const { t } = useI18n();
   const caps = adapterCaps.buttons;
@@ -176,7 +178,11 @@ export function BotButtonEditor({
 
       {mode === "default" && (
         <p className="text-xs text-ink/55">
-          {t("默认跟随系统内置的上下文按钮与 Bot 全局快捷操作栏。选择「追加」或「替换」可针对当前场景自由配置按钮。")}
+          {t(
+            inheritedFromBot
+              ? "当前回复组未单独覆盖，正在继承 Bot 默认按钮配置。选择其他模式可为本组独立设置。"
+              : "默认跟随系统内置的上下文按钮与 Bot 全局快捷操作栏。选择「追加」或「替换」可针对当前场景自由配置按钮。",
+          )}
         </p>
       )}
       {mode === "none" && (

@@ -125,6 +125,19 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
       }),
     ).not.toBeNull();
 
+    expect(
+      botSceneButtonConfigError({
+        mode: "replace",
+        buttons: Array.from({ length: 6 }, (_, i) => ({
+          id: `r0_${i}`,
+          label: `按钮${i}`,
+          actionType: "callback" as const,
+          data: "/list",
+          row: 0,
+        })),
+      }),
+    ).toContain("最多配置 5 个按钮");
+
     expect(renderBotButtonText("/billing {playerId}", { playerId: "p_42" })).toBe("/billing p_42");
   });
 });

@@ -170,6 +170,14 @@ function filterQqDestinations(
   });
 }
 
+function hasCustomAnnouncementTemplate(
+  templates: Readonly<Record<string, string>>,
+  announcementKey: string,
+): boolean {
+  const prefix = `announce.${announcementKey}.`;
+  return Object.entries(templates).some(([key, value]) => key.startsWith(prefix) && typeof value === "string" && value.trim().length > 0);
+}
+
 /**
  * Deliver a shop announcement directly to all enabled QQ Official Bots in the shop
  * via HTTPS OpenAPI, without invoking `ShopHub` Durable Object.
@@ -230,8 +238,7 @@ export async function deliverQqOfficialAnnouncements(
             ...(inShopHint !== undefined ? { inShop: inShopHint } : {}),
           }
         : undefined;
-      const customTemplateText = templates[`announce.${announcement.key}.message`];
-      const hasCustomTemplate = typeof customTemplateText === "string" && customTemplateText.trim().length > 0;
+      const hasCustomTemplate = hasCustomAnnouncementTemplate(templates, announcement.key);
       const buttonContext: Record<string, string> = {
         shop: shopRow?.name || loaded.bot.name,
         ...(announcement.resourceName ? { device: announcement.resourceName } : {}),
@@ -293,9 +300,16 @@ export async function deliverQqOfficialIdleReminders(
     });
 
     for (const notice of notices) {
-      for (const { to, templates } of deliveries) {
+      for (const { to, templates, buttons } of deliveries) {
         const destinations = filterQqDestinations(to, rejectedGroupIds);
         if (!destinations.length) continue;
+        const variantKey = `announce.idle.reminder.${notice.reason}`;
+        const hasCustomTemplate = typeof templates[variantKey] === "string" && templates[variantKey]!.trim().length > 0;
+        const buttonContext: Record<string, string> = {
+          shop: loaded.bot.name,
+          devices: notice.devices.map((d) => d.name).join("、"),
+          minutes: String(Math.max(1, Math.round((notice.at - Date.now()) / 60_000))),
+        };
         await deliverMessageToDestinations({
           env,
           shopId,
@@ -307,6 +321,8 @@ export async function deliverQqOfficialIdleReminders(
           logKey: "idle.reminder",
           staffOpenIds,
           adminGroupIds,
+          customMarkdown: hasCustomTemplate,
+          ...(buttons ? { buttonConfig: buttons, buttonContext } : {}),
         });
       }
     }
@@ -339,9 +355,17 @@ export async function deliverQqOfficialMaintenance(
       fetch: fetchImpl,
     });
 
-    for (const { to, templates } of deliveries) {
+    for (const { to, templates, buttons } of deliveries) {
       const destinations = filterQqDestinations(to, rejectedGroupIds);
       if (!destinations.length) continue;
+      const variantKey = `announce.platform.maintenance.${notice.stage}`;
+      const hasCustomTemplate = typeof templates[variantKey] === "string" && templates[variantKey]!.trim().length > 0;
+      const buttonContext: Record<string, string> = {
+        shop: loaded.bot.name,
+        ...(notice.stage === "ahead"
+          ? { minutes: String(notice.minutes), expected: String(notice.expectedMinutes) }
+          : {}),
+      };
       await deliverMessageToDestinations({
         env,
         shopId,
@@ -353,6 +377,8 @@ export async function deliverQqOfficialMaintenance(
         logKey: "platform.maintenance",
         staffOpenIds,
         adminGroupIds,
+        customMarkdown: hasCustomTemplate,
+        ...(buttons ? { buttonConfig: buttons, buttonContext } : {}),
       });
     }
   }

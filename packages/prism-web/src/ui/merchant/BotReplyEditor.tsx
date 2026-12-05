@@ -479,6 +479,7 @@ export function BotReplyEditor({
               adapterCaps={adapterCaps}
               value={activeButtons[definition.key]}
               onChange={changeSceneButton}
+              inheritedFromBot={!!group && !group.buttons?.[definition.key] && !!buttons[definition.key]}
               contextVars={Object.keys(definition.samples).map((key) => ({
                 key,
                 label: definition.paramLabels?.[key],

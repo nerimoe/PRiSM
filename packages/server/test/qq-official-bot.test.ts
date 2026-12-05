@@ -1444,5 +1444,97 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(annBtns[0]!.render_data.label).toBe("查 测试玩家 账单");
     expect(annBtns[0]!.action.data).toBe("cmd:/billing p-custom");
     expect(annBtns[0]!.action.permission.type).toBe(1);
+
+    // 3. Standalone .item sub-template (items.item without items.success) resolves assetName,
+    //    and multi-variant idle reminder preserves custom Markdown + custom buttons.
+    sqlite.run(
+      "INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','coupon','free_ticket','免费入场券',1,'active')",
+    );
+    sqlite.run(
+      "INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-item-1','p-custom','coupon','free_ticket',2)",
+    );
+    const patched = await call("PATCH", `/api/v1/merchant/machines/${machine.id}`, OWNER, {
+      bot: {
+        replyTemplates: {
+          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
+          "items.item": "• [{name}] ×{quantity}",
+        },
+        announceGroups: [
+          {
+            id: "grp-custom",
+            name: "自定义播报群",
+            to: ["qqbot:GRP_CUSTOM"],
+            events: {
+              "idle.reminder": { on: true, sources: ["system"] },
+            },
+            templates: {
+              "announce.idle.reminder.device_idle": "### ⏱️ 闲置提醒\n> {devices} 将在 **{minutes} 分钟** 后关机",
+            },
+            buttons: {
+              "idle.reminder": {
+                mode: "replace",
+                buttons: [
+                  {
+                    id: "keep_dev",
+                    label: "延迟关机",
+                    style: "primary_solid",
+                    actionType: "callback",
+                    data: "/keep {devices}",
+                    permission: "everyone",
+                    row: 0,
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(patched.status).toBe(200);
+
+    const beforeItems = sent.length;
+    const itemsPayload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-items",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_ITEMS",
+        group_openid: "GRP_CUSTOM",
+        content: "/items",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const itemsRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(secret, ts, itemsPayload),
+        },
+        body: itemsPayload,
+      }),
+      env,
+    );
+    expect(itemsRes.status).toBe(200);
+    const itemsMsg = sent.slice(beforeItems).find((m) => m.body?.msg_type === 2);
+    expect(itemsMsg?.body.markdown.content).toContain("• [免费入场券] ×2");
+    expect(itemsMsg?.body.markdown.content).not.toContain("free_ticket");
+
+    const beforeIdle = sent.length;
+    await deliverQqOfficialIdleReminders(env, "shop", [
+      {
+        reason: "device_idle",
+        at: Date.now() + 5 * 60_000,
+        devices: [{ name: "舞萌" }],
+      },
+    ]);
+    const idleMsg = sent.slice(beforeIdle).find((m) => m.url.includes("/GRP_CUSTOM/"));
+    expect(idleMsg?.body.markdown.content).toBe("### ⏱️ 闲置提醒\n> 舞萌 将在 **5 分钟** 后关机");
+    const idleBtns = idleMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
+    expect(idleBtns.length).toBe(1);
+    expect(idleBtns[0]!.render_data.label).toBe("延迟关机");
+    expect(idleBtns[0]!.action.data).toBe("cmd:/keep 舞萌");
   });
 });

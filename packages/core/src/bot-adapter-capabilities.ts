@@ -213,11 +213,19 @@ export function botSceneButtonConfigError(config: BotSceneButtonConfig): string 
   const buttons = config.buttons ?? [];
   if (buttons.length > 25) return "单条消息最多配置 25 个按钮";
   const ids = new Set<string>();
+  const rowCounts = new Map<number, number>();
   for (const btn of buttons) {
     if (ids.has(btn.id)) return `按钮 ID 重复：${btn.id}`;
     ids.add(btn.id);
     const err = botCustomButtonError(btn);
     if (err) return err;
+    if (btn.row !== undefined) {
+      const nextCount = (rowCounts.get(btn.row) ?? 0) + 1;
+      if (nextCount > BOT_ADAPTER_CAPABILITIES.qq_official.buttons.maxButtonsPerRow) {
+        return `第 ${btn.row + 1} 行最多配置 ${BOT_ADAPTER_CAPABILITIES.qq_official.buttons.maxButtonsPerRow} 个按钮`;
+      }
+      rowCounts.set(btn.row, nextCount);
+    }
   }
   return null;
 }

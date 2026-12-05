@@ -949,6 +949,17 @@ export { ENTRY_DOOR_FAILED };
 
 const POWER_WORDS: Record<string, string> = { on: "🟢 开机", off: "⚫ 关机" };
 
+/** Formats a device power/state value into a human-readable status label. */
+export function formatDevicePowerLabel(state: unknown): string {
+  if (typeof state === "string") return POWER_WORDS[state] ?? (state.trim() || "❔ 未知");
+  if (state && typeof state === "object") {
+    const obj = state as Record<string, unknown>;
+    const raw = obj.power ?? obj.mode;
+    if (typeof raw === "string") return POWER_WORDS[raw] ?? (raw.trim() || "❔ 未知");
+  }
+  return "❔ 未知";
+}
+
 /**
  * `show`: every device with power, or the one named by id, name or alias
  * (`named`; null when nothing has that name).
