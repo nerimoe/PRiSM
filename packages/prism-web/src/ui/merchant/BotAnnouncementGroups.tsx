@@ -99,18 +99,20 @@ export function BotAnnouncementGroups({
   value,
   onChange,
   adapterId = "koishi",
+  adapterCaps: adapterCapsProp,
   commandAliases = {},
   privacyModeEnabled: privacyModeProp,
 }: {
   value: AnnouncementGroup[];
   onChange(groups: AnnouncementGroup[]): void;
   adapterId?: BotAdapterId;
+  adapterCaps?: BotAdapterCapabilities;
   commandAliases?: BotCommandAliasMap;
   privacyModeEnabled?: boolean;
 }) {
   const { t } = useI18n();
   const merchant = useMerchant();
-  const adapterCaps = getBotAdapterCapabilities(adapterId);
+  const adapterCaps = adapterCapsProp ?? getBotAdapterCapabilities(adapterId);
   const privacyModeEnabled = privacyModeProp ?? merchant.privacyModeEnabled;
   const [groupId, setGroupId] = useState(value[0]?.id ?? "");
   const [section, setSection] = useState<"events" | "schedules">("events");
@@ -711,10 +713,13 @@ function ItemEditor({
         const entry = announcementCatalog.find((one) => one.key === key)!;
         const outcome = entry.outcome ? attemptOutcomes.find((one) => one.outcome === entry.outcome)!.label : null;
         const eventTemplates = templatesOf(key);
-        const contextVars = Object.keys(eventTemplates[0]?.samples ?? {}).map((varKey) => ({
+        const rawVars = Object.keys(eventTemplates[0]?.samples ?? {}).map((varKey) => ({
           key: varKey,
           label: eventTemplates[0]?.paramLabels?.[varKey],
         }));
+        const contextVars = rawVars.some((v) => v.key === "playerId")
+          ? rawVars
+          : [{ key: "playerId", label: "玩家 ID" }, ...rawVars];
         return (
           <div key={key} className="bill-entry !mb-0 grid gap-2.5">
             <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-medium">
@@ -735,7 +740,7 @@ function ItemEditor({
               adapterCaps={adapterCaps}
               value={group.buttons?.[key]}
               onChange={(nextConfig) => setEventButtons(key, nextConfig)}
-              contextVars={[{ key: "playerId", label: "玩家 ID" }, ...contextVars]}
+              contextVars={contextVars}
               commandAliases={commandAliases}
             />
           </div>

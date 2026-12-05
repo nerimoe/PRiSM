@@ -1298,6 +1298,9 @@ describe("QQ Official Bot Webhook adapter", () => {
     const hidden = applyQqSceneButtonConfig(defaultKb, { mode: "none", buttons: [customBtn] }, {});
     expect(hidden).toBeUndefined();
 
+    const unresolvedSkipped = applyQqSceneButtonConfig(defaultKb, { mode: "replace", buttons: [customBtn] }, {});
+    expect(unresolvedSkipped).toBeUndefined();
+
     // 2. End-to-end QQ Official custom Markdown template + per-scene replyButtons + per-event announce buttons
     const { sqlite, env, app, call } = await fixture();
     const appId = "22334455";
@@ -1330,7 +1333,7 @@ describe("QQ Official Bot Webhook adapter", () => {
           knownGroups: [{ groupOpenId: "GRP_CUSTOM", name: "自定义群", showAdminCommands: false }],
         },
         replyTemplates: {
-          "wallet.success": "### 🧾 自定义钱包\n> 当前余额：**{balance} {currency}**",
+          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
         },
         replyButtons: {
           "wallet.success": {
@@ -1413,7 +1416,7 @@ describe("QQ Official Bot Webhook adapter", () => {
     );
     expect(whRes.status).toBe(200);
     const walletMsg = sent.find((m) => m.body?.msg_type === 2);
-    expect(walletMsg?.body.markdown.content).toBe("### 🧾 自定义钱包\n> 当前余额：**88 猫粮**");
+    expect(walletMsg?.body.markdown.content).toBe("### 🧾 自定义钱包 · Arcade\n> 当前余额：**88 猫粮**");
     const walletBtns = walletMsg?.body.keyboard?.content?.rows?.[0]?.buttons ?? [];
     expect(walletBtns.length).toBe(1);
     expect(walletBtns[0]!.render_data.label).toBe("看账单");

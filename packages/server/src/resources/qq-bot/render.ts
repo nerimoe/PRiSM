@@ -711,6 +711,8 @@ function mapCustomButtonStyle(style?: BotCustomButton["style"]): 0 | 1 | 3 | 4 {
   }
 }
 
+const UNRESOLVED_BUTTON_VAR_RE = /\{[^{}]*\}/;
+
 /** Converts merchant-defined custom buttons into QQ inline keyboard rows, substituting `{var}` context placeholders. */
 export function buildQqCustomButtonRows(
   buttons: readonly BotCustomButton[],
@@ -720,21 +722,28 @@ export function buildQqCustomButtonRows(
   const autoButtons: QqKeyboardButton[] = [];
 
   for (const btn of buttons) {
-    const label = renderBotButtonText(btn.label, context).trim().slice(0, 10);
+    const renderedLabel = renderBotButtonText(btn.label, context).trim();
     const data = renderBotButtonText(btn.data, context).trim();
-    if (!label || !data) continue;
+    if (!renderedLabel || !data || UNRESOLVED_BUTTON_VAR_RE.test(renderedLabel) || UNRESOLVED_BUTTON_VAR_RE.test(data)) {
+      continue;
+    }
+    const label = renderedLabel.slice(0, 10);
+    const renderedVisited = btn.visitedLabel ? renderBotButtonText(btn.visitedLabel, context).trim() : "";
     const visitedLabel = (
-      btn.visitedLabel ? renderBotButtonText(btn.visitedLabel, context).trim() : label
+      renderedVisited && !UNRESOLVED_BUTTON_VAR_RE.test(renderedVisited) ? renderedVisited : label
     ).slice(0, 10) || label;
     const style = mapCustomButtonStyle(btn.style);
     const permissionType: 1 | 2 = btn.permission === "admin_only" ? 1 : 2;
-    const modal = btn.confirm
-      ? {
-          content: renderBotButtonText(btn.confirm.content, context).trim().slice(0, 40),
-          confirm_text: (btn.confirm.confirmText?.trim() || "确认").slice(0, 4),
-          cancel_text: (btn.confirm.cancelText?.trim() || "取消").slice(0, 4),
-        }
-      : undefined;
+    let modal: { content: string; confirm_text: string; cancel_text: string } | undefined;
+    if (btn.confirm) {
+      const renderedConfirm = renderBotButtonText(btn.confirm.content, context).trim();
+      if (!renderedConfirm || UNRESOLVED_BUTTON_VAR_RE.test(renderedConfirm)) continue;
+      modal = {
+        content: renderedConfirm.slice(0, 40),
+        confirm_text: (btn.confirm.confirmText?.trim() || "确认").slice(0, 4),
+        cancel_text: (btn.confirm.cancelText?.trim() || "取消").slice(0, 4),
+      };
+    }
 
     let qqBtn: QqKeyboardButton | null = null;
     if (btn.actionType === "link") {

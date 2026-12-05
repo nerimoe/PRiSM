@@ -694,13 +694,30 @@ export function errorMarkdown(
 /* ------------------------------ the player -------------------------------- */
 
 /** Paid and free money together, then each. */
-export function walletMessage(rows: R[], currency: string, templates?: Record<string, string>): BotMessage {
+export function walletMessage(
+  rows: R[],
+  currency: string,
+  templates?: Record<string, string>,
+  extras?: { shop?: string; player?: string | BotMessagePlayer },
+): BotMessage {
   const sum = (test: (code: string) => boolean) =>
     rows.filter((row) => test(String(row.assetCode).toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
   const paid = sum((code) => code.includes("paid"));
   const free = sum((code) => code.includes("free"));
   const total = paid + free + sum((code) => !code.includes("paid") && !code.includes("free"));
-  return renderBotReplyTemplate("wallet.success", templates, botMessage(["💰 --- 钱包余额 ---", `可用: ${amount(total)} ${currency} (共 ${amount(total)})`, `  - 付费: ${amount(paid)}`, `  - 免费: ${amount(free)}`].join("\n")), { balance: amount(total), currency, paid: amount(paid), free: amount(free) });
+  return renderBotReplyTemplate(
+    "wallet.success",
+    templates,
+    botMessage(["💰 --- 钱包余额 ---", `可用: ${amount(total)} ${currency} (共 ${amount(total)})`, `  - 付费: ${amount(paid)}`, `  - 免费: ${amount(free)}`].join("\n")),
+    {
+      balance: amount(total),
+      currency,
+      paid: amount(paid),
+      free: amount(free),
+      shop: extras?.shop ?? "",
+      player: extras?.player ?? "",
+    },
+  );
 }
 
 export function itemsMessage(holdings: R[], timeZone: string): BotMessage {

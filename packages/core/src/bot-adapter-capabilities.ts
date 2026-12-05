@@ -97,6 +97,24 @@ export function botUsesMarkdownDefaults(
   return config?.qqOfficial?.richMessages !== false;
 }
 
+/**
+ * Returns the effective adapter capabilities for a Bot config.
+ * When QQ Official has `richMessages === false`, Markdown defaults and interactive buttons are disabled.
+ */
+export function getEffectiveBotAdapterCapabilities(
+  config?: { qqOfficial?: { appId?: string | null; richMessages?: boolean } | null } | null,
+): BotAdapterCapabilities {
+  const adapter = getBotAdapterCapabilities(resolveBotAdapterId(config));
+  if (adapter.id === "qq_official" && config?.qqOfficial?.richMessages === false) {
+    return {
+      ...adapter,
+      supportsMarkdown: false,
+      buttons: BOT_ADAPTER_CAPABILITIES.koishi.buttons,
+    };
+  }
+  return adapter;
+}
+
 export type BotCustomButtonConfirm = {
   content: string;
   confirmText?: string;
@@ -148,14 +166,21 @@ export function renderBotButtonText(
 export function botCustomButtonError(button: BotCustomButton): string | null {
   if (!button.id?.trim() || button.id.length > 40) return "按钮 ID 无效";
   const label = button.label?.trim() ?? "";
-  if (!label || label.length > 20) return "按钮文案不能为空且不超过 20 字";
-  if (button.visitedLabel !== undefined && button.visitedLabel.length > 20) {
-    return "点击后文案不超过 20 字";
+  const labelLimit = label.includes("{") ? 20 : 10;
+  if (!label || label.length > labelLimit) {
+    return label.includes("{") ? "按钮文案不能为空且不超过 20 字" : "按钮文案不能为空且不超过 10 字";
+  }
+  if (button.visitedLabel !== undefined) {
+    const visited = button.visitedLabel.trim();
+    const visitedLimit = visited.includes("{") ? 20 : 10;
+    if (visited.length > visitedLimit) {
+      return visited.includes("{") ? "点击后文案不超过 20 字" : "点击后文案不超过 10 字";
+    }
   }
   if (!VALID_ACTION_TYPES.has(button.actionType)) return "未知的按钮动作类型";
   const data = button.data?.trim() ?? "";
   if (!data || data.length > 200) return "按钮指令或链接不能为空且不超过 200 字";
-  if (button.actionType === "link" && !data.startsWith("https://") && !data.includes("{")) {
+  if (button.actionType === "link" && !data.startsWith("https://")) {
     return "链接按钮必须使用 https:// 地址";
   }
   if (button.style !== undefined && !VALID_STYLES.has(button.style)) return "未知的按钮样式";
@@ -168,12 +193,15 @@ export function botCustomButtonError(button: BotCustomButton): string | null {
   }
   if (button.confirm) {
     const content = button.confirm.content?.trim() ?? "";
-    if (!content || content.length > 60) return "二次确认弹窗内容不能为空且不超过 60 字";
-    if (button.confirm.confirmText !== undefined && button.confirm.confirmText.length > 8) {
-      return "确认按钮文字不超过 8 字";
+    const contentLimit = content.includes("{") ? 60 : 40;
+    if (!content || content.length > contentLimit) {
+      return content.includes("{") ? "二次确认弹窗内容不能为空且不超过 60 字" : "二次确认弹窗内容不能为空且不超过 40 字";
     }
-    if (button.confirm.cancelText !== undefined && button.confirm.cancelText.length > 8) {
-      return "取消按钮文字不超过 8 字";
+    if (button.confirm.confirmText !== undefined && button.confirm.confirmText.trim().length > 4) {
+      return "确认按钮文字不超过 4 字";
+    }
+    if (button.confirm.cancelText !== undefined && button.confirm.cancelText.trim().length > 4) {
+      return "取消按钮文字不超过 4 字";
     }
   }
   return null;

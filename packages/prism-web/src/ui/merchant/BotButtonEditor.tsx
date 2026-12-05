@@ -76,7 +76,11 @@ export function BotButtonEditor({
           </span>
         </div>
         <p className="text-xs text-ink/55">
-          {t("当前适配器暂不支持交互按钮；切换到支持按钮的适配器（如 QQ 官方机器人）后可在此自定义。")}
+          {t(
+            adapterCaps.id === "qq_official"
+              ? "当前未启用富文本消息，交互按钮不会发送；开启 QQ 官方机器人的富文本消息后可在此自定义。"
+              : "当前适配器暂不支持交互按钮；切换到支持按钮的适配器（如 QQ 官方机器人）后可在此自定义。",
+          )}
         </p>
       </div>
     );
@@ -356,7 +360,7 @@ export function BotButtonEditor({
                         <Field label="确认按钮">
                           <input
                             className={input}
-                            maxLength={8}
+                            maxLength={4}
                             value={btn.confirm?.confirmText ?? ""}
                             placeholder={t("确认")}
                             disabled={!btn.confirm}
@@ -368,7 +372,7 @@ export function BotButtonEditor({
                         <Field label="取消按钮">
                           <input
                             className={input}
-                            maxLength={8}
+                            maxLength={4}
                             value={btn.confirm?.cancelText ?? ""}
                             placeholder={t("取消")}
                             disabled={!btn.confirm}

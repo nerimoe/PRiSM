@@ -12,6 +12,7 @@ import {
   getBotAdapterCapabilities,
   renderBotReplyTemplate,
   resetDefaultAliasesToEnglish,
+  type BotAdapterCapabilities,
   type BotAdapterId,
   type BotCommandAliasMap,
   type BotReplyGroup,
@@ -41,6 +42,7 @@ export function BotReplyEditor({
   commandAliases = {},
   onCommandAliasesChange,
   adapterId = "koishi",
+  adapterCaps: adapterCapsProp,
   privacyModeEnabled: privacyModeProp,
 }: {
   value: Record<string, string>;
@@ -52,11 +54,12 @@ export function BotReplyEditor({
   commandAliases?: BotCommandAliasMap;
   onCommandAliasesChange?: (aliases: BotCommandAliasMap) => void;
   adapterId?: BotAdapterId;
+  adapterCaps?: BotAdapterCapabilities;
   privacyModeEnabled?: boolean;
 }) {
   const { t, locale } = useI18n();
   const merchant = useMerchant();
-  const adapterCaps = getBotAdapterCapabilities(adapterId);
+  const adapterCaps = adapterCapsProp ?? getBotAdapterCapabilities(adapterId);
   const privacyModeEnabled = privacyModeProp ?? merchant.privacyModeEnabled;
   const helpId = useId();
   const templateId = useId();

@@ -640,7 +640,11 @@ const entry = async (ctx: BotCommandContext): Promise<Say[]> => {
     ctx,
     ctx.onBehalf ? (created ? "behalf" : "behalfAlready") : (created ? "success" : "already"),
     entryMessage({ created, planName, stopped }, who, ctx.onBehalf),
-    { plan: planName ? `「${planName}」` : "场", stopped: stopped.length ? `\n结束方案：${stopped.join("、")}` : "" },
+    {
+      plan: planName ? `「${planName}」` : "场",
+      stopped: stopped.length ? `\n结束方案：${stopped.join("、")}` : "",
+      player: who.player ?? player.id,
+    },
     {
       markdown: entryMarkdown({ created, planName, stopped }, { shopName: ctx.shop.name, who }),
       ...(selfActions.length ? { actions: selfActions } : {}),
@@ -909,17 +913,26 @@ export const botCommands: Record<string, BotCommand> = {
           ]
         : [];
       const customWallet = hasCustomTemplate(ctx, "success");
-      const renderedWallet = walletMessage(rows, ctx.view.currencyName, ctx.replyTemplates ?? ctx.bot.config.replyTemplates);
-      const paid = rows.filter((entry: any) => entry.assetCode === "paid").reduce((sum: number, entry: any) => sum + Number(entry.quantity || 0), 0);
-      const free = rows.filter((entry: any) => entry.assetCode === "free").reduce((sum: number, entry: any) => sum + Number(entry.quantity || 0), 0);
+      const renderedWallet = walletMessage(
+        rows,
+        ctx.view.currencyName,
+        ctx.replyTemplates ?? ctx.bot.config.replyTemplates,
+        { shop: ctx.shop.name, player: who?.player ?? who?.subject ?? "" },
+      );
+      const sumRows = (test: (code: string) => boolean) =>
+        rows.filter((entry: any) => test(String(entry.assetCode ?? "").toLowerCase())).reduce((sum: number, entry: any) => sum + Number(entry.quantity || 0), 0);
+      const fmtNum = (n: number) => String(Math.round(n * 100) / 100);
+      const paid = sumRows((code) => code.includes("paid"));
+      const free = sumRows((code) => code.includes("free"));
+      const total = paid + free + sumRows((code) => !code.includes("paid") && !code.includes("free"));
       const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.["wallet.success"];
       const buttonContext = buttonConfig
         ? buildButtonContext(ctx, {
             shop: ctx.shop.name,
-            balance: String(paid + free),
+            balance: fmtNum(total),
             currency: ctx.view.currencyName,
-            paid: String(paid),
-            free: String(free),
+            paid: fmtNum(paid),
+            free: fmtNum(free),
             ...(who?.player?.displayName ? { player: who.player.displayName } : {}),
             ...(who?.player?.playerId ? { playerId: who.player.playerId } : {}),
           })
@@ -1217,6 +1230,7 @@ export const botCommands: Record<string, BotCommand> = {
         }
       };
       const lines: string[] = [`📋 ${ctx.shop.name} · 近期动态（${filter.label} · 最近 ${events.length} 条）`];
+      const eventRows: Array<{ time: string; title: string; summary: string }> = [];
       const staffPlayers: StaffPlayerRef[] = [];
       for (const ev of events) {
         const time = fmtTime(ev.at);
@@ -1237,6 +1251,11 @@ export const botCommands: Record<string, BotCommand> = {
           if (planName) extra = ` · ${planName}`;
         }
         lines.push(`${time} ${label}${playerName ? ` · ${playerName}` : ""}${extra}`);
+        eventRows.push({
+          time,
+          title: label,
+          summary: [playerName, extra.replace(/^ · /, "")].filter(Boolean).join(" · ") || "-",
+        });
         if (ev.player?.id) {
           staffPlayers.push({
             playerId: ev.player.id,
@@ -1247,11 +1266,20 @@ export const botCommands: Record<string, BotCommand> = {
           });
         }
       }
-      return saying(botMessage(lines.join("\n")), {
-        actions: filterActions,
-        staffListHint: `筛选：**${filter.label}** · 最近 **${events.length}** 条`,
-        ...(staffPlayers.length ? { staffPlayers } : {}),
-      });
+      return answer(
+        ctx,
+        "success",
+        botMessage(lines.join("\n")),
+        {
+          count: String(events.length),
+          items: renderRowList(ctx, "events.item", eventRows),
+        },
+        {
+          actions: filterActions,
+          staffListHint: `筛选：**${filter.label}** · 最近 **${events.length}** 条`,
+          ...(staffPlayers.length ? { staffPlayers } : {}),
+        },
+      );
     },
   },
   show: {

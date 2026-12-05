@@ -17,6 +17,7 @@
 import { z } from "zod";
 import {
   botReplyTemplateError,
+  botReplyTemplates,
   botSceneButtonConfigError,
   isAnnouncementKey,
   isBotCommandId,
@@ -50,8 +51,8 @@ export const botCustomButtonSchema = z.object({
   unsupportTips: z.string().trim().max(60).optional(),
   confirm: z.object({
     content: z.string().trim().min(1).max(60),
-    confirmText: z.string().trim().max(8).optional(),
-    cancelText: z.string().trim().max(8).optional(),
+    confirmText: z.string().trim().max(4).optional(),
+    cancelText: z.string().trim().max(4).optional(),
   }).optional(),
   row: z.number().int().min(0).max(4).optional(),
 });
@@ -64,7 +65,35 @@ export const botSceneButtonConfigSchema: z.ZodType<BotSceneButtonConfig> = z.obj
   if (err) ctx.addIssue({ code: "custom", message: err });
 });
 
-export const botSceneButtonsSchema = z.record(z.string(), botSceneButtonConfigSchema);
+const VALID_REPLY_BUTTON_SCENES = new Set(
+  botReplyTemplates.filter((item) => !item.isSubTemplate).map((item) => item.key),
+);
+
+export const botSceneButtonsSchema = z.record(z.string(), botSceneButtonConfigSchema).superRefine((map, ctx) => {
+  const keys = Object.keys(map);
+  if (keys.length > 100) {
+    ctx.addIssue({ code: "custom", message: "最多配置 100 个场景按钮规则" });
+    return;
+  }
+  for (const key of keys) {
+    if (!VALID_REPLY_BUTTON_SCENES.has(key)) {
+      ctx.addIssue({ code: "custom", path: [key], message: `未知的命令回复场景：${key}` });
+    }
+  }
+});
+
+export const botAnnouncementButtonsSchema = z.record(z.string(), botSceneButtonConfigSchema).superRefine((map, ctx) => {
+  const keys = Object.keys(map);
+  if (keys.length > 100) {
+    ctx.addIssue({ code: "custom", message: "最多配置 100 个播报事件按钮规则" });
+    return;
+  }
+  for (const key of keys) {
+    if (!isAnnouncementKey(key)) {
+      ctx.addIssue({ code: "custom", path: [key], message: `未知的播报事件：${key}` });
+    }
+  }
+});
 
 export type CapabilityId =
   | "power"
@@ -654,7 +683,7 @@ export const announceGroupSchema = z.object({
     "播报组只能保存播报文案",
   ).default({}),
   /** Optional per-event custom button configs keyed by announcement event key. */
-  buttons: botSceneButtonsSchema.optional(),
+  buttons: botAnnouncementButtonsSchema.optional(),
   /** When true, player privacy mode does not hide names in broadcasts to this group. */
   ignorePrivacyMode: z.boolean().optional(),
 });

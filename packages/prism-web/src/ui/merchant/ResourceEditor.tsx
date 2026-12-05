@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   botReplyTemplateError,
+  getEffectiveBotAdapterCapabilities,
   keyTextFromVk,
   resolveBotAdapterId,
   vkFromKeyText,
@@ -2087,6 +2088,7 @@ export function ResourceEditor({
                 value={bot.announceGroups ?? []}
                 onChange={(announceGroups) => changeBot({ announceGroups })}
                 adapterId={resolveBotAdapterId(bot)}
+                adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
                 commandAliases={bot.commandAliases ?? {}}
                 privacyModeEnabled={privacyModeEnabled}
               />
@@ -2121,6 +2123,7 @@ export function ResourceEditor({
               commandAliases={bot.commandAliases ?? {}}
               onCommandAliasesChange={(commandAliases) => changeBot({ commandAliases })}
               adapterId={resolveBotAdapterId(bot)}
+              adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
               privacyModeEnabled={privacyModeEnabled}
             />
           </div>

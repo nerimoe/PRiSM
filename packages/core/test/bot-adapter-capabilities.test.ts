@@ -8,6 +8,7 @@ import {
   botUsesMarkdownDefaults,
   defaultBotTemplateText,
   getBotAdapterCapabilities,
+  getEffectiveBotAdapterCapabilities,
   renderBotButtonText,
   renderBotReplyTemplate,
   resolveBotAdapterId,
@@ -33,6 +34,11 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
     expect(botUsesMarkdownDefaults({})).toBe(false);
     expect(botUsesMarkdownDefaults({ qqOfficial: { appId: "123", richMessages: true } })).toBe(true);
     expect(botUsesMarkdownDefaults({ qqOfficial: { appId: "123", richMessages: false } })).toBe(false);
+
+    const qqPlain = getEffectiveBotAdapterCapabilities({ qqOfficial: { appId: "123", richMessages: false } });
+    expect(qqPlain.id).toBe("qq_official");
+    expect(qqPlain.supportsMarkdown).toBe(false);
+    expect(qqPlain.buttons.supported).toBe(false);
   });
 
   it("provides both plain-text and Markdown defaults and allows Markdown syntax even on Koishi", () => {
@@ -95,7 +101,27 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
     expect(
       botSceneButtonConfigError({
         mode: "replace",
-        buttons: [{ id: "bad", label: "链接", actionType: "link", data: "http://insecure.example" }],
+        buttons: [{ id: "bad", label: "链接", actionType: "link", data: "http://insecure.example/{playerId}" }],
+      }),
+    ).not.toBeNull();
+    expect(
+      botSceneButtonConfigError({
+        mode: "replace",
+        buttons: [{ id: "long_label", label: "超过十个字的静态按钮文案", actionType: "callback", data: "/list" }],
+      }),
+    ).not.toBeNull();
+    expect(
+      botSceneButtonConfigError({
+        mode: "replace",
+        buttons: [
+          {
+            id: "long_confirm",
+            label: "退场",
+            actionType: "callback",
+            data: "/logout",
+            confirm: { content: "确认退场？", confirmText: "超过四个字" },
+          },
+        ],
       }),
     ).not.toBeNull();
 
