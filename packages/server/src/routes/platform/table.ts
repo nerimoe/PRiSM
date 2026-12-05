@@ -20,6 +20,8 @@ import { createOccupancy } from "../../resources/occupancy/service.js";
 import { logger } from "../../log.js";
 import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 import { resolveShopPlayerDisplayNames } from "../../resources/player-names.js";
+import { findBillableResource } from "../../resources/repository.js";
+import { resourceGroupIdOf } from "../../resources/billing.js";
 
 const log = logger("table");
 
@@ -152,7 +154,7 @@ export async function previewTable(c: C, machine: ScannedResource, playerId: str
   const old = seats.find(s => s.playerId === playerId);
   const here = seats.filter(s => s.machineId === machine.id);
   const gamePlan = config.pricingConfigIds[0] ?? null;
-  const waitingPlan = await deps.resourceBilling.planOf(machine.id);
+  const waitingPlan = await deps.resourceBilling.planOf(machine.id, playerId);
   const desired = startsPlaying(here, old, gamePlan, config.capacity, config.startWhen) ? gamePlan : waitingPlan;
   if (!desired) return null;
   const result = await prepareSeatBilling(deps.pricingSessions, {
@@ -247,7 +249,7 @@ export async function moveTable(
       if (joining && here.length >= config.capacity) jsonError(409, "已满桌", "TABLE_FULL");
       const at = new Date();
       const gamePlan = config.pricingConfigIds[0] ?? null;
-      const waitingPlan = await deps.resourceBilling.planOf(machine.id);
+      const waitingPlan = await deps.resourceBilling.planOf(machine.id, player.id);
       if (joining && waitingPlan && !gamePlan) jsonError(409, "请店家配置桌游计费规则", "DEVICE_CONFIGURATION_REQUIRED");
       const expectedRevision = confirmedBillingRevision(body.expectedRevision, seatRevision(here, old, gamePlan, waitingPlan, config.capacity));
       const playing = joining && startsPlaying(here, old, gamePlan, config.capacity, config.startWhen);
@@ -258,6 +260,10 @@ export async function moveTable(
 
       const changedSeats: Seat[] = [];
       const prepared = new Map<string, Awaited<ReturnType<typeof deps.pricingSessions.prepare>>>();
+      // A waiting session pins the resource's group only when the resource follows the group's plan, as `activation.ts` does:
+      // a resource's own plan must not make this session look like the group's plan to its siblings.
+      const billable = await findBillableResource(c.env.DB, shop.id, machine.id);
+      const groupPin = billable && !billable.pricingConfigOverrideId ? { resourceGroupId: resourceGroupIdOf(billable) } : {};
       const newcomers = joining ? (playing ? [...here.filter(s => !s.playing), null] : [null]) : [null];
       for (const seat of newcomers) {
         const playerId = seat?.playerId ?? player.id;
@@ -265,7 +271,7 @@ export async function moveTable(
         const result = await prepareSeatBilling(deps.pricingSessions, {
           playerId, desired, old: playerId === player.id ? old : undefined, joining, at,
           ...(playerId === player.id ? { expectedRevision } : {}),
-          metadata: playing ? { tableDeviceId: machine.id } : { resourceId: machine.id },
+          metadata: playing ? { tableDeviceId: machine.id } : { resourceId: machine.id, ...groupPin, resourcePricingConfigId: desired },
         });
         prepared.set(playerId, result);
         if (joining) {

@@ -386,7 +386,8 @@ export function ResourcesPage() {
                   <h3 className="text-[15px] font-medium text-[var(--admin-text)]">{t(group.name)}</h3>
                   {/* Groups that could not be read are not described, nor edited from a stand-in. */}
                   {!resourceGroups.error && <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--admin-muted)]">
-                    <span className={`admin-badge ${plan ? "" : "is-fail"}`}>{plan ?? t("未设置计费方案")}</span>
+                    <span className={`admin-badge ${plan || group.identityPricingRules?.length ? "" : "is-fail"}`}>{group.identityPricingRules?.length ? `${t("所有人（默认回退）")}：${plan ?? t("不计费")}` : plan ?? t("未设置计费方案")}</span>
+                    {!!group.identityPricingRules?.length && <span>{t("{count} 条身份计费规则", { count: group.identityPricingRules.length })}</span>}
                     <span>{t("{count} 个资源", { count: group.resourceCount })}</span>
                     {!group.enabled && <span className="admin-badge is-fail">{t("已停用")}</span>}
                   </span>}
