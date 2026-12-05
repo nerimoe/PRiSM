@@ -4521,5 +4521,14 @@
   "默认 Markdown 模板": "Default Markdown template",
   "默认纯文本模板": "Default plain-text template",
   "Koishi（WebSocket）": "Koishi (WebSocket)",
-  "QQ 官方机器人（Webhook）": "QQ Official Bot (Webhook)"
+  "QQ 官方机器人（Webhook）": "QQ Official Bot (Webhook)",
+  "导出配置": "Export config",
+  "导入配置": "Import config",
+  "导出当前 Bot 配置为 JSON（不含接入凭据）": "Export current Bot config as JSON (without credentials)",
+  "从 JSON 导入 Bot 配置（保留当前接入凭据）": "Import Bot config from JSON (keeps current credentials)",
+  "已导出 Bot 配置（不含接入凭据）": "Bot configuration exported (credentials excluded)",
+  "配置文件过大（上限 2 MiB）": "Config file is too large (max 2 MiB)",
+  "已导入 Bot 配置（未修改接入凭据），请检查后点击「保存」生效。": "Bot configuration imported (credentials unchanged). Review and click Save to apply.",
+  "读取配置文件失败": "Failed to read config file",
+  "当前 Bot 未启用 QQ 官方机器人，已跳过 QQ 官方机器人相关设置": "QQ Official Bot is not enabled on this Bot; QQ Official Bot settings were skipped."
 }

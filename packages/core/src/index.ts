@@ -2,6 +2,7 @@ export * from "./assets";
 export * from "./bot-adapter-capabilities.js";
 export * from "./bot-announcements";
 export * from "./bot-command-catalog.js";
+export * from "./bot-config-transfer";
 export * from "./bot-message";
 export * from "./bot-reply-template.js";
 export * from "./config-changes";
