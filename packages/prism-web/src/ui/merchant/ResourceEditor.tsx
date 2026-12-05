@@ -25,8 +25,10 @@ import {
 import {
   botReplyTemplateError,
   exportBotConfig,
+  getEffectiveBotAdapterCapabilities,
   keyTextFromVk,
   parseBotConfigImport,
+  resolveBotAdapterId,
   vkFromKeyText,
 } from "@prism/core";
 import {
@@ -2236,6 +2238,9 @@ export function ResourceEditor({
               <BotAnnouncementGroups
                 value={bot.announceGroups ?? []}
                 onChange={(announceGroups) => changeBot({ announceGroups })}
+                adapterId={resolveBotAdapterId(bot)}
+                adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
+                commandAliases={bot.commandAliases ?? {}}
                 privacyModeEnabled={privacyModeEnabled}
               />
               <div className="bill-entry !mb-0 grid gap-3">
@@ -2262,10 +2267,14 @@ export function ResourceEditor({
             <BotReplyEditor
               value={bot.replyTemplates ?? {}}
               onChange={(replyTemplates) => changeBot({ replyTemplates })}
+              buttons={bot.replyButtons ?? {}}
+              onButtonsChange={(replyButtons) => changeBot({ replyButtons })}
               groups={bot.replyGroups ?? []}
               onGroupsChange={(replyGroups) => changeBot({ replyGroups })}
               commandAliases={bot.commandAliases ?? {}}
               onCommandAliasesChange={(commandAliases) => changeBot({ commandAliases })}
+              adapterId={resolveBotAdapterId(bot)}
+              adapterCaps={getEffectiveBotAdapterCapabilities(bot)}
               privacyModeEnabled={privacyModeEnabled}
             />
           </div>
