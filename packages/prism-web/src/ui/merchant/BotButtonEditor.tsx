@@ -66,7 +66,7 @@ export function BotButtonEditor({
   const caps = adapterCaps.buttons;
   const mode: BotSceneButtonMode = value?.mode ?? "default";
   const buttons = value?.buttons ?? [];
-  const error = value ? botSceneButtonConfigError(value) : null;
+  const error = value ? botSceneButtonConfigError(value, caps) : null;
 
   if (!caps.supported) {
     return (
@@ -239,7 +239,7 @@ export function BotButtonEditor({
                     </button>
                   </div>
 
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid gap-2 sm:grid-cols-3">
                     <Field label="按钮文案">
                       <input
                         className={input}
@@ -249,25 +249,17 @@ export function BotButtonEditor({
                         onChange={(e) => updateButton(idx, { label: e.target.value })}
                       />
                     </Field>
-                    {caps.supportsVisitedLabel && (
-                      <Field label="点击后文案（可选）">
-                        <input
-                          className={input}
-                          maxLength={20}
-                          value={btn.visitedLabel ?? ""}
-                          placeholder={t("留空同按钮文案")}
-                          onChange={(e) => updateButton(idx, { visitedLabel: e.target.value || undefined })}
-                        />
-                      </Field>
-                    )}
-                  </div>
-
-                  <div className="grid gap-2 sm:grid-cols-3">
                     <Field label="动作类型">
                       <select
                         className={input}
                         value={btn.actionType}
-                        onChange={(e) => updateButton(idx, { actionType: e.target.value as BotButtonActionType })}
+                        onChange={(e) => {
+                          const nextType = e.target.value as BotButtonActionType;
+                          updateButton(idx, {
+                            actionType: nextType,
+                            ...(nextType !== "callback" ? { confirm: undefined } : {}),
+                          });
+                        }}
                       >
                         {caps.actionTypes.map((type) => (
                           <option key={type} value={type}>{t(ACTION_TYPE_LABELS[type])}</option>
@@ -285,44 +277,17 @@ export function BotButtonEditor({
                         ))}
                       </select>
                     </Field>
-                    <Field label="点击权限">
-                      <select
-                        className={input}
-                        value={btn.permission ?? "everyone"}
-                        onChange={(e) => updateButton(idx, { permission: e.target.value as BotButtonPermission })}
-                      >
-                        {caps.permissions.map((perm) => (
-                          <option key={perm} value={perm}>{t(PERMISSION_LABELS[perm])}</option>
-                        ))}
-                      </select>
-                    </Field>
                   </div>
 
-                  <div className="grid gap-2 sm:grid-cols-[1fr_7rem]">
-                    <Field label={btn.actionType === "link" ? "跳转链接（HTTPS）" : "触发指令或输入内容"}>
-                      <input
-                        className={`${input} font-mono`}
-                        maxLength={200}
-                        value={btn.data}
-                        placeholder={btn.actionType === "link" ? "https://..." : "/billing {playerId}"}
-                        onChange={(e) => updateButton(idx, { data: e.target.value })}
-                      />
-                    </Field>
-                    <Field label="所在行">
-                      <select
-                        className={input}
-                        value={btn.row === undefined ? "" : String(btn.row)}
-                        onChange={(e) =>
-                          updateButton(idx, { row: e.target.value === "" ? undefined : Number(e.target.value) })
-                        }
-                      >
-                        <option value="">{t("自动")}</option>
-                        {Array.from({ length: caps.maxRows }, (_, r) => (
-                          <option key={r} value={String(r)}>{t("第 {row} 行", { row: r + 1 })}</option>
-                        ))}
-                      </select>
-                    </Field>
-                  </div>
+                  <Field label={btn.actionType === "link" ? "跳转链接（HTTPS）" : "触发指令或输入内容"}>
+                    <input
+                      className={`${input} font-mono`}
+                      maxLength={200}
+                      value={btn.data}
+                      placeholder={btn.actionType === "link" ? "https://..." : "/billing {playerId}"}
+                      onChange={(e) => updateButton(idx, { data: e.target.value })}
+                    />
+                  </Field>
 
                   {caps.supportsContextVariables && contextVars.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1">
@@ -341,55 +306,99 @@ export function BotButtonEditor({
                     </div>
                   )}
 
-                  {caps.supportsConfirmModal && btn.actionType === "callback" && (
-                    <details className="border-t border-ink/[0.06] pt-2 text-xs">
-                      <summary className="cursor-pointer font-medium text-ink/65">
-                        {t(btn.confirm ? "二次确认弹窗（已开启）" : "二次确认弹窗（可选）")}
-                      </summary>
-                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                        <Field label="弹窗提示语">
-                          <input
+                  <details className="border-t border-ink/[0.06] pt-2 text-xs">
+                    <summary className="cursor-pointer font-medium text-ink/65">
+                      {t(
+                        btn.visitedLabel || btn.permission === "admin_only" || btn.row !== undefined || btn.confirm
+                          ? "高级选项（已配置）"
+                          : "高级选项（可选）",
+                      )}
+                    </summary>
+                    <div className="mt-2 grid gap-2.5">
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        {caps.supportsVisitedLabel && (
+                          <Field label="点击后文案（可选）">
+                            <input
+                              className={input}
+                              maxLength={20}
+                              value={btn.visitedLabel ?? ""}
+                              placeholder={t("留空同按钮文案")}
+                              onChange={(e) => updateButton(idx, { visitedLabel: e.target.value || undefined })}
+                            />
+                          </Field>
+                        )}
+                        <Field label="点击权限">
+                          <select
                             className={input}
-                            maxLength={60}
-                            value={btn.confirm?.content ?? ""}
-                            placeholder={t("留空不弹窗")}
-                            onChange={(e) => {
-                              const content = e.target.value;
-                              updateButton(idx, {
-                                confirm: content.trim()
-                                  ? { ...(btn.confirm ?? { content }), content }
-                                  : undefined,
-                              });
-                            }}
-                          />
+                            value={btn.permission ?? "everyone"}
+                            onChange={(e) => updateButton(idx, { permission: e.target.value as BotButtonPermission })}
+                          >
+                            {caps.permissions.map((perm) => (
+                              <option key={perm} value={perm}>{t(PERMISSION_LABELS[perm])}</option>
+                            ))}
+                          </select>
                         </Field>
-                        <Field label="确认按钮">
-                          <input
+                        <Field label="所在行">
+                          <select
                             className={input}
-                            maxLength={4}
-                            value={btn.confirm?.confirmText ?? ""}
-                            placeholder={t("确认")}
-                            disabled={!btn.confirm}
+                            value={btn.row === undefined ? "" : String(btn.row)}
                             onChange={(e) =>
-                              btn.confirm && updateButton(idx, { confirm: { ...btn.confirm, confirmText: e.target.value || undefined } })
+                              updateButton(idx, { row: e.target.value === "" ? undefined : Number(e.target.value) })
                             }
-                          />
-                        </Field>
-                        <Field label="取消按钮">
-                          <input
-                            className={input}
-                            maxLength={4}
-                            value={btn.confirm?.cancelText ?? ""}
-                            placeholder={t("取消")}
-                            disabled={!btn.confirm}
-                            onChange={(e) =>
-                              btn.confirm && updateButton(idx, { confirm: { ...btn.confirm, cancelText: e.target.value || undefined } })
-                            }
-                          />
+                          >
+                            <option value="">{t("自动")}</option>
+                            {Array.from({ length: caps.maxRows }, (_, r) => (
+                              <option key={r} value={String(r)}>{t("第 {row} 行", { row: r + 1 })}</option>
+                            ))}
+                          </select>
                         </Field>
                       </div>
-                    </details>
-                  )}
+                      {caps.supportsConfirmModal && btn.actionType === "callback" && (
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          <Field label="弹窗提示语">
+                            <input
+                              className={input}
+                              maxLength={60}
+                              value={btn.confirm?.content ?? ""}
+                              placeholder={t("留空不弹窗")}
+                              onChange={(e) => {
+                                const content = e.target.value;
+                                updateButton(idx, {
+                                  confirm: content.trim()
+                                    ? { ...(btn.confirm ?? { content }), content }
+                                    : undefined,
+                                });
+                              }}
+                            />
+                          </Field>
+                          <Field label="确认按钮">
+                            <input
+                              className={input}
+                              maxLength={4}
+                              value={btn.confirm?.confirmText ?? ""}
+                              placeholder={t("确认")}
+                              disabled={!btn.confirm}
+                              onChange={(e) =>
+                                btn.confirm && updateButton(idx, { confirm: { ...btn.confirm, confirmText: e.target.value || undefined } })
+                              }
+                            />
+                          </Field>
+                          <Field label="取消按钮">
+                            <input
+                              className={input}
+                              maxLength={4}
+                              value={btn.confirm?.cancelText ?? ""}
+                              placeholder={t("取消")}
+                              disabled={!btn.confirm}
+                              onChange={(e) =>
+                                btn.confirm && updateButton(idx, { confirm: { ...btn.confirm, cancelText: e.target.value || undefined } })
+                              }
+                            />
+                          </Field>
+                        </div>
+                      )}
+                    </div>
+                  </details>
                 </div>
               ))}
             </div>

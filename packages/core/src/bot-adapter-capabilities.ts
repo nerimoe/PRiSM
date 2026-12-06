@@ -27,7 +27,6 @@ export type BotButtonCapabilities = {
   permissions: readonly BotButtonPermission[];
   supportsVisitedLabel: boolean;
   supportsConfirmModal: boolean;
-  supportsUnsupportTips: boolean;
   supportsContextVariables: boolean;
 };
 
@@ -54,7 +53,6 @@ export const BOT_ADAPTER_CAPABILITIES: Readonly<Record<BotAdapterId, BotAdapterC
       permissions: [],
       supportsVisitedLabel: false,
       supportsConfirmModal: false,
-      supportsUnsupportTips: false,
       supportsContextVariables: false,
     },
   },
@@ -73,7 +71,6 @@ export const BOT_ADAPTER_CAPABILITIES: Readonly<Record<BotAdapterId, BotAdapterC
       permissions: ["everyone", "admin_only"],
       supportsVisitedLabel: true,
       supportsConfirmModal: true,
-      supportsUnsupportTips: true,
       supportsContextVariables: true,
     },
   },
@@ -131,9 +128,8 @@ export type BotCustomButton = {
   data: string;
   style?: BotButtonStyle;
   permission?: BotButtonPermission;
-  unsupportTips?: string;
   confirm?: BotCustomButtonConfirm;
-  /** Optional 0-based row index (0..4) for explicit multi-row layout. */
+  /** Optional 0-based row index (0..maxRows-1) for explicit multi-row layout. */
   row?: number;
 };
 
@@ -162,19 +158,23 @@ export function renderBotButtonText(
   });
 }
 
-/** Validates a single custom button definition; returns a Chinese error message or null. */
-export function botCustomButtonError(button: BotCustomButton): string | null {
+/** Validates a single custom button definition against adapter capabilities; returns a Chinese error message or null. */
+export function botCustomButtonError(
+  button: BotCustomButton,
+  caps: BotButtonCapabilities = BOT_ADAPTER_CAPABILITIES.qq_official.buttons,
+): string | null {
   if (!button.id?.trim() || button.id.length > 40) return "按钮 ID 无效";
   const label = button.label?.trim() ?? "";
-  const labelLimit = label.includes("{") ? 20 : 10;
+  const staticLabelLimit = caps.maxLabelLength || 10;
+  const labelLimit = label.includes("{") ? staticLabelLimit * 2 : staticLabelLimit;
   if (!label || label.length > labelLimit) {
-    return label.includes("{") ? "按钮文案不能为空且不超过 20 字" : "按钮文案不能为空且不超过 10 字";
+    return `按钮文案不能为空且不超过 ${labelLimit} 字`;
   }
   if (button.visitedLabel !== undefined) {
     const visited = button.visitedLabel.trim();
-    const visitedLimit = visited.includes("{") ? 20 : 10;
+    const visitedLimit = visited.includes("{") ? staticLabelLimit * 2 : staticLabelLimit;
     if (visited.length > visitedLimit) {
-      return visited.includes("{") ? "点击后文案不超过 20 字" : "点击后文案不超过 10 字";
+      return `点击后文案不超过 ${visitedLimit} 字`;
     }
   }
   if (!VALID_ACTION_TYPES.has(button.actionType)) return "未知的按钮动作类型";
@@ -185,17 +185,15 @@ export function botCustomButtonError(button: BotCustomButton): string | null {
   }
   if (button.style !== undefined && !VALID_STYLES.has(button.style)) return "未知的按钮样式";
   if (button.permission !== undefined && !VALID_PERMISSIONS.has(button.permission)) return "未知的按钮权限";
-  if (button.unsupportTips !== undefined && button.unsupportTips.length > 60) {
-    return "不支持提示不超过 60 字";
-  }
-  if (button.row !== undefined && (!Number.isInteger(button.row) || button.row < 0 || button.row > 4)) {
-    return "按钮行号须为 0 到 4 之间的整数";
+  const maxRows = caps.maxRows || 5;
+  if (button.row !== undefined && (!Number.isInteger(button.row) || button.row < 0 || button.row >= maxRows)) {
+    return `按钮行号须为 0 到 ${maxRows - 1} 之间的整数`;
   }
   if (button.confirm) {
     const content = button.confirm.content?.trim() ?? "";
     const contentLimit = content.includes("{") ? 60 : 40;
     if (!content || content.length > contentLimit) {
-      return content.includes("{") ? "二次确认弹窗内容不能为空且不超过 60 字" : "二次确认弹窗内容不能为空且不超过 40 字";
+      return `二次确认弹窗内容不能为空且不超过 ${contentLimit} 字`;
     }
     if (button.confirm.confirmText !== undefined && button.confirm.confirmText.trim().length > 4) {
       return "确认按钮文字不超过 4 字";
@@ -207,22 +205,27 @@ export function botCustomButtonError(button: BotCustomButton): string | null {
   return null;
 }
 
-/** Validates a per-scene or per-event button configuration; returns a Chinese error message or null. */
-export function botSceneButtonConfigError(config: BotSceneButtonConfig): string | null {
+/** Validates a per-scene or per-event button configuration against adapter capabilities; returns a Chinese error message or null. */
+export function botSceneButtonConfigError(
+  config: BotSceneButtonConfig,
+  caps: BotButtonCapabilities = BOT_ADAPTER_CAPABILITIES.qq_official.buttons,
+): string | null {
   if (!VALID_MODES.has(config.mode)) return "未知的按钮模式";
   const buttons = config.buttons ?? [];
-  if (buttons.length > 25) return "单条消息最多配置 25 个按钮";
+  const maxTotal = caps.maxButtonsTotal || 25;
+  const maxPerRow = caps.maxButtonsPerRow || 5;
+  if (buttons.length > maxTotal) return `单条消息最多配置 ${maxTotal} 个按钮`;
   const ids = new Set<string>();
   const rowCounts = new Map<number, number>();
   for (const btn of buttons) {
     if (ids.has(btn.id)) return `按钮 ID 重复：${btn.id}`;
     ids.add(btn.id);
-    const err = botCustomButtonError(btn);
+    const err = botCustomButtonError(btn, caps);
     if (err) return err;
     if (btn.row !== undefined) {
       const nextCount = (rowCounts.get(btn.row) ?? 0) + 1;
-      if (nextCount > BOT_ADAPTER_CAPABILITIES.qq_official.buttons.maxButtonsPerRow) {
-        return `第 ${btn.row + 1} 行最多配置 ${BOT_ADAPTER_CAPABILITIES.qq_official.buttons.maxButtonsPerRow} 个按钮`;
+      if (nextCount > maxPerRow) {
+        return `第 ${btn.row + 1} 行最多配置 ${maxPerRow} 个按钮`;
       }
       rowCounts.set(btn.row, nextCount);
     }

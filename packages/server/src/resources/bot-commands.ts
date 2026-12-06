@@ -71,6 +71,7 @@ import {
   forPlayer,
   formatDevicePowerLabel,
   staffPlayerOverviewMarkdown,
+  summarizeWalletRows,
   tableJoinedMessage,
   tableLeftMessage,
   tableListMessage,
@@ -264,6 +265,17 @@ function buildButtonContext(
   return out;
 }
 
+function sceneButtonsFor(
+  ctx: BotCommandContext,
+  sceneKey: string,
+  values: Parameters<typeof renderBotReplyTemplate>[3] = {},
+  staffPlayer?: StaffPlayerRef,
+): { buttonConfig: BotSceneButtonConfig; buttonContext: Record<string, string> } | Record<string, never> {
+  const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.[sceneKey];
+  if (!buttonConfig) return {};
+  return { buttonConfig, buttonContext: buildButtonContext(ctx, values, staffPlayer) };
+}
+
 function receiptTemplateValues(
   ctx: BotCommandContext,
   cmd: "billing" | "logout" | "overwrite",
@@ -281,11 +293,7 @@ function receiptTemplateValues(
   const playerLabel = who.player?.displayName || who.player?.playerId || who.subject || "";
   const playerId = who.player?.playerId || "";
 
-  const sessions: Array<Record<string, any>> = Array.isArray(view.sessionPreviews)
-    ? view.sessionPreviews
-    : Array.isArray(view.items)
-      ? view.items
-      : [];
+  const sessions: Array<Record<string, any>> = Array.isArray(view.sessionPreviews) ? view.sessionPreviews : [];
   const resolveEnd = (s: Record<string, any>): string | null =>
     validIso(s.endedAt) ? s.endedAt : s.status === "active" ? (validIso(preview.previewedAt) ? preview.previewedAt : nowIso) : null;
 
@@ -295,22 +303,17 @@ function receiptTemplateValues(
     sessions.map((s) => {
       const end = resolveEnd(s);
       const minutes =
-        s.durationMinutes !== undefined
-          ? Number(s.durationMinutes)
-          : validIso(s.startedAt) && end
-            ? Math.max(0, Math.floor((Date.parse(end) - Date.parse(s.startedAt)) / 60_000))
-            : null;
-      const planRaw = s.planName ?? s.label ?? s.name ?? "计时区间";
+        validIso(s.startedAt) && end
+          ? Math.max(0, Math.floor((Date.parse(end) - Date.parse(s.startedAt)) / 60_000))
+          : null;
+      const planRaw = s.planName ?? "计时区间";
       const plan = planRaw === "entry" ? "入场计费" : String(planRaw);
-      const period =
-        s.periodLabel ??
-        s.ruleLabel ??
-        (validIso(s.startedAt) && end ? `${localHm(s.startedAt)}-${localHm(end)}` : "");
+      const period = validIso(s.startedAt) && end ? `${localHm(s.startedAt)}-${localHm(end)}` : "";
       return {
         plan,
-        period: String(period),
-        duration: minutes !== null ? `${minutes} 分钟` : String(s.duration ?? ""),
-        amount: String(s.total ?? s.amount ?? s.charge ?? 0),
+        period,
+        duration: minutes !== null ? `${minutes} 分钟` : "",
+        amount: String(s.total ?? 0),
         currency,
       };
     }),
@@ -318,61 +321,41 @@ function receiptTemplateValues(
 
   const rawCaps: Array<Record<string, any>> = Array.isArray(view.globalCapWindows)
     ? view.globalCapWindows.filter((w: Record<string, any>) => Number(w.currentAmount ?? 0) !== Number(w.amountApplied ?? 0))
-    : Array.isArray(view.caps)
-      ? view.caps
-      : [];
+    : [];
   const caps = renderRowList(
     ctx,
     `${cmd}.cap`,
-    rawCaps.map((cap) => {
-      const computedSaved =
-        cap.saved !== undefined
-          ? Number(cap.saved)
-          : cap.discount !== undefined
-            ? Number(cap.discount)
-            : round2(Number(cap.currentAmount ?? 0) - Number(cap.amountApplied ?? 0));
-      return {
-        rule: String(cap.ruleLabel ?? cap.label ?? "封顶时段"),
-        saved: String(computedSaved),
-        cap: String(cap.priceCap ?? cap.cap ?? 0),
-        currency,
-      };
-    }),
+    rawCaps.map((cap) => ({
+      rule: String(cap.ruleLabel ?? "封顶时段"),
+      saved: String(round2(Number(cap.currentAmount ?? 0) - Number(cap.amountApplied ?? 0))),
+      cap: String(cap.priceCap ?? 0),
+      currency,
+    })),
   );
 
   const starts = sessions.map((s) => s.startedAt).filter(validIso);
   const endings = sessions.map(resolveEnd).filter(validIso);
-  const earliestStart = starts.length ? starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b)) : validIso(view.startedAt) ? view.startedAt : null;
-  const latestEnd = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : validIso(view.endedAt) ? view.endedAt : null;
+  const earliestStart = starts.length ? starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b)) : null;
+  const latestEnd = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : null;
   const totalMinutes =
-    view.durationMinutes !== undefined
-      ? Number(view.durationMinutes)
-      : earliestStart && latestEnd
-        ? Math.max(0, Math.floor((Date.parse(latestEnd) - Date.parse(earliestStart)) / 60_000))
-        : null;
+    earliestStart && latestEnd
+      ? Math.max(0, Math.floor((Date.parse(latestEnd) - Date.parse(earliestStart)) / 60_000))
+      : null;
 
-  const total = String(preview.total ?? view.total ?? 0);
-  const balanceBefore = String(view.wallet?.balanceBefore ?? view.balanceBefore ?? "");
-  const balanceAfter = String(view.wallet?.balanceAfter ?? view.balanceAfter ?? "");
-  const paidDelta = String(view.wallet?.paidDelta ?? view.wallet?.paidDeducted ?? 0);
-  const freeDelta = String(view.wallet?.freeDelta ?? view.wallet?.freeDeducted ?? 0);
-  const startedAt = earliestStart ? localHm(earliestStart) : "";
-  const endedAt = latestEnd ? localHm(latestEnd) : "";
-  const duration = totalMinutes !== null ? `${totalMinutes} 分钟` : "";
   return {
     title,
     shop: ctx.shop.name,
     player: who.player ?? playerLabel,
     playerId,
-    total,
+    total: String(preview.total ?? 0),
     currency,
-    balanceBefore,
-    balanceAfter,
-    paidDelta,
-    freeDelta,
-    duration,
-    startedAt,
-    endedAt,
+    balanceBefore: String(view.wallet?.balanceBefore ?? ""),
+    balanceAfter: String(view.wallet?.balanceAfter ?? ""),
+    paidDelta: String(view.wallet?.paidDelta ?? 0),
+    freeDelta: String(view.wallet?.freeDelta ?? 0),
+    duration: totalMinutes !== null ? `${totalMinutes} 分钟` : "",
+    startedAt: earliestStart ? localHm(earliestStart) : "",
+    endedAt: latestEnd ? localHm(latestEnd) : "",
     items,
     caps,
   };
@@ -416,12 +399,7 @@ const answer = (
   if (subCustom) {
     const parentDef = botReplyTemplates.find((item) => item.key === sceneKey);
     const usesMd = botUsesMarkdownDefaults(ctx.bot.config);
-    const parentTpl = usesMd
-      ? parentDef?.markdownText
-      : parentDef?.markdownText
-        ?.replace(/^###\s+/gm, "")
-        .replace(/^>\s?/gm, "")
-        .replace(/\*\*([^*]+)\*\*/g, "$1");
+    const parentTpl = usesMd ? parentDef?.markdownText : (parentDef?.plainListText ?? parentDef?.text);
     if (parentTpl) {
       const mergedValues: Record<string, string | BotMessage> = { result: message, receipt: message, reason: message, ...(enrichedValues as Record<string, any>) };
       const composed = substituteBotTemplateText(parentTpl, mergedValues, message);
@@ -431,12 +409,10 @@ const answer = (
       useCustomMarkdown = usesMd;
     }
   }
-  const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.[sceneKey];
-  const buttonContext = buttonConfig ? buildButtonContext(ctx, enrichedValues, extras?.staffPlayer) : undefined;
   return saying(rendered, {
     ...(useCustomMarkdown ? { markdown: rendered, customMarkdown: true } : extras?.markdown ? { markdown: extras.markdown } : {}),
     ...(extras?.actions?.length ? { actions: extras.actions } : {}),
-    ...(buttonConfig ? { buttonConfig, buttonContext } : {}),
+    ...sceneButtonsFor(ctx, sceneKey, enrichedValues, extras?.staffPlayer),
     ...(extras?.staffPlayer ? { staffPlayer: extras.staffPlayer } : {}),
     ...(extras?.staffPlayers?.length ? { staffPlayers: extras.staffPlayers } : {}),
     ...(extras?.staffListHint ? { staffListHint: extras.staffListHint } : {}),
@@ -552,21 +528,17 @@ async function deviceActionSay(
   const sceneKey = `${cmdKey}.${scene}`;
   const custom = typeof templates?.[sceneKey] === "string" && templates[sceneKey]!.trim().length > 0;
   const markdown = custom ? message : deviceActionMarkdown(view, req, { shopName: ctx.shop.name });
-  const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.[sceneKey];
   const label = String((view.payload as Record<string, unknown> | null)?.deviceLabel ?? "").trim() || target.ref;
-  const buttonContext = buttonConfig
-    ? buildButtonContext(ctx, {
-        device: label,
-        count: String(options.count ?? 1),
-        result: message,
-        reason: message,
-      })
-    : undefined;
   return {
     message,
     ...(markdown ? { markdown } : {}),
     ...(custom ? { customMarkdown: true } : {}),
-    ...(buttonConfig ? { buttonConfig, buttonContext } : {}),
+    ...sceneButtonsFor(ctx, sceneKey, {
+      device: label,
+      count: String(options.count ?? 1),
+      result: message,
+      reason: message,
+    }),
   };
 }
 
@@ -1015,24 +987,7 @@ export const botCommands: Record<string, BotCommand> = {
         ctx.replyTemplates ?? ctx.bot.config.replyTemplates,
         { shop: ctx.shop.name, player: who?.player ?? who?.subject ?? "" },
       );
-      const sumRows = (test: (code: string) => boolean) =>
-        rows.filter((entry: any) => test(String(entry.assetCode ?? "").toLowerCase())).reduce((sum: number, entry: any) => sum + Number(entry.quantity || 0), 0);
-      const fmtNum = (n: number) => String(Math.round(n * 100) / 100);
-      const paid = sumRows((code) => code.includes("paid"));
-      const free = sumRows((code) => code.includes("free"));
-      const total = paid + free + sumRows((code) => !code.includes("paid") && !code.includes("free"));
-      const buttonConfig = (ctx.replyButtons ?? ctx.bot.config.replyButtons)?.["wallet.success"];
-      const buttonContext = buttonConfig
-        ? buildButtonContext(ctx, {
-            shop: ctx.shop.name,
-            balance: fmtNum(total),
-            currency: ctx.view.currencyName,
-            paid: fmtNum(paid),
-            free: fmtNum(free),
-            ...(who?.player?.displayName ? { player: who.player.displayName } : {}),
-            ...(who?.player?.playerId ? { playerId: who.player.playerId } : {}),
-          })
-        : undefined;
+      const { paid, free, total } = summarizeWalletRows(rows);
       return saying(renderedWallet, {
         ...(customWallet
           ? { markdown: renderedWallet, customMarkdown: true }
@@ -1044,7 +999,15 @@ export const botCommands: Record<string, BotCommand> = {
               }),
             }),
         ...(selfActions.length ? { actions: selfActions } : {}),
-        ...(buttonConfig ? { buttonConfig, buttonContext } : {}),
+        ...sceneButtonsFor(ctx, "wallet.success", {
+          shop: ctx.shop.name,
+          balance: String(total),
+          currency: ctx.view.currencyName,
+          paid: String(paid),
+          free: String(free),
+          ...(who?.player?.displayName ? { player: who.player.displayName } : {}),
+          ...(who?.player?.playerId ? { playerId: who.player.playerId } : {}),
+        }),
       });
     },
   },

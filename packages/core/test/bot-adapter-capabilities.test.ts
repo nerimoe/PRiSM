@@ -7,8 +7,10 @@ import {
   botSceneButtonConfigError,
   botUsesMarkdownDefaults,
   defaultBotTemplateText,
+  exportBotConfig,
   getBotAdapterCapabilities,
   getEffectiveBotAdapterCapabilities,
+  parseBotConfigImport,
   renderBotButtonText,
   renderBotReplyTemplate,
   resolveBotAdapterId,
@@ -139,5 +141,106 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
     ).toContain("最多配置 5 个按钮");
 
     expect(renderBotButtonText("/billing {playerId}", { playerId: "p_42" })).toBe("/billing p_42");
+
+    // Validator respects custom adapter button capability limits instead of hardcoding QQ Official.
+    const narrowCaps = {
+      ...BOT_ADAPTER_CAPABILITIES.qq_official.buttons,
+      maxButtonsPerRow: 2,
+      maxRows: 2,
+    };
+    expect(
+      botSceneButtonConfigError(
+        {
+          mode: "replace",
+          buttons: [
+            { id: "a", label: "A", actionType: "callback", data: "/list", row: 0 },
+            { id: "b", label: "B", actionType: "callback", data: "/list", row: 0 },
+            { id: "c", label: "C", actionType: "callback", data: "/list", row: 0 },
+          ],
+        },
+        narrowCaps,
+      ),
+    ).toContain("最多配置 2 个按钮");
+    expect(
+      botSceneButtonConfigError(
+        {
+          mode: "replace",
+          buttons: [{ id: "a", label: "A", actionType: "callback", data: "/list", row: 2 }],
+        },
+        narrowCaps,
+      ),
+    ).toContain("0 到 1");
+  });
+
+  it("exports and re-imports replyButtons, replyGroups[].buttons, and announceGroups[].buttons", () => {
+    const exported = exportBotConfig({
+      replyButtons: {
+        "wallet.success": {
+          mode: "replace",
+          buttons: [
+            {
+              id: "btn_bill",
+              label: "看账单",
+              actionType: "callback",
+              data: "/billing",
+              style: "primary_solid",
+              row: 0,
+            },
+          ],
+        },
+      },
+      replyGroups: [
+        {
+          id: "rg1",
+          name: "测试群",
+          to: ["qqbot:G1"],
+          templates: {},
+          buttons: {
+            "list.success": { mode: "none" },
+          },
+        },
+      ],
+      announceGroups: [
+        {
+          id: "ag1",
+          name: "播报群",
+          to: ["qqbot:G1"],
+          events: { "session.started": { on: true, sources: ["page"] } },
+          templates: {},
+          buttons: {
+            "session.started": {
+              mode: "append",
+              buttons: [
+                {
+                  id: "btn_chk",
+                  label: "查{player}",
+                  actionType: "callback",
+                  data: "/billing {playerId}",
+                  permission: "admin_only",
+                  confirm: { content: "确认查询？", confirmText: "查", cancelText: "取消" },
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    const imported = parseBotConfigImport(JSON.stringify(exported));
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+    expect(imported.settings.replyButtons?.["wallet.success"]?.buttons?.[0]?.id).toBe("btn_bill");
+    expect(imported.settings.replyGroups[0]?.buttons?.["list.success"]?.mode).toBe("none");
+    expect(imported.settings.announceGroups[0]?.buttons?.["session.started"]?.buttons?.[0]?.confirm?.content).toBe("确认查询？");
+
+    // Rejects unknown scene keys in replyButtons on import
+    const bad = parseBotConfigImport({
+      ...exported,
+      settings: {
+        ...exported.settings,
+        replyButtons: { "billing.item": { mode: "none" } },
+      },
+    });
+    expect(bad.ok).toBe(false);
   });
 });

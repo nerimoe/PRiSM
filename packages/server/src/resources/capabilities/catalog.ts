@@ -40,26 +40,26 @@ export const botReplyTemplatesSchema = z.record(z.string(), z.string()).superRef
   }
 });
 
+/** Structural Zod schema; all length/range/row limits are enforced by `botSceneButtonConfigError` in `@prism/core`. */
 export const botCustomButtonSchema = z.object({
-  id: z.string().trim().min(1).max(40),
-  label: z.string().trim().min(1).max(20),
-  visitedLabel: z.string().trim().max(20).optional(),
+  id: z.string().trim(),
+  label: z.string().trim(),
+  visitedLabel: z.string().trim().optional(),
   actionType: z.enum(["callback", "command", "input", "link"]),
-  data: z.string().trim().min(1).max(200),
+  data: z.string().trim(),
   style: z.enum(["gray", "blue", "danger", "primary_solid"]).optional(),
   permission: z.enum(["everyone", "admin_only"]).optional(),
-  unsupportTips: z.string().trim().max(60).optional(),
   confirm: z.object({
-    content: z.string().trim().min(1).max(60),
-    confirmText: z.string().trim().max(4).optional(),
-    cancelText: z.string().trim().max(4).optional(),
+    content: z.string().trim(),
+    confirmText: z.string().trim().optional(),
+    cancelText: z.string().trim().optional(),
   }).optional(),
-  row: z.number().int().min(0).max(4).optional(),
+  row: z.number().int().optional(),
 });
 
 export const botSceneButtonConfigSchema: z.ZodType<BotSceneButtonConfig> = z.object({
   mode: z.enum(["default", "append", "replace", "none"]),
-  buttons: z.array(botCustomButtonSchema).max(25).optional(),
+  buttons: z.array(botCustomButtonSchema).optional(),
 }).superRefine((value, ctx) => {
   const err = botSceneButtonConfigError(value);
   if (err) ctx.addIssue({ code: "custom", message: err });

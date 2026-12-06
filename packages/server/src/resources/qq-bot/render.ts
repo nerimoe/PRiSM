@@ -755,7 +755,7 @@ export function buildQqCustomButtonRows(
           type: 0,
           permission: { type: permissionType },
           data,
-          unsupport_tips: btn.unsupportTips?.trim() || "当前 QQ 版本暂不支持跳转链接",
+          unsupport_tips: "当前 QQ 版本暂不支持跳转链接",
         },
       };
     } else if (btn.actionType === "callback") {
@@ -766,7 +766,7 @@ export function buildQqCustomButtonRows(
           type: 1,
           permission: { type: permissionType },
           data: data.startsWith("cmd:") ? data : `cmd:${data}`,
-          unsupport_tips: btn.unsupportTips?.trim() || "请升级最新版 QQ 使用交互按钮",
+          unsupport_tips: "请升级最新版 QQ 使用交互按钮",
           ...(modal && modal.content ? { modal } : {}),
         },
       };
@@ -780,7 +780,7 @@ export function buildQqCustomButtonRows(
           permission: { type: permissionType },
           data,
           enter: btn.actionType === "command",
-          unsupport_tips: btn.unsupportTips?.trim() || "请升级最新版 QQ 使用快捷指令按钮",
+          unsupport_tips: "请升级最新版 QQ 使用快捷指令按钮",
         },
       };
     }

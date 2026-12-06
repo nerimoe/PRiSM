@@ -307,6 +307,19 @@ export function receiptMarkdown(
   return botMessage(header, ...playerParts, `\n${summaryLines.join("\n")}\n\n${bodyLines.join("\n")}`);
 }
 
+/** Sums paid, free, other, and total currency balances from wallet asset rows. */
+export function summarizeWalletRows(rows: R[]): { paid: number; free: number; other: number; total: number } {
+  const sum = (test: (code: string) => boolean) =>
+    rows
+      .filter((row) => test(String(row.assetCode ?? row.type ?? "").toLowerCase()))
+      .reduce((acc, row) => acc + toNumber(row.quantity), 0);
+  const paid = Math.round(sum((code) => code.includes("paid")) * 100) / 100;
+  const free = Math.round(sum((code) => code.includes("free")) * 100) / 100;
+  const other = Math.round(sum((code) => !code.includes("paid") && !code.includes("free")) * 100) / 100;
+  const total = Math.round((paid + free + other) * 100) / 100;
+  return { paid, free, other, total };
+}
+
 /**
  * Rich Markdown card for wallet balance (`wallet`).
  */
@@ -314,12 +327,7 @@ export function walletMarkdown(
   rows: R[],
   options: { shopName: string; currency: string; who?: Addressee },
 ): BotMessage {
-  const sum = (test: (code: string) => boolean) =>
-    rows.filter((row) => test(String(row.assetCode ?? row.type ?? "").toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
-  const paid = Math.round(sum((code) => code.includes("paid")) * 100) / 100;
-  const free = Math.round(sum((code) => code.includes("free")) * 100) / 100;
-  const other = Math.round(sum((code) => !code.includes("paid") && !code.includes("free")) * 100) / 100;
-  const total = Math.round((paid + free + other) * 100) / 100;
+  const { paid, free, other, total } = summarizeWalletRows(rows);
   const playerParts: Array<string | BotMessagePlayer> = options.who?.player ? ["\n> 玩家：", options.who.player] : [];
   const lines = [
     `- 💳 付费余额：**\`${amount(paid)} ${options.currency}\`**`,
@@ -700,11 +708,7 @@ export function walletMessage(
   templates?: Record<string, string>,
   extras?: { shop?: string; player?: string | BotMessagePlayer },
 ): BotMessage {
-  const sum = (test: (code: string) => boolean) =>
-    rows.filter((row) => test(String(row.assetCode).toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
-  const paid = sum((code) => code.includes("paid"));
-  const free = sum((code) => code.includes("free"));
-  const total = paid + free + sum((code) => !code.includes("paid") && !code.includes("free"));
+  const { paid, free, total } = summarizeWalletRows(rows);
   return renderBotReplyTemplate(
     "wallet.success",
     templates,

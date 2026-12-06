@@ -10,6 +10,8 @@ export type BotReplyTemplate = {
   text: string;
   /** Default Markdown template (used when the adapter declares `supportsMarkdown: true`). */
   markdownText?: string;
+  /** Plain-text list frame used when only a repeating sub-template (e.g. `.item`) is customized under a plain-text adapter. */
+  plainListText?: string;
   samples: Record<string, string>;
   required: string[];
   /** When non-empty, at least one of these variables must appear in a customized template. */
@@ -27,6 +29,7 @@ export function defaultBotTemplateText(definition: BotReplyTemplate, supportsMar
 
 type ReplyOptions = {
   markdownText?: string;
+  plainListText?: string;
   samples?: Record<string, string>;
   required?: string[];
   requiredAnyOf?: string[];
@@ -46,6 +49,7 @@ const reply = (
   label,
   text,
   ...(extra.markdownText ? { markdownText: extra.markdownText } : {}),
+  ...(extra.plainListText ? { plainListText: extra.plainListText } : {}),
   samples,
   required,
   ...(extra.requiredAnyOf ? { requiredAnyOf: extra.requiredAnyOf } : {}),
@@ -111,7 +115,8 @@ const receiptTemplates = (cmd: "billing" | "logout" | "overwrite"): BotReplyTemp
       [],
       {
         requiredAnyOf: ["receipt", "total", "items"],
-        markdownText: `${mdHeading}\n> 玩家：**{player}**\n\n{items}\n\n**计费总价**：**{total} {currency}**\n> 余额：{balanceBefore} → **{balanceAfter} {currency}**`,
+        markdownText: `${mdHeading}\n> 玩家：**{player}**\n\n***\n{items}\n\n**计费总价**：**\`{total} {currency}\`**\n> 余额：{balanceBefore} → **\`{balanceAfter} {currency}\`**`,
+        plainListText: `${defaultTitle}\n玩家：{player}\n{items}\n计费总价：{total} {currency}\n扣款后余额：{balanceAfter} {currency}`,
         paramLabels: {
           receipt: "完整系统账单块（快捷引用）",
           title: "账单标题",
@@ -223,7 +228,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     { balance: "100", currency: "猫粮", paid: "80", free: "20", shop: "星光游艺", player: "小明" },
     ["balance", "currency"],
     {
-      markdownText: "### 💰 钱包余额 · {shop}\n- **可用总额**：**{balance} {currency}**\n- 付费余额：{paid} {currency}\n- 免费余额：{free} {currency}",
+      markdownText: "### 💰 钱包余额 · {shop}\n> 可用总额：**`{balance} {currency}`**\n\n***\n- 💳 付费余额：**`{paid} {currency}`**\n- 🎁 赠送余额：**`{free} {currency}`**",
       paramLabels: { balance: "可用总额", currency: "货币名称", paid: "付费余额", free: "免费余额", shop: "店铺名称", player: "玩家昵称" },
     },
   ),
@@ -240,13 +245,14 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     [],
     {
       requiredAnyOf: ["result", "items"],
-      markdownText: "### 🎒 我的物品 · {shop}（{count} 项）\n{items}",
+      markdownText: "### 🎒 拥有物品 · {shop}\n> 共持有 **{count}** 项物品与卡券\n\n***\n{items}",
+      plainListText: "🎒 --- 您拥有的物品 ---\n{items}",
       paramLabels: { result: "完整系统列表（快捷引用）", shop: "店铺名称", count: "物品种类数", items: "物品明细列表（由明细行模板生成）" },
     },
   ),
   reply("items.item", "物品明细行", "- {name} (x{quantity}){expiresAt}", { name: "免费券", quantity: "1", expiresAt: "" }, [], {
     isSubTemplate: true,
-    markdownText: "- **{name}** × {quantity}{expiresAt}",
+    markdownText: "- **{name}** · **`×{quantity}`**{expiresAt}",
     paramLabels: { name: "物品名称", quantity: "持有数量", expiresAt: "过期时间提示（无则为空）" },
   }),
   reply("items.empty", "没有物品", "您当前没有任何物品。", {}, [], {
@@ -261,13 +267,14 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     [],
     {
       requiredAnyOf: ["result", "items"],
-      markdownText: "### 📜 游玩历史 · {shop}（最近 {count} 条）\n{items}",
+      markdownText: "### 📜 游玩记录 · {shop}\n> 最近 **{count}** 条场次记录\n\n***\n{items}",
+      plainListText: "📜 最近 {count} 条记录：\n{items}",
       paramLabels: { result: "完整系统列表（快捷引用）", shop: "店铺名称", count: "记录条数", currency: "货币名称", items: "历史明细列表（由明细行模板生成）" },
     },
   ),
   reply("history.item", "历史记录行", "- {startedAt} → {endedAt} ({total} {currency})", { startedAt: "2026/11/09 12:00", endedAt: "14:00", duration: "120 分钟", total: "20", currency: "猫粮" }, [], {
     isSubTemplate: true,
-    markdownText: "- `{startedAt}` → `{endedAt}` · **{total} {currency}**",
+    markdownText: "- `{startedAt}` → `{endedAt}` · **`{total} {currency}`**",
     paramLabels: { startedAt: "开始时间", endedAt: "结束时间", duration: "时长", total: "消费金额", currency: "货币名称" },
   }),
   reply("history.empty", "没有记录", "暂无历史记录", {}, [], {
@@ -282,13 +289,14 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     [],
     {
       requiredAnyOf: ["result", "items"],
-      markdownText: "### 🎁 兑换成功 · {shop}\n您获得了以下物品：\n{items}",
+      markdownText: "### 🎁 兑换成功 · {shop}\n> 已发放以下物品到您的账户：\n\n***\n{items}",
+      plainListText: "✅ 兑换成功！您获得了以下物品：\n{items}",
       paramLabels: { result: "完整系统结果（快捷引用）", shop: "店铺名称", count: "获得项数", items: "获得物品列表（由明细行模板生成）" },
     },
   ),
   reply("redeem.item", "兑换物品行", "- {name} x{amount}", { name: "免费券", amount: "1" }, [], {
     isSubTemplate: true,
-    markdownText: "- **{name}** × **{amount}**",
+    markdownText: "- **{name}** · **`×{amount}`**",
     paramLabels: { name: "物品/货币名称", amount: "获得数量" },
   }),
   reply("redeem.empty", "未获得物品", "兑换成功，但没有获得任何物品。", {}, [], {
@@ -314,6 +322,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     {
       requiredAnyOf: ["result", "items"],
       markdownText: "### 👥 在店名单 · {shop}（共 **{count}** 人）\n{items}",
+      plainListText: "[总计 {count} 人]\n{items}",
       paramLabels: { result: "完整系统名单（快捷引用）", shop: "店铺名称", count: "在店总人数", items: "分组名单（由分组行模板生成）" },
     },
   ),
@@ -332,6 +341,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     {
       requiredAnyOf: ["result", "items"],
       markdownText: "### 🖥️ 设备状态 · {shop}（{count} 台）\n{items}",
+      plainListText: "{items}",
       paramLabels: { result: "完整系统状态（快捷引用）", shop: "店铺名称", count: "设备总数", items: "设备状态列表（由设备行模板生成）" },
     },
   ),
@@ -350,6 +360,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     {
       requiredAnyOf: ["result", "items"],
       markdownText: "### 🎲 桌游桌列表 · {shop}（{count} 桌）\n{items}",
+      plainListText: "🎲 桌游桌列表（{count} 桌）\n{items}",
       paramLabels: { result: "完整系统桌位表（快捷引用）", shop: "店铺名称", count: "桌游桌数量", items: "桌位明细列表（由桌位行模板生成）" },
     },
   ),
@@ -375,6 +386,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     {
       requiredAnyOf: ["result", "items"],
       markdownText: "### 📋 近期动态 · {shop}（最近 {count} 条）\n{items}",
+      plainListText: "📋 {shop} · 近期动态（最近 {count} 条）\n{items}",
       paramLabels: { result: "完整系统动态（快捷引用）", shop: "店铺名称", count: "动态条数", items: "动态明细列表（由动态行模板生成）" },
     },
   ),
@@ -397,6 +409,7 @@ export const botReplyTemplates: BotReplyTemplate[] = [
     {
       requiredAnyOf: ["result", "items"],
       markdownText: "### 📦 小卖铺库存 · {shop}\n{items}",
+      plainListText: "📦 小卖铺库存\n{items}",
       paramLabels: { result: "完整系统库存（快捷引用）", shop: "店铺名称", count: "商品数量", items: "库存明细列表（由商品行模板生成）" },
     },
   ),
