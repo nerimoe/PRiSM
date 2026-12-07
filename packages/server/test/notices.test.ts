@@ -8,6 +8,9 @@ describe("player notices", () => {
     expect(missing).toMatchObject({ display: "dialog", title: "请重新上传凭证", level: "info" });
     expect(missing.body).toContain("完整订单号");
     expect(missing.body).toContain("支付日期和时间");
+    expect(missing.body).toContain("收款方");
+    expect(missing.body).not.toContain("配置");
+    expect(missing.body).not.toContain("校验");
     expect(missing.body).not.toContain("staff");
     expect(missing.body).not.toContain("状态栏");
     expect(notice("INVALID_PAYMENT_PROOF", "zh").body).toContain("staff");

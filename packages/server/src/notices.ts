@@ -72,7 +72,7 @@ const CATALOG: Record<string, Entry> = {
   DEVICE_ACTION_UNSUPPORTED: { presentation: "status", body: t("这里不支持此操作", "This cannot be done here.") },
   RESOURCE_NOT_BILLED: { display: "none", flow: "refresh", level: "info", body: t("这里不计费，无需确认", "This is free to use; there is nothing to confirm.") },
   DEVICE_RESULT_UNKNOWN: { display: "none", flow: "refresh", body: t("", ""), level: "info" },
-  PAYMENT_PROOF_INCOMPLETE: { display: "dialog", title: t("请重新上传凭证", "Please upload another receipt"), body: t("请上传清晰完整的支付详情截图，需同时显示完整订单号、支付日期和时间；配置了收款方校验时也需显示收款方", "Upload a clear, complete payment details screenshot showing the full order number, payment date and time, and recipient when required."), level: "info" },
+  PAYMENT_PROOF_INCOMPLETE: { display: "dialog", title: t("请重新上传凭证", "Please upload another receipt"), body: t("请上传清晰完整的支付详情截图，需同时显示金额、收款方、完整订单号及支付日期和时间", "Upload a clear, complete payment details screenshot showing the amount, recipient, full order number, and payment date and time."), level: "info" },
   PAYMENT_PROOF_AMOUNT_MISMATCH: { display: "dialog", title: t("付款金额对不上", "Payment amounts don't add up"), body: t("各张凭证的金额相加需等于应付合计。分几笔付款时请上传每一笔的支付详情截图，同一笔付款只需上传一次；金额付错请联系店铺 staff", "The receipts must add up to the total. Upload one payment details screenshot for each transfer, each only once. If you paid the wrong amount, contact the shop staff."), level: "info" },
   GIFT_CART_CHANGED: { display: "dialog", body: t("购物车或价格已变化，请核对合计后重新提交", "Your cart or its prices changed. Check the total and submit again."), level: "info" },
   GIFT_CART_EMPTY: { display: "dialog", body: t("购物车是空的", "Your cart is empty."), level: "info" },
