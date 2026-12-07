@@ -34,6 +34,7 @@ import {
   buildPricingBindingTree,
   effectiveResourcePlan,
   resolveResourceGroup,
+  versionResourceGroups,
 } from "./resource-group-grouping";
 import {
   State,
@@ -200,6 +201,7 @@ export function PricingPage() {
     },
     groups: { ...changes.names.groups, ...(detail.data?.names.groups ?? {}) },
     resources: { ...changes.names.resources, ...(detail.data?.names.resources ?? {}) },
+    identityGroups: { ...changes.names.identityGroups, ...(detail.data?.names.identityGroups ?? {}) },
   }), [changes.names, detail.data?.names, all]);
   const bindings = working?.bindings ?? null;
   const editable = canWrite && (mode === "now" || mode === "future");
@@ -210,13 +212,7 @@ export function PricingPage() {
   const rows = all.filter((row) => row.status !== "archived");
   const timePlans = rows.filter((row) => row.kind === "time.priority");
   /** Groups as this version (including staged edits) binds them, for the relation graph and resource grouping. */
-  const versionGroups: ResourceGroup[] = (resourceGroups.groups ?? []).map((group) => ({
-    ...group,
-    defaultPricingConfigId:
-      bindings?.groups && group.id in bindings.groups
-        ? (bindings.groups[group.id] ?? null)
-        : group.defaultPricingConfigId,
-  }));
+  const versionGroups: ResourceGroup[] = versionResourceGroups(resourceGroups.groups ?? [], bindings);
 
   const reloadAll = () => {
     resource.reload();
@@ -342,6 +338,7 @@ export function PricingPage() {
     mutateDraft((current) => ({
       ...current,
       bindings: {
+        ...current.bindings,
         groups: { ...(current.bindings?.groups ?? {}) },
         resources: { ...(current.bindings?.resources ?? {}) },
         tables: { ...(current.bindings?.tables ?? {}) },
@@ -871,7 +868,9 @@ export function PricingPage() {
                   names={names}
                   zone={zone}
                   items={versionItems.filter((item) =>
-                    item.kind === "binding-changed" ? item.from === pickedPlan.id || item.to === pickedPlan.id : item.planId === pickedPlan.id)}
+                    item.kind === "binding-changed" ? item.from === pickedPlan.id || item.to === pickedPlan.id
+                      : item.kind === "identity-binding-changed" ? [...item.from, ...item.to].some((rule) => rule.pricingConfigId === pickedPlan.id)
+                      : item.planId === pickedPlan.id)}
                   canWrite={editable}
                   onEdit={() => setEdit(structuredClone(pickedPlan))}
                   onRemove={() => removePlan(pickedPlan)}
@@ -938,6 +937,11 @@ export function PricingPage() {
                       {pickedEffectivePlan?.kind === "group" ? (
                         <p className="text-xs text-ink/60">
                           {t("跟随资源组（{plan}）", { plan: pickedEffectivePlan.plan?.name ?? t("未知方案") })}
+                          {pickedEffectivePlan.groupDisabled ? ` · ${t("资源组已停用")}` : ""}
+                        </p>
+                      ) : pickedEffectivePlan?.kind === "identity" ? (
+                        <p className="text-xs text-ink/60">
+                          {t("跟随资源组（按身份计费）")}
                           {pickedEffectivePlan.groupDisabled ? ` · ${t("资源组已停用")}` : ""}
                         </p>
                       ) : pickedEffectivePlan?.kind === "free" && pickedGroup ? (

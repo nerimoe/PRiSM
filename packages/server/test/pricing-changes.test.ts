@@ -321,6 +321,50 @@ describe("scheduled price changes", () => {
     } finally { sqlite.close(); }
   });
 
+  it("stores, schedules and restores identity rules without losing their order", async () => {
+    const { sqlite, call, timePasses } = await fixture();
+    try {
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','member','月卡','[]',?,?)", [NOW, NOW]);
+      const rules = [{ identityGroupIds: ["member"], pricingConfigId: "night" }, { identityGroupIds: ["member"], pricingConfigId: null }];
+      const saved = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), bindings: { groupIdentityPricingRules: { music: rules } } });
+      expect(saved.status).toBe(201);
+      const projected = await call("GET", `${BASE}/changes/${saved.body.id}`);
+      expect(projected.body.snapshot.bindings.groupIdentityPricingRules.music).toEqual(rules);
+      timePasses();
+      await call("GET", BASE);
+      expect(JSON.parse((sqlite.query("SELECT identity_pricing_rules_json AS rules FROM resource_groups WHERE id='music'").get() as { rules: string }).rules)).toEqual(rules);
+      const restored = await call("GET", `${BASE}/changes/${saved.body.id}/restore-draft`);
+      expect(restored.body.snapshot.bindings.groupIdentityPricingRules.music).toEqual(rules);
+    } finally { sqlite.close(); }
+  });
+
+  it("writes one config effect for a group whose plan and identity rules change together", async () => {
+    const { sqlite, call, timePasses, told } = await fixture();
+    try {
+      sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','member','月卡','[]',?,?)", [NOW, NOW]);
+      const rules = [{ identityGroupIds: ["member"], pricingConfigId: "night" }];
+      const saved = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), bindings: { groups: { music: "night" }, groupIdentityPricingRules: { music: rules } } });
+      expect(saved.status).toBe(201);
+      told();
+      timePasses();
+      await call("GET", BASE);
+      const group = sqlite.query("SELECT default_pricing_config_id AS plan, identity_pricing_rules_json AS rules FROM resource_groups WHERE id='music'").get() as { plan: string; rules: string };
+      expect(group.plan).toBe("night");
+      expect(JSON.parse(group.rules)).toEqual(rules);
+      const effects = told().flatMap((event) => event.effects).filter((text) => text.includes("音游区"));
+      expect(effects).toHaveLength(1);
+    } finally { sqlite.close(); }
+  });
+
+  it("refuses scheduling identity bindings naming an unknown identity group", async () => {
+    const { sqlite, call } = await fixture();
+    try {
+      const result = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), bindings: { groupIdentityPricingRules: { music: [{ identityGroupIds: ["missing"], pricingConfigId: "night" }] } } });
+      expect(result.status).toBe(400);
+      expect(result.body.error.code).toBe("IDENTITY_GROUP_NOT_FOUND");
+    } finally { sqlite.close(); }
+  });
+
   it("will not archive a plan a schedule still uses", async () => {
     const { sqlite, call } = await fixture();
     try {
