@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { clientNotices, errorNotice, notice, noticeCodes, requestLocale } from "../src/notices.js";
+import { clientNotices, errorNotice, notice, noticeAudience, noticeCodes, noticeCodesByAudience, requestLocale } from "../src/notices.js";
 import { wrapApiResponse } from "../src/middleware/response-time.js";
 
 describe("player notices", () => {
@@ -122,5 +122,26 @@ describe("player notices", () => {
     expect(body.error.message).toBe(body.error.notice.body);
     expect(body.error.notice.title).toBe("余额不足");
     expect(body.error.reason).toBe("Insufficient currency holdings for this operation.");
+  });
+
+  it("groups every notice by audience and keeps backend jargon out of player notices", () => {
+    const forbidden = ["配置", "校验", "后台", "入场版本", "请求编号", "布尔值", "资源", "店家"];
+    for (const code of noticeCodes()) {
+      const audience = noticeAudience(code);
+      expect(audience).toBeDefined();
+      expect(["player", "merchant", "shared"]).toContain(audience!);
+    }
+    const playerCodes = noticeCodesByAudience("player");
+    expect(playerCodes.length).toBeGreaterThan(0);
+    for (const code of playerCodes) {
+      const item = notice(code, "zh");
+      for (const word of forbidden) {
+        expect(item.body).not.toContain(word);
+        expect(item.title ?? "").not.toContain(word);
+      }
+    }
+    expect(noticeAudience("PAYMENT_PROOF_INCOMPLETE")).toBe("player");
+    expect(noticeAudience("OAUTH_WRITE_ROLE_REQUIRED")).toBe("merchant");
+    expect(noticeAudience("OPERATION_CONFLICT")).toBe("shared");
   });
 });
