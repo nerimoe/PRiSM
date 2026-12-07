@@ -38,4 +38,5 @@ export * from "./staff-api";
 export * from "./key-text";
 export * from "./player-names";
 export * from "./player-options";
+export * from "./platform-binding-policy";
 export * from "./report-analytics";
