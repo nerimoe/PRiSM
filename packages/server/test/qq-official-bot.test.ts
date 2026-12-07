@@ -1536,5 +1536,90 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(idleBtns.length).toBe(1);
     expect(idleBtns[0]!.render_data.label).toBe("延迟关机");
     expect(idleBtns[0]!.action.data).toBe("cmd:/keep 舞萌");
+
+    // 4. Custom billing.item & logout.success + logout.item preserve session plan label and paid/free deltas.
+    sqlite.run(
+      "INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','free','免费猫粮',1,'active')",
+    );
+    sqlite.run(
+      "INSERT INTO asset_holdings(shop_id,id,player_id,asset_type,asset_code,quantity) VALUES ('shop','h-c2-free','p-custom','currency','free',50)",
+    );
+    sqlite.run(
+      "INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json,label) VALUES ('shop','sess-custom-1','p-custom',?,'active','unpaid',?,'包夜区')",
+      [new Date(Date.now() - 30 * 60_000).toISOString(), JSON.stringify(["base"])],
+    );
+    const patchedReceipt = await call("PATCH", `/api/v1/merchant/machines/${machine.id}`, OWNER, {
+      bot: {
+        replyTemplates: {
+          "wallet.success": "### 🧾 自定义钱包 · {shop}\n> 当前余额：**{balance} {currency}**",
+          "items.item": "• [{name}] ×{quantity}",
+          "billing.item": "• {plan} ({duration})：{amount} {currency}",
+          "logout.success": "### ✅ 退场\n{items}\n实付：{paidDelta}｜赠送：{freeDelta}",
+          "logout.item": "• {plan}：{amount} {currency}",
+        },
+      },
+    });
+    expect(patchedReceipt.status).toBe(200);
+
+    const beforeBilling = sent.length;
+    const billingPayload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-billing",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_BILLING",
+        group_openid: "GRP_CUSTOM",
+        content: "/billing",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const billingRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(secret, ts, billingPayload),
+        },
+        body: billingPayload,
+      }),
+      env,
+    );
+    expect(billingRes.status).toBe(200);
+    const billingMsg = sent.slice(beforeBilling).find((m) => m.body?.msg_type === 2);
+    expect(billingMsg?.body.markdown.content).toContain("• 包夜区 (");
+    expect(billingMsg?.body.markdown.content).toContain("1 猫粮");
+    expect(billingMsg?.body.markdown.content).not.toContain("计时区间");
+
+    const beforeLogout = sent.length;
+    const logoutPayload = JSON.stringify({
+      op: 0,
+      id: "evt-custom-logout",
+      t: "GROUP_AT_MESSAGE_CREATE",
+      d: {
+        id: "MSG_CUSTOM_LOGOUT",
+        group_openid: "GRP_CUSTOM",
+        content: "/logout",
+        author: { id: "CUSTOM_OPENID", member_openid: "CUSTOM_OPENID" },
+      },
+    });
+    const logoutRes = await app.fetch(
+      new Request(`https://prism.test${webhookPath}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-bot-appid": appId,
+          "x-signature-timestamp": ts,
+          "x-signature-ed25519": signTestWebhook(secret, ts, logoutPayload),
+        },
+        body: logoutPayload,
+      }),
+      env,
+    );
+    expect(logoutRes.status).toBe(200);
+    const logoutMsg = sent.slice(beforeLogout).find((m) => m.body?.msg_type === 2);
+    expect(logoutMsg?.body.markdown.content).toContain("• 包夜区：1 猫粮");
+    expect(logoutMsg?.body.markdown.content).toContain("实付：0.5｜赠送：0.5");
   });
 });

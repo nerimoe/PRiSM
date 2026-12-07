@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   botReplyTemplateError,
+  botSceneButtonConfigError,
   exportBotConfig,
   getEffectiveBotAdapterCapabilities,
   keyTextFromVk,
@@ -541,13 +542,23 @@ export function ResourceEditor({
     }
     if (id === "door" && !(Number(lockId) > 0)) return t("请填写门锁 ID");
     if (id === "bot") {
+      const btnCaps = getEffectiveBotAdapterCapabilities(bot).buttons;
+      const buttonValidationCaps = btnCaps.supported ? btnCaps : undefined;
       for (const [key, text] of Object.entries(bot.replyTemplates ?? {})) {
         const error = botReplyTemplateError(key, text);
+        if (error) return `${key}：${error}`;
+      }
+      for (const [key, cfg] of Object.entries(bot.replyButtons ?? {})) {
+        const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
         if (error) return `${key}：${error}`;
       }
       for (const group of bot.replyGroups ?? []) {
         for (const [key, text] of Object.entries(group.templates)) {
           const error = botReplyTemplateError(key, text);
+          if (error) return `${group.name} · ${key}：${error}`;
+        }
+        for (const [key, cfg] of Object.entries(group.buttons ?? {})) {
+          const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
           if (error) return `${group.name} · ${key}：${error}`;
         }
       }
@@ -557,6 +568,10 @@ export function ResourceEditor({
         }
         for (const [key, text] of Object.entries(group.templates)) {
           const error = botReplyTemplateError(key, text);
+          if (error) return `${group.name} · ${key}：${error}`;
+        }
+        for (const [key, cfg] of Object.entries(group.buttons ?? {})) {
+          const error = botSceneButtonConfigError(cfg, buttonValidationCaps);
           if (error) return `${group.name} · ${key}：${error}`;
         }
       }
@@ -779,14 +794,23 @@ export function ResourceEditor({
           if (reason) {
             setPane(id);
             if (id === "bot") {
-              const invalid = Object.entries(bot.replyTemplates ?? {}).find(([key, text]) => botReplyTemplateError(key, text))
-                ?? (bot.replyGroups ?? []).some((group) => Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)));
-              if (invalid) setBotPane("replies");
+              const btnCaps = getEffectiveBotAdapterCapabilities(bot).buttons;
+              const buttonValidationCaps = btnCaps.supported ? btnCaps : undefined;
+              const invalidReplies =
+                Object.entries(bot.replyTemplates ?? {}).some(([key, text]) => botReplyTemplateError(key, text)) ||
+                Object.entries(bot.replyButtons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)) ||
+                (bot.replyGroups ?? []).some(
+                  (group) =>
+                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)) ||
+                    Object.entries(group.buttons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)),
+                );
+              if (invalidReplies) setBotPane("replies");
               else if (
                 (bot.announceGroups ?? []).some(
                   (group) =>
                     (group.schedules ?? []).some(isScheduleRuleInvalid) ||
-                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)),
+                    Object.entries(group.templates).some(([key, text]) => botReplyTemplateError(key, text)) ||
+                    Object.entries(group.buttons ?? {}).some(([, cfg]) => botSceneButtonConfigError(cfg, buttonValidationCaps)),
                 )
               )
                 setBotPane("broadcasts");

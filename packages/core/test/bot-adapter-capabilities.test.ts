@@ -76,6 +76,9 @@ describe("bot-adapter-capabilities & markdown/granular templates", () => {
     expect(botReplyTemplateError("billing.success", "### {shop} 账单\n{items}\n总计：**{total} {currency}**")).toBeNull();
     // Missing all required billing variables is still rejected
     expect(botReplyTemplateError("billing.success", "已结账")).not.toBeNull();
+    // Settlement-only paidDelta / freeDelta are allowed on logout/overwrite, rejected on billing preview
+    expect(botReplyTemplateError("logout.success", "总计 {total}（实付 {paidDelta} / 赠送 {freeDelta}）")).toBeNull();
+    expect(botReplyTemplateError("billing.success", "总计 {total}（实付 {paidDelta}）")).toContain("paidDelta");
     // Repeating row sub-templates are registered and customizable
     expect(botReplyTemplateError("billing.item", "• {plan} ({duration}) = {amount}{currency}")).toBeNull();
     expect(botReplyTemplateError("show.item", "[{status}] {device}{detail}")).toBeNull();

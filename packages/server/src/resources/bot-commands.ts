@@ -282,6 +282,7 @@ function receiptTemplateValues(
   view: Record<string, any>,
   title: string,
   who: Addressee,
+  ledgerEntries: ReadonlyArray<Record<string, any>> = [],
 ): Parameters<typeof renderBotReplyTemplate>[3] {
   const currency = ctx.view.currencyName;
   const timeZone = ctx.shop.time_zone || "UTC";
@@ -306,7 +307,7 @@ function receiptTemplateValues(
         validIso(s.startedAt) && end
           ? Math.max(0, Math.floor((Date.parse(end) - Date.parse(s.startedAt)) / 60_000))
           : null;
-      const planRaw = s.planName ?? "计时区间";
+      const planRaw = s.label || s.planName || "计时区间";
       const plan = planRaw === "entry" ? "入场计费" : String(planRaw);
       const period = validIso(s.startedAt) && end ? `${localHm(s.startedAt)}-${localHm(end)}` : "";
       return {
@@ -342,6 +343,18 @@ function receiptTemplateValues(
       ? Math.max(0, Math.floor((Date.parse(latestEnd) - Date.parse(earliestStart)) / 60_000))
       : null;
 
+  let paidDelta = 0;
+  let freeDelta = 0;
+  for (const entry of ledgerEntries) {
+    if (entry.assetType !== "currency" || entry.reason !== "session.settlement") continue;
+    const delta = Number(entry.delta);
+    if (!Number.isFinite(delta) || delta >= 0) continue;
+    const spent = -delta;
+    const code = String(entry.assetCode ?? "").toLowerCase();
+    if (code.includes("paid")) paidDelta += spent;
+    else if (code.includes("free")) freeDelta += spent;
+  }
+
   return {
     title,
     shop: ctx.shop.name,
@@ -351,8 +364,7 @@ function receiptTemplateValues(
     currency,
     balanceBefore: String(view.wallet?.balanceBefore ?? ""),
     balanceAfter: String(view.wallet?.balanceAfter ?? ""),
-    paidDelta: String(view.wallet?.paidDelta ?? 0),
-    freeDelta: String(view.wallet?.freeDelta ?? 0),
+    ...(cmd !== "billing" ? { paidDelta: String(round2(paidDelta)), freeDelta: String(round2(freeDelta)) } : {}),
     duration: totalMinutes !== null ? `${totalMinutes} 分钟` : "",
     startedAt: earliestStart ? localHm(earliestStart) : "",
     endedAt: latestEnd ? localHm(latestEnd) : "",
@@ -480,7 +492,14 @@ async function settled(ctx: BotCommandContext, result: Parameters<typeof toPlaye
     ctx,
     "success",
     receiptMessage(previewShape, { title, preview: false, who, currency: ctx.view.currencyName, timeZone: ctx.shop.time_zone || "UTC" }),
-    receiptTemplateValues(ctx, canonicalBotCommand(ctx.name) === "overwrite" ? "overwrite" : "logout", previewShape, title, who),
+    receiptTemplateValues(
+      ctx,
+      canonicalBotCommand(ctx.name) === "overwrite" ? "overwrite" : "logout",
+      previewShape,
+      title,
+      who,
+      Array.isArray(view.assetLedgerEntries) ? view.assetLedgerEntries : [],
+    ),
     {
       markdown: receiptMarkdown(previewShape, {
         shopName: ctx.shop.name,
@@ -1081,9 +1100,9 @@ export const botCommands: Record<string, BotCommand> = {
             "history.item",
             sessions.map((s: Record<string, any>) => ({
               startedAt: s.startedAt ? formatOffsetTimestamp(String(s.startedAt), ctx.shop.time_zone || "UTC") : "",
-              endedAt: s.endedAt ? formatOffsetTimestamp(String(s.endedAt), ctx.shop.time_zone || "UTC") : "",
-              duration: s.durationMinutes !== undefined ? `${s.durationMinutes} 分钟` : "",
-              total: String(s.total ?? s.totalCharge ?? 0),
+              endedAt: s.endedAt ? formatOffsetTimestamp(String(s.endedAt), ctx.shop.time_zone || "UTC") : "进行中",
+              duration: s.durationMinutes != null ? `${s.durationMinutes} 分钟` : "",
+              total: String(s.total ?? s.totalCharge ?? "未结算"),
               currency: ctx.view.currencyName,
             })),
           ),
