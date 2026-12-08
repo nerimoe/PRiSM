@@ -141,6 +141,8 @@ describe("player notices", () => {
       }
     }
     expect(noticeAudience("PAYMENT_PROOF_INCOMPLETE")).toBe("player");
+    expect(noticeAudience("BINDING_PROVIDER_NOT_ALLOWED")).toBe("player");
+    expect(noticeAudience("BINDING_PROVIDER_ALREADY_BOUND")).toBe("player");
     expect(noticeAudience("OAUTH_WRITE_ROLE_REQUIRED")).toBe("merchant");
     expect(noticeAudience("OPERATION_CONFLICT")).toBe("shared");
   });

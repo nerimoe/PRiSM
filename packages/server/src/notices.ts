@@ -77,6 +77,18 @@ const PLAYER_NOTICES: Record<string, Entry> = {
   LOCATION_STILL_INSIDE: { presentation: "status", body: t("请离开店铺定位范围后再结账", "Please leave the shop before checking out."), level: "info", display: "inline" },
   TICKET_EXPIRED: { title: t("本次会话已失效", "This session has expired"), body: t("请重新碰一下 NFC 或重新扫描二维码。", "Tap the NFC tag or scan the QR code again."), display: "none", flow: "expired" },
   PLATFORM_BINDING_REQUIRED: { body: t("请先绑定平台身份", "Please link your platform account first."), display: "none", flow: "refresh" },
+  BINDING_PROVIDER_NOT_ALLOWED: {
+    presentation: "status",
+    body: t("当前店铺要求绑定指定平台身份，请使用指定平台机器人发送绑定码", "This shop requires linking a specific platform identity. Send the code to the designated bot."),
+    level: "error",
+    display: "inline",
+  },
+  BINDING_PROVIDER_ALREADY_BOUND: {
+    presentation: "status",
+    body: t("该平台身份已绑定，请在网页查看仍需绑定的其他平台", "This platform identity is already linked. Check the web page for the remaining required platform."),
+    level: "info",
+    display: "inline",
+  },
   PLAYER_IDENTITY_NOT_FOUND: { presentation: "status", body: t("未找到你的店内记录，请联系店员登记后再绑定", "No shop record found for your account. Please ask the staff to register you before linking."), level: "error", display: "inline" },
   CHECKIN_REQUIRED: { body: t("请先确认入场", "Please check in first."), display: "none", flow: "refresh" },
   CHECKIN_CONSENT_REQUIRED: { presentation: "field", fieldId: "consent", body: t("请确认入场计费规则", "Please accept the billing rules first."), level: "info", display: "inline" },
