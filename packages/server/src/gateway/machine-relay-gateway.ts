@@ -156,6 +156,8 @@ export type NodeLiveStatus = {
   model: string | null;
   program: string | null;
   e2ee: boolean;
+  /** Names this connection; another value means the node has connected again since. */
+  session?: string | null;
 };
 
 /**

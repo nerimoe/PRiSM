@@ -208,6 +208,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       model: att?.model ?? null,
       program: att?.program ?? null,
       e2ee: live.some((ws) => this.socketE2ee(ws)),
+      session: att?.session ?? null,
     };
   }
 

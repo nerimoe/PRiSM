@@ -5,32 +5,30 @@ import {
   type AgentCommandInput,
   type AgentStatus,
   type HostProgram,
-  type KioskAccount,
   type KioskBlocked,
   type KioskProfile,
   type KioskState,
 } from "../../api";
 import { useI18n } from "../../i18n";
-import { CopyButton } from "./CopyButton";
 import { isAllowed, missingPrograms } from "./kiosk-programs";
-import { SETUP_URL, kioskSetupCommand } from "./setup-command";
 import { button, buttonDanger, buttonQuiet, input, primary } from "./shared";
 
-type Confirming = "token" | "remove" | "restore" | "reboot" | "xml" | null;
+type Confirming = "remove" | "restore" | "reboot" | "xml" | null;
 
 /** Owner-only: what Windows kiosk mode allows on this machine, through its background service. */
-export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged }: {
+export function HostKioskPanel({ machineId, programs, disabled, onInstall, onServiceChanged }: {
   machineId: string;
   programs: readonly HostProgram[];
   disabled: boolean;
-  /** The background service was enabled, re-keyed or removed. */
+  /** Opens the installer flow, at the kiosk settings when the machine is connected already. */
+  onInstall: (step: "choose" | "kiosk") => void;
+  /** The background service was removed. */
   onServiceChanged: () => void;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<AgentStatus | null>(null);
   const [kiosk, setKiosk] = useState<KioskState | null>(null);
   const [blocked, setBlocked] = useState<KioskBlocked[] | null>(null);
-  const [issued, setIssued] = useState<{ token: string; wsUrl: string } | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -39,9 +37,6 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [newPath, setNewPath] = useState("");
   const [xmlDraft, setXmlDraft] = useState<string | null>(null);
-  const [accounts, setAccounts] = useState<KioskAccount[] | null>(null);
-  /** Empty for the account Windows creates and signs in itself. */
-  const [account, setAccount] = useState("");
 
   async function run<T>(label: string, work: () => Promise<T>): Promise<T | null> {
     setBusy(label);
@@ -67,7 +62,6 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
       const next = await Api.agentStatus(machineId);
       setStatus(next);
       if (next.online) {
-        setIssued(null);
         setKiosk((await Api.agentCommand<KioskState>(machineId, { action: "kiosk.get" })).result);
       }
     } catch (e) {
@@ -98,15 +92,6 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
     ? change("kiosk", { action: "kiosk.edit", revision: kiosk.revision, profileId: profile.id, add, remove })
     : Promise.resolve();
 
-  async function issue() {
-    const next = await run("token", () => Api.agentToken(machineId));
-    if (next) {
-      setIssued(next);
-      setStatus({ provisioned: true, online: false, version: null });
-      onServiceChanged();
-    }
-  }
-
   /** Asks once more in place before doing something disruptive. */
   const guarded = (what: Exclude<Confirming, null>, label: string, question: string, act: () => void) =>
     confirming === what ? (
@@ -125,7 +110,6 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
   const off = disabled || !!busy;
   const lists = kiosk?.profiles.filter((profile) => profile.kind === "allowed_apps") ?? [];
   const card = "grid gap-2.5 rounded-xl border border-ink/10 p-3.5";
-  const install = issued ? kioskSetupCommand(issued.wsUrl, issued.token) : "";
 
   const refresh = (
     <button type="button" className={`${buttonQuiet} min-h-8 text-xs`} disabled={!!busy} onClick={() => void load()}>
@@ -139,37 +123,17 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
       {status && !status.online && (
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 className="text-sm font-semibold">{t(status.provisioned ? "等待后台服务连接" : "Kiosk 管理")}</h4>
+            <h4 className="text-sm font-semibold">{t(status.provisioned ? "kiosk 管理未连接" : "Kiosk 管理")}</h4>
             {refresh}
           </div>
-          {!status.provisioned && (
-            <>
-              <p className="text-xs leading-relaxed text-ink/60">
-                {t("在这里管理 Windows kiosk 允许运行的程序，不用再远程登录机台。需要在机台上安装一次后台服务，不用 kiosk 模式的机台不需要。")}
-              </p>
-              <button type="button" className={`${primary} justify-self-start`} disabled={off} onClick={() => void issue()}>
-                {t("启用")}
-              </button>
-            </>
-          )}
-          {status.provisioned && !issued && (
-            <p className="text-xs leading-relaxed text-ink/60">
-              {t("请确认机台已开机联网。还没安装或命令已丢失时，在下方重新生成安装命令。")}
-            </p>
-          )}
-          {issued && (
-            <div className="grid gap-2 rounded-lg bg-ink/5 p-3">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-medium">{t("在机台上下载安装程序，用管理员 PowerShell 在其所在目录执行")}</span>
-                <CopyButton value={install} label="复制命令" />
-              </div>
-              <code className="break-all text-xs">{install}</code>
-              <p className="text-xs leading-relaxed text-ink/60">
-                <a className="focus-ring underline" href={SETUP_URL}>prism-setup.exe</a>{" · "}
-                {t("现有 Launcher 的配置会自动沿用。命令只显示这一次。")}
-              </p>
-            </div>
-          )}
+          <p className="text-xs leading-relaxed text-ink/60">
+            {t(status.provisioned
+              ? "请确认机台已开机联网。还没安装时，请继续安装。"
+              : "在这里管理 Windows kiosk 允许运行的程序，不用再远程登录机台。需要先在机台上运行一次安装程序，原来的设置会保留。")}
+          </p>
+          <button type="button" className={`${status.provisioned ? button : primary} justify-self-start`} disabled={off} onClick={() => onInstall("choose")}>
+            {t(status.provisioned ? "继续安装" : "安装")}
+          </button>
         </section>
       )}
 
@@ -212,53 +176,14 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
           {!lists.length && (
             <p className="text-xs leading-relaxed text-ink/60">
               {t(kiosk.configured
-                ? "当前是单应用 kiosk，没有允许列表。要允许多个程序，请重新生成配置。"
+                ? "当前是单应用 kiosk，没有允许列表。要允许多个程序，请重新设置。"
                 : "这台机器还没有 kiosk 配置。")}
             </p>
           )}
-          {!lists.length && accounts === null && (
-            <button
-              type="button"
-              className={`${primary} justify-self-start`}
-              disabled={off}
-              onClick={() => void run("accounts", () => send<{ items: KioskAccount[] }>({ action: "kiosk.accounts" })).then((res) => {
-                if (!res) return;
-                setAccounts(res.items);
-                setAccount(res.items.find((one) => one.autoLogon)?.name ?? "");
-              })}
-            >
-              {t("生成 kiosk 配置")}
+          {!lists.length && (
+            <button type="button" className={`${primary} justify-self-start`} disabled={off} onClick={() => onInstall("kiosk")}>
+              {t("设置 kiosk")}
             </button>
-          )}
-          {!lists.length && accounts !== null && (
-            <form
-              className="grid gap-2 rounded-lg bg-ink/5 p-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void change("create", {
-                  action: "kiosk.create",
-                  revision: kiosk.revision,
-                  account: account || null,
-                  apps: missingPrograms({ id: "", kind: "allowed_apps", apps: [] }, programs),
-                });
-              }}
-            >
-              <label className="grid gap-1 text-xs">
-                {t("进入 kiosk 的账号")}
-                <select className={`${input} min-h-8 text-xs`} value={account} disabled={off} onChange={(e) => setAccount(e.target.value)}>
-                  <option value="">{t("由 Windows 新建专用账号并自动登录")}</option>
-                  {accounts.map((one) => (
-                    <option key={one.name} value={one.name}>{one.autoLogon ? `${one.name}（${t("已设自动登录")}）` : one.name}</option>
-                  ))}
-                </select>
-              </label>
-              <p className="text-xs leading-relaxed text-ink/60">
-                {t(account && !accounts.find((one) => one.name === account)?.autoLogon
-                  ? "此账号没有设置自动登录，开机后需要手动登录。"
-                  : "登录后自动启动 Launcher，并允许启动器里已配置的程序。")}
-              </p>
-              <button type="submit" className={`${primary} min-h-8 justify-self-start text-xs`} disabled={off}>{t("生成并写入")}</button>
-            </form>
           )}
           {kiosk.launcherMoved && (
             <div className="grid gap-1.5 rounded-lg bg-amber-500/10 p-2.5 text-xs">
@@ -381,12 +306,14 @@ export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged
 
       {status?.provisioned && (
         <div className="flex flex-wrap items-center gap-1 px-1 text-xs text-ink/45">
-          <span className="mr-auto">{t("后台服务")}{status.version ? ` v${status.version}` : ""}</span>
-          {guarded("token", "重新生成安装命令", "旧令牌会立即失效，需要在机台上重新运行安装程序。", () => void issue())}
+          <span className="mr-auto">{t("kiosk 管理服务")}{status.version ? ` v${status.version}` : ""}</span>
+          <button type="button" className={`${buttonQuiet} min-h-8 text-xs`} disabled={off} onClick={() => onInstall("choose")}>
+            <RotateCcw size={13} aria-hidden="true" />
+            {t("重新安装")}
+          </button>
           {guarded("remove", "停用", "平台将不再管理此机台的 kiosk，机台上的服务需另行卸载。", () => void run("remove", async () => {
             await Api.agentRemove(machineId);
             setKiosk(null);
-            setIssued(null);
             setStatus({ provisioned: false, online: false, version: null });
             onServiceChanged();
           }))}

@@ -104,16 +104,46 @@ function fixture() {
   return { sqlite, db, env, calls, offline, pushed, request, as: (id: string) => { userId = id; } };
 }
 
+const agentOf = ({ body }: { body: any }) => ({ token: body.agentToken as string, wsUrl: body.wsUrl as string });
+
+describe("installing a machine", () => {
+  it("gives a new machine both tokens in one answer and keeps the Launcher's afterwards", async () => {
+    const f = fixture();
+    const install = async (body: unknown) => (await f.request("POST", "/machines/pc-1/install", body)).body;
+    const connect = async (token: string) => {
+      const result = await relayGateway(new Request("https://prism.test/node/ws", {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` },
+      }), f.env);
+      return result.kind === "dispatch" ? result.nodeKind : result.kind;
+    };
+    const first = await install({ kiosk: true });
+    expect([await connect(first.launcherToken), await connect(first.agentToken)]).toEqual(["launcher", "agent"]);
+
+    const again = await install({ kiosk: true });
+    expect(again.launcherToken).toBeNull();
+    expect(await connect(first.launcherToken)).toBe("launcher");
+    const lost = await install({ kiosk: false, reissueLauncher: true });
+    expect(lost.agentToken).toBeNull();
+    expect([await connect(first.launcherToken), await connect(lost.launcherToken)]).toEqual(["rejected", "launcher"]);
+
+    f.as("mgr-1");
+    expect((await f.request("POST", "/machines/pc-1/install", { kiosk: false })).status).toBe(201);
+    expect((await f.request("POST", "/machines/pc-1/install", { kiosk: true })).status).toBe(403);
+    f.as("stranger");
+    expect((await f.request("POST", "/machines/pc-1/install", { kiosk: false })).status).toBe(403);
+  });
+});
+
 describe("PRiSM Agent", () => {
   it("is the owner's alone, including through the node and Launcher routes", async () => {
     const f = fixture();
-    expect((await f.request("POST", "/machines/pc-1/agent/token")).status).toBe(201);
+    expect((await f.request("POST", "/machines/pc-1/install", { kiosk: true })).status).toBe(201);
 
     f.as("mgr-1");
     // The same person may use the Launcher's own PowerShell.
     expect((await f.request("GET", "/machines/pc-1/host")).status).toBe(200);
     expect((await f.request("GET", "/machines/pc-1/agent")).status).toBe(403);
-    expect((await f.request("POST", "/machines/pc-1/agent/token")).status).toBe(403);
+    expect((await f.request("POST", "/machines/pc-1/install", { kiosk: true })).status).toBe(403);
     expect((await f.request("DELETE", "/machines/pc-1/agent")).status).toBe(403);
     expect((await f.request("POST", "/machines/pc-1/agent/commands", { action: "kiosk.get" })).status).toBe(403);
     expect((await f.request("POST", "/machines/pc-1/host/commands", { action: "agent.reboot" })).status).toBe(422);
@@ -121,7 +151,7 @@ describe("PRiSM Agent", () => {
     expect((await f.request("PATCH", "/nodes/ag_pc-1", { shopId: "shop-1", rotateToken: true })).status).toBe(404);
     expect((await f.request("DELETE", "/nodes/ag_pc-1?shopId=shop-1")).status).toBe(404);
     expect((await f.request("POST", "/nodes", { shopId: "shop-1", kind: "agent", name: "x" })).status).toBe(422);
-    expect((await f.request("GET", "/nodes?shopId=shop-1")).body.nodes).toEqual([]);
+    expect((await f.request("GET", "/nodes?shopId=shop-1")).body.nodes.map((node: any) => node.kind)).toEqual(["launcher"]);
     expect(f.calls).toEqual([]);
   });
 
@@ -132,14 +162,14 @@ describe("PRiSM Agent", () => {
     }), f.env);
 
     expect((await f.request("GET", "/machines/pc-1/agent")).body).toEqual({ provisioned: false, online: false, version: null });
-    const first = (await f.request("POST", "/machines/pc-1/agent/token")).body;
+    const first = agentOf(await f.request("POST", "/machines/pc-1/install", { kiosk: true }));
     expect(first.wsUrl).toBe("wss://prism.test/node/ws");
     const accepted = await connect(first.token);
     expect(accepted).toMatchObject({ kind: "dispatch", nodeId: "ag_pc-1", nodeKind: "agent" });
     expect(accepted).not.toHaveProperty("machineId");
     expect((await f.request("GET", "/machines/pc-1/agent")).body).toMatchObject({ provisioned: true, online: true });
 
-    const second = (await f.request("POST", "/machines/pc-1/agent/token")).body;
+    const second = agentOf(await f.request("POST", "/machines/pc-1/install", { kiosk: true }));
     expect((await connect(first.token)).kind).toBe("rejected");
     // The relay object is kept, so the machine's Agent stays one node.
     expect(await connect(second.token)).toMatchObject({ kind: "dispatch", channel: (accepted as { channel: string }).channel });
@@ -155,7 +185,7 @@ describe("PRiSM Agent", () => {
     const f = fixture();
     const send = (body: unknown) => f.request("POST", "/machines/pc-1/agent/commands", body);
     expect(await send({ action: "kiosk.get" })).toMatchObject({ status: 409, body: { error: "此机台尚未安装 kiosk 后台服务" } });
-    await f.request("POST", "/machines/pc-1/agent/token");
+    await f.request("POST", "/machines/pc-1/install", { kiosk: true });
     const { channel } = f.sqlite.query<{ channel: string }, []>("SELECT channel FROM shop_nodes WHERE id='ag_pc-1'").get()!;
 
     const script = `Write-Output ${"x".repeat(1000)}`;
@@ -203,7 +233,7 @@ describe("a Launcher with a background service", () => {
     };
     expect((await f.request("GET", "/machines/pc-1/host")).body.service).toBeNull();
     expect(await send({ action: "reboot" })).toEqual(["ln", "host.reboot", {}]);
-    await f.request("POST", "/machines/pc-1/agent/token");
+    await f.request("POST", "/machines/pc-1/install", { kiosk: true });
 
     // Whoever manages devices could already do these through the Launcher.
     f.as("mgr-1");
@@ -228,7 +258,7 @@ describe("a Launcher with a background service", () => {
       `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
        VALUES ('shop-1','ln_pc-1','launcher','PC-1',1,'ln_chan','h','{}','2026-01-01','2026-01-01')`,
     );
-    await f.request("POST", "/machines/pc-1/agent/token");
+    await f.request("POST", "/machines/pc-1/install", { kiosk: true });
     const saved = await f.request("PUT", "/machines/pc-1/host/config", {
       programs: [{ name: "g", path: "D:\\g.exe" }], allowedRoots: ["D:\\"], updateSource: { mode: "github" },
     });
@@ -262,7 +292,7 @@ describe("the Agent's relay object", () => {
       acceptWebSocket(ws: FakeSocket) { sockets.push(ws); },
       getWebSockets() { return sockets; },
     } as any, f.env as any);
-    await f.request("POST", "/machines/pc-1/agent/token");
+    await f.request("POST", "/machines/pc-1/install", { kiosk: true });
     f.sqlite.run("DELETE FROM shop_events");
     await relay.fetch(new Request("https://prism.test/node/ws", { headers: {
       Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": "ag_pc-1",

@@ -394,7 +394,9 @@ export type HostStatus = {
   version: string | null;
   nodeId: string | null;
   /** The kiosk background service: connected apart from the Launcher, and null where there is none. */
-  service?: { online: boolean } | null;
+  service?: { online: boolean; connection?: string | null } | null;
+  /** Changes whenever the Launcher connects again. */
+  connection?: string | null;
   config: {
     default: string | null;
     programs: HostProgram[];
@@ -434,6 +436,8 @@ export type HostPowerShellResult = {
   stdoutTruncated?: boolean;
   stderrTruncated?: boolean;
 };
+
+export type HostInstall = { wsUrl: string; launcherToken: string | null; agentToken: string | null };
 
 export type AgentStatus = { provisioned: boolean; online: boolean; version: string | null };
 
@@ -1273,10 +1277,11 @@ export const Api = {
     ),
   agentStatus: (machineId: string) =>
     api<AgentStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`),
-  agentToken: (machineId: string) =>
-    api<{ token: string; wsUrl: string }>(
-      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent/token`,
-      { method: "POST" },
+  /** Everything the installer needs, once. A Launcher that keeps its token gets null. */
+  hostInstall: (machineId: string, input: { kiosk: boolean; reissueLauncher: boolean }) =>
+    api<HostInstall>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/install`,
+      { method: "POST", body: JSON.stringify(input) },
     ),
   agentRemove: (machineId: string) =>
     api<{ ok: true }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`, { method: "DELETE" }),

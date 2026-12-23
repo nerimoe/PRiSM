@@ -39,7 +39,6 @@ import {
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { useI18n } from "../../i18n";
 import { CopyButton } from "./CopyButton";
-import { SETUP_URL, launcherSetupCommand } from "./setup-command";
 import { ActionForm, Field, button, buttonDanger, buttonQuiet, input, primary, staffMessage, useMerchant, useResource } from "./shared";
 import { useBillablePlans, useResourceGroups } from "./ResourceGroups";
 import {
@@ -549,19 +548,6 @@ export function ResourceEditor({
           </pre>
           <p className="text-xs leading-relaxed text-ink/60">{t(hintText)}</p>
         </div>
-        {issued.kind === "host" && (
-          <div className="grid gap-2">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-sm font-medium">{t("或用安装程序")}</span>
-              <CopyButton value={launcherSetupCommand(issued.url, issued.token)} label="复制命令" />
-            </div>
-            <code className="break-all rounded-lg bg-ink/5 p-3 text-xs">{launcherSetupCommand(issued.url, issued.token)}</code>
-            <p className="text-xs leading-relaxed text-ink/60">
-              <a className="focus-ring underline" href={SETUP_URL}>prism-setup.exe</a>{" · "}
-              {t("在机台上用管理员 PowerShell 执行，会安装 Launcher 并写好上面的配置。")}
-            </p>
-          </div>
-        )}
         <button
           type="button"
           className={`${primary} justify-self-start`}
@@ -1531,23 +1517,8 @@ export function ResourceEditor({
       {pane === "host" && caps.host && (
         <CapabilityPane meta={capabilityMeta.host} problem={incomplete("host")}>
           <div className="grid gap-4">
-            <EdgeTokenPanel
-              live={live}
-              online={live?.hostOnline ?? null}
-              hasToken={!!live?.hasHostToken}
-              wsUrl={live?.hostWsUrl ?? null}
-              metaLine={[
-                live?.hostVersion ? `v${live.hostVersion}` : null,
-                live?.hostProgram
-                  ? t("当前：{name}", { name: hostPrograms.find((p) => p.name === live.hostProgram)?.title || live.hostProgram })
-                  : null,
-              ].filter(Boolean).join(" · ") || null}
-              intent="issue-host"
-              issueLabel="签发 Launcher 令牌"
-              rotateLabel="轮换 Launcher 令牌"
-              rotateConfirmLabel="确认轮换 Launcher 令牌"
-              rotateWarn="轮换后旧令牌立即失效，机台上的 prism-launcher 会断线，需要更新 launcher.json 后重启。"
-            />
+
+            <Hint>{t(live?.hasHostToken ? "机台状态、更新和重新安装在「操作」面板里。" : "保存后，在「操作」面板里安装到机台。")}</Hint>
 
             <div className="bill-entry !mb-0 grid gap-3">
               <GamePrograms
@@ -1613,6 +1584,30 @@ export function ResourceEditor({
               )}
               <Hint>{t("保存后自动下发到机台；默认通过平台中转 GitHub 发布源，无需在机台单独配置代理。")}</Hint>
             </div>
+
+            <details className="text-sm">
+              <summary className="focus-ring cursor-pointer text-ink/60">{t("手动部署")}</summary>
+              <div className="mt-3 grid gap-3">
+                <Hint>{t("不使用安装程序时，在这里签发令牌并自行放置 launcher.json。")}</Hint>
+              <EdgeTokenPanel
+                live={live}
+                online={live?.hostOnline ?? null}
+                hasToken={!!live?.hasHostToken}
+                wsUrl={live?.hostWsUrl ?? null}
+                metaLine={[
+                  live?.hostVersion ? `v${live.hostVersion}` : null,
+                  live?.hostProgram
+                    ? t("当前：{name}", { name: hostPrograms.find((p) => p.name === live.hostProgram)?.title || live.hostProgram })
+                    : null,
+                ].filter(Boolean).join(" · ") || null}
+                intent="issue-host"
+                issueLabel="签发 Launcher 令牌"
+                rotateLabel="轮换 Launcher 令牌"
+                rotateConfirmLabel="确认轮换 Launcher 令牌"
+                rotateWarn="轮换后旧令牌立即失效，机台上的 prism-launcher 会断线，需要更新 launcher.json 后重启。"
+              />
+              </div>
+            </details>
           </div>
         </CapabilityPane>
       )}

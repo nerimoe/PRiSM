@@ -59,7 +59,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - **统一资源页（`Resources.tsx` & `ResourceEditor.tsx`）**：所有设备平铺为资源，无独立硬件中心。
   - 「基本信息」包含「位置校验」（跟随店铺并显示当前继承状态 / 强制校验位置，可选限定特定 IoT 控制器与近/标准/远感应距离覆盖 / 不校验位置）。
   - 「添加能力」自动标出冲突项并禁用，添加「投币」时自动一并启用「机台按键」。
-  - `HINATA IO`、`启动器` 与 `IoT 控制器` 均在对应能力面板内联签发/轮换令牌，一次性展示配置片段；`IoT 控制器` 面板不暴露 HA 监听/蓝牙信标开关与底层射频参数，仅展示连接状态、自动分配的信标编号与全店 GPIO 引脚占用清单。
+  - `HINATA IO` 与 `IoT 控制器` 在对应能力面板内联签发/轮换令牌，一次性展示配置片段；`启动器` 通过操作面板的安装流程（`HostInstallWizard.tsx`）安装，能力面板的「手动部署」保留令牌签发与 `launcher.json`；`IoT 控制器` 面板不暴露 HA 监听/蓝牙信标开关与底层射频参数，仅展示连接状态、自动分配的信标编号与全店 GPIO 引脚占用清单。
 - **操作面板（`Resources.tsx` & `HostControls.tsx`）**：提供独立的「机台按键」分组（同时支持键盘与 GPIO 按键）与「启动器」分组（切游戏、临时按键、中文文字输入、实时截屏、二次确认重启/关机、受控文件管理与 PowerShell 终端）；`HaWatchers.tsx` 同步显示 IoT 控制器监听器。
 - **独立「设置 → 位置校验」（`LocationSettings.tsx`）**：聚合展示当前生效定位方式（在线蓝牙信标优先 / 无在线信标自动回退 GPS）、入场/离场/资源操作三个独立开关、蓝牙信标池在线状态与默认感应距离、GPS 地图与围栏半径（不展示时区）、以及已单独覆盖定位的资源列表（支持一键恢复跟随店铺）。
 
@@ -240,10 +240,10 @@ Launcher 心跳增加可选布尔字段 `maintenance`，启动/重连及维护�
 
 Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机台已绑定 Launcher（`host` 能力）；移除 `host` 能力或删除资源时一并删除。它不产生上线/离线事件，也不改写机台的 `host` 状态。令牌被拒（`401` / `403`）时 Agent 每 5 分钟重试，不会永久停止，机台停用后重新启用即可恢复。
 
-管理接口（`packages/server/src/routes/platform/merchant-agent.ts`）**只允许店铺负责人与平台管理员**，设备管理权限不包含它；通用节点接口不列出、不创建、不修改 `agent` 节点：
+管理接口（`packages/server/src/routes/platform/merchant-agent.ts`）**只允许店铺负责人与平台管理员**，设备管理权限不包含它（安装普通机台除外）；通用节点接口不列出、不创建、不修改 `agent` 节点：
 
 - `GET /machines/:id/agent`：`{ provisioned, online, version }`。
-- `POST /machines/:id/agent/token`：签发或轮换令牌，返回一次性的 `{ token, wsUrl }`。
+- `POST /machines/:id/install`：`{ kiosk, reissueLauncher? }`，返回一次性的 `{ wsUrl, launcherToken, agentToken }`，网页据此拼出一条安装命令。Launcher 已有令牌且未要求重新签发时 `launcherToken` 为 `null`，机台沿用原配置；`kiosk` 为 `false` 时 `agentToken` 为 `null`。`kiosk: false` 只需设备管理权限。
 - `DELETE /machines/:id/agent`：删除节点并使令牌失效。
 - `POST /machines/:id/agent/commands`：经 DeviceBus 审计后转发，成功返回 `{ ok: true, result }`。
 
@@ -263,6 +263,6 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 
 **指令分流**：主机命令 `reboot`、`update.check`、`update.apply` 在 Agent 在线时改发 `agent.reboot`、`agent.update.check`、`agent.update.apply`（参数与权限不变），否则发给 Launcher。其余主机命令始终由 Launcher 执行。由 Agent 负责更新的 Launcher 会拒绝更新指令。
 
-两者各自连接平台，在线状态互不代表，也不互相通信。`GET /machines/:id/host` 的 `online` 是 Launcher 的状态，`service` 为 `{ online }` 或 `null`（未启用）是 Agent 的状态，设备管理权限即可读取；网页据此并排显示，并在任一在线时允许重启和更新。
+两者各自连接平台，在线状态互不代表，也不互相通信。`GET /machines/:id/host` 的 `online` 是 Launcher 的状态，`service` 为 `{ online, connection }` 或 `null`（未启用）是 Agent 的状态，设备管理权限即可读取；两处的 `connection` 标识当前连接，重新连接后改变，安装流程用它判断机台是否已装好或重启完成。网页平时只显示一个「机台在线」，只有一方掉线时才说明影响，并在任一在线时允许重启和更新。
 
 `revision` 是当前 XML 的 SHA-256，机台上的配置已变化时拒绝写入。`watched` 表示 Agent 会在 kiosk 账号下次登录后检查 Launcher，并在失败时自动回滚。审计记录保存 `exec` 的完整脚本，不保存口令、整份 XML 或命令输出。安装、迁移、维护口令与回滚规则见 [`clients/prism-launcher/README.md`](../clients/prism-launcher/README.md)。

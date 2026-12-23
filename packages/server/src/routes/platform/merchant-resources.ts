@@ -560,7 +560,9 @@ merchantResourceRouter.get("/machines/:id/host", async (c) => {
   return c.json({
     bound: true,
     // The kiosk background service, a connection of its own; null on a machine without one.
-    service: agent ? { online: service?.online ?? false } : null,
+    service: agent ? { online: service?.online ?? false, connection: service?.session ?? null } : null,
+    // A different value later means the Launcher has started again since.
+    connection: live?.session ?? null,
     online: live?.online ?? false,
     program: live?.program ?? null,
     version: live?.version ?? null,

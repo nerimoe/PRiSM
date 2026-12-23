@@ -32,6 +32,7 @@ import {
   type Resource,
 } from "../../api";
 import { useI18n } from "../../i18n";
+import { HostInstallWizard } from "./HostInstallWizard";
 import { HostKioskPanel } from "./HostKioskPanel";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
@@ -135,6 +136,8 @@ export function HostControls({
   const [tab, setTab] = useState<HostTab>("control");
   const [maintenanceEntry, setMaintenanceEntry] = useState<HTMLSpanElement | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
+  /** The installer flow, which takes the place of the tabs while it is open. */
+  const [installing, setInstalling] = useState<{ step: "choose" | "kiosk"; kiosk: boolean | null } | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -237,6 +240,20 @@ export function HostControls({
   const offline = online === false;
   const service = status?.service ?? null;
   // Restarting and updating are done by whichever of the two is connected.
+  // A machine nobody has installed yet has nothing else to show.
+  const neverInstalled = offline && !device.hasHostToken && !service;
+  useEffect(() => {
+    if (neverInstalled) setInstalling((open) => open ?? { step: "choose", kiosk: null });
+  }, [neverInstalled]);
+  const refreshStatus = useCallback(() => {
+    void loadStatus();
+    onChanged?.();
+  }, [loadStatus, onChanged]);
+  const partial = !service || !status || status.online === service.online
+    ? null
+    : status.online
+      ? "kiosk 设置和更新暂时不可用"
+      : "启动器没有运行，仍可重启机台和修改 kiosk 设置";
   const eitherOff = disabled || (offline && !service?.online);
   const psSystem = psSystemChosen && isOwner && !!service?.online;
   // SYSTEM commands do not go through the Launcher.
@@ -597,37 +614,33 @@ export function HostControls({
             <Monitor size={15} className="text-ink/50" aria-hidden="true" />
             {t("PRiSM Launcher")}
           </span>
+          {/* The installer flow says for itself where the machine is. */}
+          {!installing && (<>
           <span
             className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
-              online === true
-                ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
-                : online === false
-                  ? "bg-coral/10 text-coral"
-                  : "bg-ink/[0.06] text-ink/55"
+              !status
+                ? "bg-ink/[0.06] text-ink/55"
+                : partial
+                    ? "bg-amber-500/10 text-[#8a5a00] dark:text-amber-400"
+                    : online
+                      ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
+                      : "bg-coral/10 text-coral"
             }`}
           >
-            {t(online === true ? "Launcher 在线" : online === false ? "Launcher 离线" : "状态读取中…")}
+            {t(!status ? "状态读取中…" : partial ? "部分在线" : online ? "机台在线" : "机台离线")}
           </span>
           {status?.version && (
             <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-ink/60">
               {`v${status.version}`}
             </span>
           )}
-          {service && (
-            <span
-              className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
-                service.online ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-coral/10 text-coral"
-              }`}
-              title={t("负责 kiosk 配置、重启和更新，与 Launcher 各自连接平台")}
-            >
-              {t(service.online ? "后台服务在线" : "后台服务离线")}
-            </span>
-          )}
-          {runningName && (
+          {partial && <span className="text-ink/65">{t(partial)}</span>}
+          </>)}
+          {!installing && runningName && (
             <span className="truncate font-medium text-ink/75">{t("当前：{name}", { name: runningName })}</span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className={`flex shrink-0 items-center gap-1.5 ${installing ? "hidden" : ""}`}>
           <span ref={setMaintenanceEntry} className="inline-flex" />
           <button
             type="button"
@@ -661,6 +674,32 @@ export function HostControls({
           </button>
         </div>
       </div>
+
+      {installing && (
+        <div className={bodyPad}>
+          <HostInstallWizard
+            key={installing.step}
+            machineId={device.id}
+            machineName={device.name}
+            hasLauncherToken={!!device.hasHostToken}
+            status={status}
+            programs={programs}
+            start={installing}
+            disabled={disabled}
+            onClose={neverInstalled ? undefined : () => { setInstalling(null); refreshStatus(); }}
+            onChanged={refreshStatus}
+          />
+        </div>
+      )}
+      {!installing && offline && !service?.online && (
+        <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.08] bg-ink/[0.02] py-2.5 text-xs text-ink/65 ${padX}`}>
+          <span>{t("请确认机台已开机联网。换了机器或重装过系统时，需要重新安装。")}</span>
+          <button type="button" className={`${button} min-h-8 text-xs`} disabled={disabled} onClick={() => setInstalling({ step: "choose", kiosk: service ? true : null })}>
+            {t("安装到机台")}
+          </button>
+        </div>
+      )}
+      <div className={installing ? "hidden" : "contents"}>
 
       {/* Collapsible update source & manual installation drawer */}
       {updateOpen && (
@@ -1600,7 +1639,7 @@ export function HostControls({
       {/* Works while the Launcher is offline: the background service has its own connection. */}
       {tab === "kiosk" && isOwner && (
         <div className={bodyPad}>
-          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} onServiceChanged={() => void loadStatus()} />
+          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} onInstall={(step) => setInstalling({ step, kiosk: true })} onServiceChanged={() => void loadStatus()} />
         </div>
       )}
 
@@ -1734,6 +1773,7 @@ export function HostControls({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }
