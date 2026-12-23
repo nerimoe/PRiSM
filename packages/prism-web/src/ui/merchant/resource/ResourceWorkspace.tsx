@@ -116,9 +116,11 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
   const unsaved = useRef(new Set<string>());
   const report = useCallback((key: string, on: boolean) => { if (on) unsaved.current.add(key); else unsaved.current.delete(key); }, []);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const fileUnsaved = useRef(false);
   const leave = (go: () => void) => { if (unsaved.current.size) setLeaving(() => go); else go(); };
+  const leavePage = () => { const go = () => navigate(back); if (fileUnsaved.current) setLeaving(() => go); else leave(go); };
   useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => { if (unsaved.current.size) event.preventDefault(); };
+    const warn = (event: BeforeUnloadEvent) => { if (unsaved.current.size || fileUnsaved.current) event.preventDefault(); };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
@@ -187,7 +189,7 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
   const nav = (
     <nav className="rw-nav" aria-label={device.name}>
       <div className="rw-nav-inner">
-        {!phone && <PageHead device={device} online={online} onBack={() => leave(() => navigate(back))} />}
+        {!phone && <PageHead device={device} online={online} onBack={leavePage} />}
         {groups.map((group) => (
           <div key={group.title}>
             <p className="rw-cap">{t(group.title)}</p>
@@ -259,7 +261,7 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
 
   const main = (
     <main className={`rw-main ${home ? "rw-home" : ""}`}>
-      {phone && <PageHead device={device} online={online} item={home ? undefined : at === NEW_GAME || at === NEW_PRODUCT || at === "add" ? "" : label(at).name} onBack={() => (home ? leave(() => navigate(back)) : go(null))} />}
+      {phone && <PageHead device={device} online={online} item={home ? undefined : at === NEW_GAME || at === NEW_PRODUCT || at === "add" ? "" : label(at).name} onBack={() => (home ? leavePage() : go(null))} />}
       {!device.enabled && <div className="mb-5"><Notice>{t("资源已停用，操作不可用。")}</Notice></div>}
       <div className={at === "records" || at === "files" ? "is-full" : ""}>
         {pane()}
@@ -282,6 +284,7 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
         {canManage && caps.host && (hostUsed || hostView) && (
           <HostControls
             device={device} disabled={!device.enabled} view={hostView} onView={(view) => go(view)} install={install}
+            onFileUnsaved={(on) => { fileUnsaved.current = on; }}
             onChanged={() => { void board.load(); if (install) void kiosk.load(); }}
             footer={<RemoveCapability context={context} capability="host" label="移除启动器" question="会删除游戏列表，机台上的启动器会断开。" onRemoved={removed} />}
           />

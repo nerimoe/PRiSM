@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -129,6 +129,7 @@ export function HostControls({
   onView,
   install,
   footer,
+  onFileUnsaved,
 }: {
   device: Resource;
   disabled: boolean;
@@ -140,6 +141,8 @@ export function HostControls({
   install: { step: "choose" | "kiosk" } | null;
   /** Shown under the Windows view. */
   footer?: ReactNode;
+  /** An edited file is not saved. It survives going to another item of the page, but not leaving the page. */
+  onFileUnsaved?: (unsaved: boolean) => void;
 }) {
   const { t } = useI18n();
   const { isOwner } = useMerchant();
@@ -165,6 +168,12 @@ export function HostControls({
   const [fsPath, setFsPath] = useState("");
   const [filesMounted, setFilesMounted] = useState(false);
   const [fileIndicator, setFileIndicator] = useState({ dirty: false, arcActive: false, arcAwaitingConfirm: false });
+  const reportFile = useRef(onFileUnsaved);
+  reportFile.current = onFileUnsaved;
+  useEffect(() => {
+    reportFile.current?.(fileIndicator.dirty);
+    return () => reportFile.current?.(false);
+  }, [fileIndicator.dirty]);
   const [pendingExtractPath, setPendingExtractPath] = useState<string | null>(null);
 
   // PowerShell terminal state

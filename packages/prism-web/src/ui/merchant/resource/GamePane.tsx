@@ -33,7 +33,7 @@ export function GamePane({ context, name, occupancy, kiosk, onSaved, onRemoved }
   return (
     <>
       {saved ? <MachinePlay context={context} game={saved} occupancy={occupancy} />
-        : <PaneTitle title={t("添加游戏")}>{t("保存后就能从这里启动，也会出现在玩家页面的设置里。")}</PaneTitle>}
+        : <PaneTitle title={t("添加游戏")}>{t("保存后就能从这里启动。要让玩家也能启动，改「谁可以启动」。")}</PaneTitle>}
       {canManage && !brief && <GameSettings key={name ?? "new"} context={context} saved={saved} kiosk={kiosk} onSaved={onSaved} onRemoved={onRemoved} />}
     </>
   );

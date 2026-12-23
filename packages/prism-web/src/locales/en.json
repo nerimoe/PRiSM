@@ -5104,7 +5104,6 @@
   "不能投币": "No coins",
   "设置按键": "Set up buttons",
   "编辑按键": "Edit buttons",
-  "保存后就能从这里启动，也会出现在玩家页面的设置里。": "Once saved, you can start it from here and choose who may start it.",
   "请填写游戏名称": "Enter the game's name",
   "请填写启动路径": "Enter the launch path",
   "请至少选择一个身份组": "Choose at least one identity group",
@@ -5299,5 +5298,6 @@
   "小卖铺": "Shop",
   "消耗背包资产兑换实体或虚拟商品。": "Redeem physical or virtual products with assets.",
   "没有资源": "No resources",
-  "未开启": "Off"
+  "未开启": "Off",
+  "保存后就能从这里启动。要让玩家也能启动，改「谁可以启动」。": "Once saved, you can start it from here. To let players start it too, change \"Who can start it\"."
 }
