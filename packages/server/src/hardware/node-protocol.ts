@@ -177,6 +177,8 @@ export type LauncherRuntimeConfig = {
   programs: LauncherProgram[];
   allowedRoots?: string[];
   updateSource?: LauncherUpdateSource;
+  /** What the HINATA IO of the games it starts connects with, where the machine has one connected directly. */
+  io?: { token: string };
 };
 
 export type IotOutputPinConfig = {
