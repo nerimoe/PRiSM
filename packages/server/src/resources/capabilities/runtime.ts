@@ -20,7 +20,8 @@ import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import { createDeviceBus, type ActionRunner, type PerformInput, type PerformResult, type RunOutcome } from "./bus.js";
 import { ioCanPress, type ResourceButton } from "./catalog.js";
 import { coinKeyOf, doorConfigOf, hinataConfigOf, hostConfigOf, programLabel, keysConfigOf, readSecret } from "../resource.js";
-import { resolveNodeChannel } from "../nodes.js";
+import { isRecord } from "../../hardware/aimeio-relay.js";
+import { agentNodeId, resolveNodeChannel } from "../nodes.js";
 import { deviceRead, type HubCalls } from "../../durable-objects/shop-hub-client.js";
 import { climateSetting, deviceView, haBinding, readAfterAction, readClimate, readPower, type DeviceView } from "./device-state.js";
 import { createShopTTLockClient, hasTTLockCredentials, mergeDoorSummary } from "./ttlock-service.js";
@@ -318,6 +319,46 @@ function hostRunner(
   };
 }
 
+const AGENT_TTL_MS = 60_000;
+
+/** Commands the machine's PRiSM Agent carries out as LocalSystem, over its own connection. */
+function agentRunner(
+  runtime: DeviceRuntime,
+  method: "agent.exec" | "agent.kiosk.get" | "agent.kiosk.apply" | "agent.kiosk.restore" | "agent.kiosk.blocked"
+    | "agent.kiosk.accounts" | "agent.kiosk.create" | "agent.update.check" | "agent.update.apply" | "agent.reboot",
+  ttlMsOf: (payload: Record<string, unknown>) => number = () => AGENT_TTL_MS,
+): ActionRunner {
+  return async ({ device, operationId, payload }) => {
+    const relay = machineRelayNamespace(runtime.env);
+    if (!relay) return { outcome: "failed", message: "直连中继尚未配置" };
+    const target = await resolveNodeChannel(runtime.db, runtime.shopId, agentNodeId(device.id));
+    if (!target) return { outcome: "failed", message: "此机台尚未安装 kiosk 后台服务" };
+    if (!target.enabled) return { outcome: "failed", message: "kiosk 后台服务已停用" };
+    const ttlMs = ttlMsOf(payload);
+    const reply = await relay.getByName(target.channel).callNode(method, payload, {
+      id: operationId,
+      expiresAt: (runtime.now?.() ?? new Date()).getTime() + ttlMs,
+      timeoutMs: ttlMs + 5_000,
+    });
+    if (!reply.ok) return { outcome: "failed", message: reply.error ?? "kiosk 后台服务离线" };
+    return { outcome: "ok", ...(isRecord(reply.result) ? { result: reply.result } : {}) };
+  };
+}
+
+/**
+ * What either program can do is done by the Agent where one is connected: on a kiosk
+ * machine the Launcher may not write its own directory, and may not be running at all.
+ */
+function agentFirst(runtime: DeviceRuntime, agent: ActionRunner, launcher: ActionRunner): ActionRunner {
+  return async (ctx) => {
+    const target = await resolveNodeChannel(runtime.db, runtime.shopId, agentNodeId(ctx.device.id));
+    const live = target?.enabled
+      ? await machineRelayNamespace(runtime.env)?.getByName(target.channel).nodeStatus().catch(() => null)
+      : null;
+    return (live?.online ? agent : launcher)(ctx);
+  };
+}
+
 /** Staff pressing a named cabinet button (`key.press`). */
 function keyRunner(runtime: DeviceRuntime): ActionRunner {
   return async ({ device, operationId, payload }) => {
@@ -455,8 +496,10 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.tasks.retry": hostRunner(runtime, "host.tasks.retry", p => typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : null, () => 90_000),
     "host.maintenance.set": hostRunner(runtime, "host.maintenance.set", p => typeof p.enabled === "boolean" ? { enabled: p.enabled } : null),
     "host.log.read": hostRunner(runtime, "host.log.read", () => ({}), () => FILE_TRANSFER_TTL_MS),
-    "host.update.check": hostRunner(runtime, "host.update.check", () => ({}), () => 90_000),
-    "host.update.apply": hostRunner(
+    "host.update.check": agentFirst(runtime,
+      agentRunner(runtime, "agent.update.check", () => 90_000),
+      hostRunner(runtime, "host.update.check", () => ({}), () => 90_000)),
+    "host.update.apply": agentFirst(runtime, agentRunner(runtime, "agent.update.apply", () => 120_000), hostRunner(
       runtime,
       "host.update.apply",
       (p) => {
@@ -472,9 +515,9 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
         };
       },
       () => 120_000,
-    ),
+    )),
     "host.screenshot": hostRunner(runtime, "host.screenshot", (p) => (typeof p.monitor === "number" ? { monitor: p.monitor } : {})),
-    "host.reboot": hostRunner(runtime, "host.reboot", () => ({})),
+    "host.reboot": agentFirst(runtime, agentRunner(runtime, "agent.reboot"), hostRunner(runtime, "host.reboot", () => ({}))),
     "host.shutdown": hostRunner(runtime, "host.shutdown", () => ({})),
     "host.fs.list": hostRunner(runtime, "host.fs.list", (p) =>
       typeof p.path === "string" && p.path ? { path: p.path } : null),
@@ -546,6 +589,15 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
         return timeoutMs + PS_TIMEOUT_MARGIN_MS;
       },
     ),
+    "host.agent.exec": agentRunner(runtime, "agent.exec", (p) =>
+      (typeof p.timeoutMs === "number" ? p.timeoutMs : 15_000) + PS_TIMEOUT_MARGIN_MS),
+    "host.agent.kiosk.get": agentRunner(runtime, "agent.kiosk.get"),
+    // Read, write, read back, and put the old one back if Windows refuses.
+    "host.agent.kiosk.apply": agentRunner(runtime, "agent.kiosk.apply", () => 120_000),
+    "host.agent.kiosk.restore": agentRunner(runtime, "agent.kiosk.restore", () => 120_000),
+    "host.agent.kiosk.blocked": agentRunner(runtime, "agent.kiosk.blocked"),
+    "host.agent.kiosk.accounts": agentRunner(runtime, "agent.kiosk.accounts"),
+    "host.agent.kiosk.create": agentRunner(runtime, "agent.kiosk.create", () => 120_000),
     "host.download.inspect": hostRunner(
       runtime,
       "host.download.inspect",

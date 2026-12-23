@@ -1,7 +1,7 @@
 /**
  * Public WebSocket paths for direct-connected edge nodes.
  *
- * - `/node/ws`: unified entry for all node kinds (`hinata_io`, `launcher`, `iot`).
+ * - `/node/ws`: unified entry for all node kinds (`hinata_io`, `launcher`, `iot`, `agent`).
  * - `/io/ws`: legacy alias kept for deployed HINATA IO clients whose INI files
  *   point `[aimeio] serverUrl` at `/io/ws`.
  *

@@ -4,6 +4,8 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 
 ## 部署步骤
 
+推荐使用安装程序，见「安装程序与 kiosk 机台」。以下为手动部署：
+
 1. 在 PRiSM 后台创建一个 `kind = "launcher"` 的店铺节点（`POST /api/v1/merchant/nodes`），获取一次性令牌和 `wss://域名/node/ws` 地址。
 2. 在机台的游戏账号下，将 `launcher.example.json` 复制为与 `prism-launcher.exe` 同目录的 `launcher.json`，填入 `url` 和 `token`。如需将远程文件管理与 PowerShell 工作目录限制在本地特定目录树内，可添加可选字段 `"allowed_roots": ["D:\\Games"]`（服务端下发的 `allowedRoots` 只能进一步收窄、无法放宽本地 `allowed_roots`）。
 3. 将 `prism-launcher.exe` 的快捷方式放入该账号的 `shell:startup` 文件夹，配合 Windows 自动登录即可开机无窗口后台运行。游戏与 Launcher 运行在同一权限级别，按键和文本发往当前焦点窗口。
@@ -57,6 +59,47 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 - **持久化日志与远程取回（0.3.9）**：日志写入 `%LOCALAPPDATA%\PRiSM Launcher\launcher.log`，逐行落盘，单文件满 512 KiB 轮转为 `launcher.log.1` / `.2`，重启与崩溃后保留。每次启动写一行 `===== PRiSM Launcher vX.Y.Z 启动 (pid N) =====` 分隔各次运行；任何线程 panic 都会先记一行 `PANIC 线程 … 于 文件:行:列: 消息` 再继续展开（GUI 子系统进程没有 stderr，此前崩溃不留痕迹）。主机命令 `{"action":"log.read"}`（`host.log.read`，设备管理权限与操作审计，日志正文不进审计）返回 `{path, content, size, truncated}`：`content` 是跨轮转文件拼接后最新的至多 512 KiB 文本（旧行在前，截断时丢弃开头不完整的一行），`size` 为全部日志字节数。机台操作页「任务中心」的「下载日志」按钮调用它并保存为 `.log` 文件，节点重新上线后即可取回上次运行（含崩溃前）的日志。
 - **解包器故障隔离（0.3.9）**：release 构建保留栈展开（不再 `panic = "abort"`），解包线程用 `catch_unwind` 兜底：第三方容器解析库在损坏或罕见布局的文件上 panic 时，任务以「解包器内部错误」失败并上报 `event.archive`，Launcher 进程、节点连接与游戏守护不受影响。
 
+## 安装程序与 kiosk 机台（0.3.11）
+
+`prism-setup.exe` 负责首次安装、把已有的 Launcher 迁到固定位置，以及升级后台服务。单独的 `prism-launcher.exe` 照常发布，供自更新、手动部署和救援使用。
+
+| | 普通机台 | kiosk 机台 |
+| --- | --- | --- |
+| 安装内容 | 只有 Launcher | Launcher 与后台服务 PRiSM Agent |
+| `C:\Program Files\PRiSM\Launcher` | 普通用户可写 | 普通用户只读 |
+| 更新 Launcher | Launcher 自己 | Agent |
+| 开机启动 | 当前账号的登录启动项（安装时询问） | kiosk 配置自动启动 |
+
+Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连平台，**不接受来自 Launcher 或 kiosk 会话的任何指令**，Launcher 没有运行时也能使用。它在网页上不是另一个产品：机台仍只有一个启动器，在线时由平台把重启和更新交给它，其余操作仍由 Launcher 执行。
+
+### 安装
+
+- **普通机台**：签发 Launcher 令牌时会显示安装命令。直接双击安装程序也可以，它会逐项询问。
+- **kiosk 机台**：店铺负责人在机台操作页「Kiosk」点「启用」，在机台的管理员 PowerShell 中执行显示的命令，并按提示设置维护口令（留空则不开放 SYSTEM 命令）。
+
+已有的 `launcher.json` 会自动沿用（依次查找安装目录、正在运行的 Launcher 所在目录，或用 `--import <路径>` 指定），旧目录不会被删除。Agent 的平台地址只取自命令行、管理员输入或已有的 `agent.json`，不采用 kiosk 账号可能改过的文件。
+
+再次运行新版安装程序即为升级 Agent，保留全部配置；由 Agent 维护的 Launcher 不会被安装包里的版本覆盖。Agent 目前不会自动更新。普通机台改为 kiosk 时，原 `Launcher` 目录会改名为 `Launcher.old-<时间>` 并新建只读目录，因此需要先退出 Launcher 与游戏。改回普通机台：先运行 `prism-agent.exe uninstall`，再运行安装程序。
+
+`Agent\data` 存放令牌、口令哈希（PBKDF2-SHA256）、日志 `agent.log` 和 kiosk 备份，只有 SYSTEM 与管理员可读。
+
+### kiosk 配置
+
+- 配置经 MDM 桥（`root\cimv2\mdm\dmmap` 的 `MDM_AssignedAccess`）读写。增删程序只改动 `AllowedApps` 中对应的 `App`，其余 XML 原样保留；也可以替换整份 XML。
+- 没有配置或只有单应用 kiosk 时可以直接生成：选择一个本机普通账号，或由 Windows 新建专用账号并自动登录。生成的配置会自动启动 Launcher，并允许启动器里已配置的程序。选用已有账号时不会替它设置自动登录。
+- 迁移后原配置启动的仍是旧位置的 Launcher，页面会提示改用新位置。
+- 只接受机台上存在的 EXE 完整路径，Assigned Access 不支持目录或通配符。Launcher 本身和自动启动的程序不能移除。批处理需要允许 `cmd.exe` 以及它启动的程序；「查看最近被拦截的程序」读取 AppLocker 最近 7 天的 8004 事件，可用来找出漏掉的子程序。
+- 修改在 kiosk 账号**下次登录**时生效，通常重启机台即可。
+- 每次修改前备份（保留 20 份），写入后读回核对，不一致就写回原配置。Agent 会观察 kiosk 账号的下一次登录：Launcher 持续运行 30 秒即确认；登录后 180 秒仍未运行，则恢复到这批修改之前的配置并重启机台。判断全部在本机完成，断网也有效；没有人登录或其他账号登录时不判断。修改时 Launcher 没有运行，或使用 Windows 新建的专用账号时，不做这项检查。
+
+### 由 Agent 更新 Launcher
+
+更新源、验签、下载和回滚规则与下文的自更新相同，更新源与允许目录由平台下发。新版的 `--self-check` 以已登录账号的身份运行，不会以 SYSTEM 执行刚下载的文件；没有账号登录时更新失败，稍后重试。`launcher.json` 中的 `managed_by_agent` 由安装程序写入，Launcher 据此关闭自己的更新。
+
+### SYSTEM 命令
+
+负责人可在 PowerShell 标签页选择「以 SYSTEM 执行」。每次都要输入维护口令；口令只能由机台管理员用 `prism-agent.exe set-passphrase` 设置，平台无法开启或重置，连续输错 5 次锁定 15 分钟。完整脚本写入平台操作审计，口令和输出不写入。超时上限 120 秒，结束时会终止整棵子进程树。
+
 ## 编译与测试
 
 在本目录执行：
@@ -66,7 +109,15 @@ cargo test
 cargo build --release
 ```
 
-产物位于 `target/release/prism-launcher.exe`。`.opt` 的 exFAT 解析库 `exfat-fs` 以源码形式放在 `vendor/exfat-fs`（MIT，基于 jujuforce 分支 `dc50d05`），并带一处本地修复：目录项恰好填满最后一个簇、没有目录结束标记时，按簇链结尾结束目录，不再越界 panic（`SDDT_A032` / `SDDT_A033` 即此布局）。设置 `PRISM_FSDECRYPT_FIXTURES=<目录>` 后 `cargo test` 会实际解包该目录下的 `.opt` / `.app` 作回归。完整节点通信协议见 [`docs/nodes-protocol.md`](../../docs/nodes-protocol.md)。
+产物位于 `target/release/prism-launcher.exe` 与 `prism-agent.exe`。安装程序内嵌这两个文件，要在它们之后构建：
+
+```powershell
+$env:PRISM_SETUP_LAUNCHER = "$PWD\target\release\prism-launcher.exe"
+$env:PRISM_SETUP_AGENT = "$PWD\target\release\prism-agent.exe"
+cargo build --release --features setup --bin prism-setup
+```
+
+`.opt` 的 exFAT 解析库 `exfat-fs` 以源码形式放在 `vendor/exfat-fs`（MIT，基于 jujuforce 分支 `dc50d05`），并带一处本地修复：目录项恰好填满最后一个簇、没有目录结束标记时，按簇链结尾结束目录，不再越界 panic（`SDDT_A032` / `SDDT_A033` 即此布局）。设置 `PRISM_FSDECRYPT_FIXTURES=<目录>` 后 `cargo test` 会实际解包该目录下的 `.opt` / `.app` 作回归。完整节点通信协议见 [`docs/nodes-protocol.md`](../../docs/nodes-protocol.md)。
 
 ## 无感自动更新与手动/离线更新
 
@@ -103,7 +154,7 @@ cargo build --release
 
 ### 发布与签名
 
-修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。若仓库配置了 `LAUNCHER_UPDATE_SIGNING_KEY` Secret（64 位十六进制 Ed25519 私钥种子或 PEM 私钥），工作流会自动派生公钥写入编译期 `PRISM_LAUNCHER_UPDATE_PUBKEY` 并在 `launcher-update.json` 中生成 `signature`；未配置时则以兼容模式构建无签名发布包。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe` 与 `launcher-update.json`；固定预发布 Release `launcher-updates` 同步更新稳定清单，不抢占 PRiSM 主产品的 latest。
+修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。若仓库配置了 `LAUNCHER_UPDATE_SIGNING_KEY` Secret（64 位十六进制 Ed25519 私钥种子或 PEM 私钥），工作流会自动派生公钥写入编译期 `PRISM_LAUNCHER_UPDATE_PUBKEY` 并在 `launcher-update.json` 中生成 `signature`；未配置时则以兼容模式构建无签名发布包。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe`、`prism-setup.exe` 与 `launcher-update.json`；固定预发布 Release `launcher-updates` 同步更新稳定清单和最新的 `prism-setup.exe`，不抢占 PRiSM 主产品的 latest。
 
 ## 游戏退出自动拉起
 

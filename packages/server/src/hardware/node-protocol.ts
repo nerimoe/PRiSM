@@ -32,7 +32,7 @@ import {
 
 export type HaHealth = IoHeartbeat["ha"][number];
 
-export const nodeKinds = ["hinata_io", "launcher", "iot"] as const;
+export const nodeKinds = ["hinata_io", "launcher", "iot", "agent"] as const;
 export type NodeKind = (typeof nodeKinds)[number];
 
 export const nodeKindSchema = z.enum(nodeKinds);
@@ -50,6 +50,10 @@ export const launcherNodeConfigSchema = z.object({
   haWatch: z.boolean().default(false),
 });
 export type LauncherNodeConfig = z.infer<typeof launcherNodeConfigSchema>;
+
+/** PRiSM Agent (LocalSystem service). What it needs comes from the machine's `host` capability. */
+export const agentNodeConfigSchema = z.object({});
+export type AgentNodeConfig = z.infer<typeof agentNodeConfigSchema>;
 
 export const iotBleConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -70,6 +74,7 @@ export type NodeConfigByKind = {
   hinata_io: HinataNodeConfig;
   launcher: LauncherNodeConfig;
   iot: IotNodeConfig;
+  agent: AgentNodeConfig;
 };
 
 export type NodeConfig = NodeConfigByKind[NodeKind];
@@ -83,6 +88,8 @@ export function parseNodeConfig<K extends NodeKind>(kind: K, raw: unknown): Node
       return launcherNodeConfigSchema.parse(input) as NodeConfigByKind[K];
     case "iot":
       return iotNodeConfigSchema.parse(input) as NodeConfigByKind[K];
+    case "agent":
+      return agentNodeConfigSchema.parse(input) as NodeConfigByKind[K];
   }
 }
 
@@ -95,6 +102,8 @@ export function safeParseNodeConfig(kind: NodeKind, raw: unknown) {
       return launcherNodeConfigSchema.safeParse(input);
     case "iot":
       return iotNodeConfigSchema.safeParse(input);
+    case "agent":
+      return agentNodeConfigSchema.safeParse(input);
   }
 }
 
@@ -184,7 +193,10 @@ export type IotRuntimeConfig = {
   };
 };
 
-export type NodeRuntimeConfig = LauncherRuntimeConfig | IotRuntimeConfig;
+/** The Agent installs Launcher updates on kiosk machines, under the Launcher's own settings. */
+export type AgentRuntimeConfig = Pick<LauncherRuntimeConfig, "allowedRoots" | "updateSource">;
+
+export type NodeRuntimeConfig = LauncherRuntimeConfig | IotRuntimeConfig | AgentRuntimeConfig;
 
 // ---------------------------------------------------------------------------
 // Commands & RPC replies

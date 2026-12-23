@@ -32,13 +32,14 @@ import {
   type Resource,
 } from "../../api";
 import { useI18n } from "../../i18n";
+import { HostKioskPanel } from "./HostKioskPanel";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
-import { button, buttonQuiet, input, primary } from "./shared";
+import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
-type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal";
+type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal" | "kiosk";
 
 type TencentCaptchaResult = {
   ret: number;
@@ -130,6 +131,7 @@ export function HostControls({
   embedded?: boolean;
 }) {
   const { t } = useI18n();
+  const { isOwner } = useMerchant();
   const [tab, setTab] = useState<HostTab>("control");
   const [maintenanceEntry, setMaintenanceEntry] = useState<HTMLSpanElement | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
@@ -157,6 +159,10 @@ export function HostControls({
   const [psCwd, setPsCwd] = useState("");
   const [psTimeoutMs, setPsTimeoutMs] = useState(15_000);
   const [psShell, setPsShell] = useState<"powershell" | "pwsh">("powershell");
+  /** Run as LocalSystem through the kiosk background service; owners only. */
+  const [psSystem, setPsSystem] = useState(false);
+  const [systemOnline, setSystemOnline] = useState(false);
+  const [psPassphrase, setPsPassphrase] = useState("");
   const [psResult, setPsResult] = useState<HostPowerShellResult | null>(null);
 
   // Remote download state (QQ Flash Transfer + direct HTTPS)
@@ -226,10 +232,27 @@ export function HostControls({
     if (tab === "files") setFilesMounted(true);
   }, [tab]);
 
+  useEffect(() => {
+    if (tab !== "terminal" || !isOwner) return;
+    let current = true;
+    Api.agentStatus(device.id).then(
+      ({ online: up }) => {
+        if (!current) return;
+        setSystemOnline(up);
+        if (!up) setPsSystem(false);
+      },
+      () => {},
+    );
+    return () => { current = false; };
+  }, [device.id, isOwner, tab]);
+
   const programs = status?.config?.programs ?? device.host?.programs ?? [];
   const runningName = status?.program ? programs.find((prog) => prog.name === status.program)?.title || status.program : null;
   const online = status?.online;
   const offline = online === false;
+  // SYSTEM commands do not go through the Launcher.
+  const psOff = disabled || (offline && !psSystem);
+  const psReady = !psSystem || !!psPassphrase;
 
   async function run(label: string, command: HostCommandInput): Promise<Record<string, unknown> | null> {
     if (busy) return null;
@@ -308,10 +331,25 @@ export function HostControls({
     }
   }
 
+  async function runAsSystem(script: string): Promise<Record<string, unknown> | null> {
+    if (busy) return null;
+    setBusy("powershell");
+    setError("");
+    setMessage("");
+    try {
+      return (await Api.agentCommand(device.id, { action: "exec", script, passphrase: psPassphrase, timeoutMs: psTimeoutMs })).result;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("指令执行失败"));
+      return null;
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function executePowerShell() {
     const script = psScript.trim();
-    if (!script) return;
-    const result = await run("powershell", {
+    if (!script || !psReady) return;
+    const result = psSystem ? await runAsSystem(script) : await run("powershell", {
       action: "powershell",
       script,
       ...(psCwd.trim() ? { cwd: psCwd.trim() } : {}),
@@ -845,6 +883,18 @@ export function HostControls({
             <ListTodo size={14} aria-hidden="true" />
             {t("任务中心")}
           </button>
+          {isOwner && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "kiosk"}
+              className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
+              onClick={() => setTab("kiosk")}
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              {t("Kiosk")}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1548,30 +1598,62 @@ export function HostControls({
         </div>
       )}
 
+      {/* Works while the Launcher is offline: the background service has its own connection. */}
+      {tab === "kiosk" && isOwner && (
+        <div className={bodyPad}>
+          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} />
+        </div>
+      )}
+
       {/* Tab 4: PowerShell Terminal */}
       {tab === "terminal" && (
         <div className={`grid gap-3 ${bodyPad}`}>
+          {systemOnline && (
+            <select
+              className={`${input} min-h-8 text-xs`}
+              aria-label={t("执行身份")}
+              value={psSystem ? "system" : "user"}
+              disabled={disabled || !!busy}
+              onChange={(e) => setPsSystem(e.target.value === "system")}
+            >
+              <option value="user">{t("以机台当前账号执行")}</option>
+              <option value="system">{t("以 SYSTEM 执行（完全控制机台）")}</option>
+            </select>
+          )}
           <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+            {psSystem ? (
+              <input
+                type="password"
+                autoComplete="off"
+                className={`${input} min-h-8 text-xs`}
+                placeholder={t("机台维护口令")}
+                aria-label={t("机台维护口令")}
+                value={psPassphrase}
+                disabled={psOff}
+                onChange={(e) => setPsPassphrase(e.target.value)}
+              />
+            ) : (<>
             <input
               className={`${input} min-h-8 font-mono text-xs`}
               placeholder={t("工作目录 cwd（可选，留空自动使用允许目录）")}
               value={psCwd}
-              disabled={disabled || offline}
+              disabled={psOff}
               onChange={(e) => setPsCwd(e.target.value)}
             />
             <select
               className={`${input} min-h-8 text-xs`}
               value={psShell}
-              disabled={disabled || offline}
+              disabled={psOff}
               onChange={(e) => setPsShell(e.target.value as "powershell" | "pwsh")}
             >
               <option value="powershell">powershell.exe</option>
               <option value="pwsh">pwsh</option>
             </select>
+            </>)}
             <select
               className={`${input} min-h-8 text-xs`}
               value={psTimeoutMs}
-              disabled={disabled || offline}
+              disabled={psOff}
               onChange={(e) => setPsTimeoutMs(Number(e.target.value))}
             >
               <option value={5000}>5s</option>
@@ -1586,17 +1668,17 @@ export function HostControls({
             className={`${input} w-full font-mono text-xs`}
             placeholder={t("输入 PowerShell 命令或脚本（Ctrl+Enter 执行）")}
             value={psScript}
-            disabled={disabled || offline}
+            disabled={psOff}
             onChange={(e) => setPsScript(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && psScript.trim()) {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && psScript.trim() && psReady) {
                 e.preventDefault();
                 void executePowerShell();
               }
             }}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-ink/45">{t("Ctrl+Enter 执行 · 超时自动终止进程树")}</span>
+            <span className="text-[11px] text-ink/45">{t(psSystem ? "完整脚本会写入操作记录，不要在里面写密码。" : "Ctrl+Enter 执行 · 超时自动终止进程树")}</span>
             <div className="flex items-center gap-2">
               {psResult && (
                 <button
@@ -1610,7 +1692,7 @@ export function HostControls({
               <button
                 type="button"
                 className={`${primary} min-h-8 px-3 text-xs`}
-                disabled={disabled || offline || !psScript.trim() || !!busy}
+                disabled={psOff || !psScript.trim() || !psReady || !!busy}
                 onClick={() => void executePowerShell()}
               >
                 <Play size={13} aria-hidden="true" />

@@ -156,6 +156,13 @@ export type ActionName =
   | "host.archive.smartDiscard"
   | "host.archive.status"
   | "host.archive.cancel"
+  | "host.agent.exec"
+  | "host.agent.kiosk.get"
+  | "host.agent.kiosk.apply"
+  | "host.agent.kiosk.restore"
+  | "host.agent.kiosk.blocked"
+  | "host.agent.kiosk.accounts"
+  | "host.agent.kiosk.create"
   | "door.open"
   | "door.unlock"
   | "door.lock"
@@ -586,6 +593,14 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.archive.smartDiscard": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    // Carried out by the machine's PRiSM Agent as LocalSystem; only the owner route asks for these.
+    "host.agent.exec": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.kiosk.get": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.kiosk.apply": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.kiosk.restore": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.kiosk.blocked": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.kiosk.accounts": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.kiosk.create": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
   signals: {
     "download.completed": { activity: false, store: true },

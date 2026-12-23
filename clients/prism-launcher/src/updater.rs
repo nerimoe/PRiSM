@@ -37,11 +37,24 @@ const BUILTIN_UPDATE_PUBLIC_KEY: Option<&str> = option_env!("PRISM_LAUNCHER_UPDA
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// On a kiosk machine the Launcher cannot write its own directory; commands reach it only while the Agent is offline.
+const NOT_STARTED: &str = "此机台的 Launcher 由后台服务更新，服务当前离线";
+
 static UPDATE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static UPDATER: OnceLock<Arc<Mutex<Updater>>> = OnceLock::new();
 static REMOTE_SOURCE_OVERRIDE: OnceLock<StdMutex<Option<UpdateSource>>> = OnceLock::new();
 
+type Probe = Arc<dyn Fn(&Path) -> Result<SelfCheckInfo, ProbeError> + Send + Sync>;
+
+/// Another program's executable to keep up to date, and how to self-check it.
+/// Without one, the updater looks after the running Launcher itself.
+pub struct Managed {
+    pub exe: PathBuf,
+    pub probe: Probe,
+}
+
 pub struct StartConfig {
+    pub managed: Option<Managed>,
     pub endpoint: String,
     pub token: String,
     pub local_update_url: Option<String>,
@@ -88,6 +101,8 @@ struct Updater {
     remote_source: Option<UpdateSource>,
     public_key: Option<[u8; 32]>,
     pending: Option<String>,
+    /// Set when the executable belongs to another process.
+    managed: Option<Probe>,
 }
 
 pub fn current_target() -> String {
@@ -330,7 +345,13 @@ fn cleanup_old_backups(exe: &Path) {
 }
 
 pub fn start(cfg: StartConfig) {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let (exe, managed) = match cfg.managed {
+        Some(m) => (m.exe, Some(m.probe)),
+        None => match std::env::current_exe() {
+            Ok(exe) => (exe, None),
+            Err(_) => return,
+        },
+    };
     // A previous process may still hold the backup open briefly after handoff. Failure is harmless.
     cleanup_old_backups(&exe);
     let delayed_exe = exe.clone();
@@ -355,6 +376,7 @@ pub fn start(cfg: StartConfig) {
         remote_source: initial_remote_source,
         public_key: resolve_public_key(cfg.local_public_key.as_deref()),
         pending: None,
+        managed,
     };
 
     let _ = UPDATER.set(Arc::new(Mutex::new(updater)));
@@ -378,11 +400,12 @@ fn next_task_id() -> String {
 }
 
 pub async fn check() -> Result<Value, String> {
-    let updater = UPDATER.get().ok_or("更新器未初始化")?;
+    let updater = UPDATER.get().ok_or(NOT_STARTED)?;
     let Ok(mut state) = updater.try_lock() else {
         return Ok(json!({"status":"checking"}));
     };
-    if let Some(version) = &state.pending {
+    // The running process still reports the old version; a managed executable is asked again each time.
+    if let (Some(version), None) = (&state.pending, &state.managed) {
         return Ok(json!({"status":"pending", "version":version}));
     }
     let task_id = next_task_id();
@@ -410,7 +433,7 @@ pub async fn apply(
     local_roots: Vec<String>,
     remote_roots: Vec<String>,
 ) -> Result<Value, String> {
-    let updater = UPDATER.get().ok_or("更新器未初始化")?;
+    let updater = UPDATER.get().ok_or(NOT_STARTED)?;
     let Ok(mut state) = updater.try_lock() else {
         return Err("已有更新任务正在进行中，请稍后再试".to_string());
     };
@@ -445,6 +468,20 @@ pub async fn apply(
 }
 
 impl Updater {
+    fn probe(&self, path: &Path) -> Result<SelfCheckInfo, ProbeError> {
+        match &self.managed {
+            Some(probe) => probe(path),
+            None => probe_candidate_at(path),
+        }
+    }
+
+    fn installed_version(&self) -> Result<semver::Version, String> {
+        match &self.managed {
+            Some(probe) => probe(&self.exe).map(|info| info.version).map_err(ProbeError::into_message),
+            None => semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| format!("解析当前版本失败: {e}")),
+        }
+    }
+
     fn token_for_url(&self, url: &Url) -> Option<&str> {
         if self.node_token.trim().is_empty() {
             return None;
@@ -481,7 +518,7 @@ impl Updater {
         .await?;
         let manifest: Manifest = serde_json::from_slice(&raw)?;
         let remote = semver::Version::parse(manifest.version.trim_start_matches('v'))?;
-        let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+        let current = self.installed_version()?;
         if remote <= current || !remote.pre.is_empty() {
             return Ok(json!({"status":"current"}));
         }
@@ -527,7 +564,7 @@ impl Updater {
         verify_pe_arch(&bytes)?;
 
         let staged = write_staged(&self.exe, &bytes)?;
-        let installed = install_verified(&self.exe, &staged, |info| {
+        let installed = install_verified_with(&self.exe, &staged, &|path| self.probe(path), |info| {
             if info.version != remote {
                 return Err(format!(
                     "更新文件实际版本 v{} 与清单声明 v{} 不一致",
@@ -607,11 +644,11 @@ impl Updater {
         }
         verify_pe_arch(&bytes)?;
 
+        // A forced install must also work when the installed Launcher is too broken to answer.
+        let current = if req.force { None } else { Some(self.installed_version()?) };
         let staged = write_staged(&self.exe, &bytes)?;
-        let result = install_verified(&self.exe, &staged, |info| {
-            let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
-                .map_err(|e| format!("解析当前版本失败: {e}"))?;
-            if !req.force && info.version <= current {
+        let result = install_verified_with(&self.exe, &staged, &|path| self.probe(path), |info| {
+            if let Some(current) = current.as_ref().filter(|current| info.version <= **current) {
                 return Err(format!(
                     "目标版本 v{} 不高于当前版本 v{}（如需覆盖或降级请启用强制安装）",
                     info.version, current
@@ -649,7 +686,7 @@ fn write_staged(exe: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
 
 /// Why a candidate could not be self-checked.
 #[derive(Debug)]
-enum ProbeError {
+pub enum ProbeError {
     /// Windows refused to start it from this path (AppLocker / SRP / WDAC, e.g. kiosk machines).
     BlockedByPolicy(String),
     Failed(String),
@@ -883,7 +920,7 @@ const ERROR_ACCESS_DISABLED_BY_POLICY: i32 = 1260;
 /// ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION (WDAC / App Control).
 const ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: i32 = 4551;
 
-fn is_policy_block(err: &std::io::Error) -> bool {
+pub fn is_policy_block(err: &std::io::Error) -> bool {
     matches!(
         err.raw_os_error(),
         Some(ERROR_ACCESS_DISABLED_BY_POLICY | ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION)
@@ -1244,6 +1281,7 @@ mod tests {
             remote_source: None,
             public_key: None,
             pending: None,
+            managed: None,
         };
         assert_eq!(
             updater.token_for_url(&Url::parse(&url).unwrap()),

@@ -823,13 +823,18 @@ async fn async_main() {
         }
     };
 
+    if local_cfg.managed_by_agent {
+        info!("Launcher 更新由 PRiSM Agent 负责");
+    } else {
     updater::start(updater::StartConfig {
+        managed: None,
         endpoint: endpoint.clone(),
         token: local_cfg.token.clone(),
         local_update_url: local_cfg.update_url.clone(),
         local_public_key: local_cfg.update_public_key.clone(),
         auto_update: local_cfg.auto_update,
     });
+    }
 
     let events = Arc::new(NodeEventQueue::new());
     let dl_events = events.clone();

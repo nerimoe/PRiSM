@@ -17,6 +17,7 @@ import { adminManagementRouter } from "./routes/platform/admin-management.js";
 import { merchantMembersRouter } from "./routes/platform/merchant-members.js";
 import { merchantResourceRouter } from "./routes/platform/merchant-resources.js";
 import { merchantBotRouter } from "./routes/platform/merchant-bots.js";
+import { merchantAgentRouter } from "./routes/platform/merchant-agent.js";
 import { merchantNodeRouter } from "./routes/platform/merchant-nodes.js";
 import { launcherUpdatesRouter } from "./routes/platform/launcher-updates.js";
 import { merchantResourceGroupRouter } from "./routes/platform/merchant-resource-groups.js";
@@ -96,6 +97,7 @@ export function createApp(): Hono<AppBindings> {
   app.route("/api/v1/merchant", merchantResourceRouter);
   app.route("/api/v1/merchant", merchantBotRouter);
   app.route("/api/v1/merchant", merchantNodeRouter);
+  app.route("/api/v1/merchant", merchantAgentRouter);
   app.route("/api/v1/merchant", merchantResourceGroupRouter);
   app.route("/api/v1/merchant", merchantHaRouter);
   app.route("/api/v1/merchant", merchantTtlockRouter);

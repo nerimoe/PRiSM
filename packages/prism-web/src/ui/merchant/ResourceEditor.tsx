@@ -38,6 +38,8 @@ import {
 } from "../../api";
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { useI18n } from "../../i18n";
+import { CopyButton } from "./CopyButton";
+import { SETUP_URL, launcherSetupCommand } from "./setup-command";
 import { ActionForm, Field, button, buttonDanger, buttonQuiet, input, primary, staffMessage, useMerchant, useResource } from "./shared";
 import { useBillablePlans, useResourceGroups } from "./ResourceGroups";
 import {
@@ -547,6 +549,19 @@ export function ResourceEditor({
           </pre>
           <p className="text-xs leading-relaxed text-ink/60">{t(hintText)}</p>
         </div>
+        {issued.kind === "host" && (
+          <div className="grid gap-2">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium">{t("或用安装程序")}</span>
+              <CopyButton value={launcherSetupCommand(issued.url, issued.token)} label="复制命令" />
+            </div>
+            <code className="break-all rounded-lg bg-ink/5 p-3 text-xs">{launcherSetupCommand(issued.url, issued.token)}</code>
+            <p className="text-xs leading-relaxed text-ink/60">
+              <a className="focus-ring underline" href={SETUP_URL}>prism-setup.exe</a>{" · "}
+              {t("在机台上用管理员 PowerShell 执行，会安装 Launcher 并写好上面的配置。")}
+            </p>
+          </div>
+        )}
         <button
           type="button"
           className={`${primary} justify-self-start`}
@@ -2139,28 +2154,6 @@ function DirectConnectPanel({
         </p>
       )}
     </div>
-  );
-}
-
-function CopyButton({ value, label }: { value: string; label: string }) {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className={`${buttonQuiet} min-h-8 shrink-0 px-2.5 text-xs`}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        } catch {
-          // Clipboard access can be denied; the value stays selectable.
-        }
-      }}
-    >
-      {t(copied ? "已复制" : label)}
-    </button>
   );
 }
 

@@ -1410,6 +1410,7 @@ checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
  "hmac",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -1462,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "prism-launcher"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -1475,13 +1476,16 @@ dependencies = [
  "env_logger",
  "exfat-fs",
  "futures-util",
+ "getrandom 0.3.4",
  "hex",
  "hex-literal",
  "jpeg-encoder",
  "log",
  "ntfs",
+ "pbkdf2",
  "reqwest",
  "reqwest-websocket",
+ "roxmltree",
  "semver",
  "serde",
  "serde_json",
@@ -1492,6 +1496,7 @@ dependencies = [
  "tokio",
  "url",
  "windows",
+ "windows-service",
  "zip",
 ]
 
@@ -1632,6 +1637,15 @@ dependencies = [
  "tracing",
  "tungstenite",
  "web-sys",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -2383,6 +2397,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e383302e8ec8515204254685643de10811af0ed97ea37210dc26fb0032647f8"
 dependencies = [
  "windows-targets",
+]
+
+[[package]]
+name = "windows-service"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "857224b3b211c6f3616921f081ee54721ee3ad2ace2fac6a6337e032f7b4dcf2"
+dependencies = [
+ "bitflags",
+ "widestring",
+ "windows-sys",
 ]
 
 [[package]]

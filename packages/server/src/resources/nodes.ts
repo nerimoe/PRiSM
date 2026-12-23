@@ -16,6 +16,7 @@ import { randomToken, sha256Hex } from "../crypto.js";
 import { machineRelayNamespace } from "../gateway/machine-relay-gateway.js";
 import {
   parseNodeConfig,
+  type AgentRuntimeConfig,
   type IotInputPinConfig,
   type IotNodeConfig,
   type IotOutputPinConfig,
@@ -75,7 +76,7 @@ function parseJson(raw: string | null): Record<string, unknown> {
 }
 
 function hydrateNode(row: ShopNodeRow): ShopNode | null {
-  if (row.kind !== "hinata_io" && row.kind !== "launcher" && row.kind !== "iot") return null;
+  if (row.kind !== "hinata_io" && row.kind !== "launcher" && row.kind !== "iot" && row.kind !== "agent") return null;
   const kind = row.kind as NodeKind;
   return {
     shopId: row.shop_id,
@@ -153,13 +154,33 @@ export async function allocateBeaconId(db: D1DatabaseLike, shopId: string, exclu
 }
 
 export function mintNodeToken(kind: NodeKind): string {
-  const prefix = kind === "hinata_io" ? "prism_io_" : kind === "launcher" ? "prism_ln_" : "prism_iot_";
+  const prefix = kind === "hinata_io" ? "prism_io_" : kind === "launcher" ? "prism_ln_" : kind === "agent" ? "prism_ag_" : "prism_iot_";
   return `${prefix}${randomToken(32)}`;
 }
 
 export function mintNodeChannel(kind: NodeKind): string {
-  const prefix = kind === "hinata_io" ? "m_" : kind === "launcher" ? "ln_" : "iot_";
+  const prefix = kind === "hinata_io" ? "m_" : kind === "launcher" ? "ln_" : kind === "agent" ? "ag_" : "iot_";
   return `${prefix}${randomToken(16)}`;
+}
+
+/** A resource's PRiSM Agent node. The id is the binding: the Agent serves that machine and no other. */
+export const agentNodeId = (machineId: string) => `ag_${machineId}`;
+
+/** Create a machine's Agent node, or give the existing one a new credential. */
+export function agentNodeEffect(
+  db: D1DatabaseLike,
+  input: { shopId: string; machineId: string; machineName: string; credentialHash: string },
+): Promise<ConfigEffect | null> {
+  return nodeUpsert(db, {
+    shopId: input.shopId,
+    nodeId: agentNodeId(input.machineId),
+    kind: "agent",
+    name: input.machineName,
+    enabled: true,
+    channel: mintNodeChannel("agent"),
+    credentialHash: input.credentialHash,
+    config: {},
+  });
 }
 
 async function nodeUpsert(
@@ -387,6 +408,7 @@ export async function bindingsByNode(db: D1DatabaseLike, shopId: string): Promis
  *
  * Single source of truth:
  * - `launcher`: programs & default program from the resource `host` capability bound to this node.
+ * - `agent`: the update source and file roots of its machine's `host` capability.
  * - `iot`: node's own BLE settings + every GPIO output (`keys`) and input (`coin` feedback) bound by enabled resources.
  */
 export async function deriveNodeRuntimeConfig(
@@ -398,13 +420,21 @@ export async function deriveNodeRuntimeConfig(
 
   const rows = (await shopCapabilityRows(db, shopId)).filter((r) => r.enabled === 1);
 
-  if (node.kind === "launcher") {
-    const match = rows.find((r) => r.capability === "host" && parseJson(r.config_json).nodeId === node.id);
-    if (!match) return { default: null, programs: [] } satisfies LauncherRuntimeConfig;
+  if (node.kind === "launcher" || node.kind === "agent") {
+    const agent = node.kind === "agent";
+    const match = rows.find((r) => r.capability === "host"
+      && (agent ? agentNodeId(r.device_id) : parseJson(r.config_json).nodeId) === node.id);
+    if (!match) return agent ? {} : { default: null, programs: [] } satisfies LauncherRuntimeConfig;
     const cfg = parseJson(match.config_json) as Partial<HostConfig>;
     const allowedRoots = Array.isArray(cfg.allowedRoots)
       ? cfg.allowedRoots.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
       : [];
+    if (agent) {
+      return {
+        ...(allowedRoots.length ? { allowedRoots } : {}),
+        ...(cfg.updateSource ? { updateSource: cfg.updateSource } : {}),
+      } satisfies AgentRuntimeConfig;
+    }
     return {
       default: typeof cfg.defaultProgram === "string" ? cfg.defaultProgram : null,
       // The machine only starts programs; what players see of them stays on the platform.
