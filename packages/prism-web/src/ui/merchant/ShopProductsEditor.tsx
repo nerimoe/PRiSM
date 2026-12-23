@@ -14,7 +14,7 @@ type Props = {
 const smallButton = `${buttonQuiet} !min-h-8 !px-2.5 !py-1.5 !text-xs`;
 const assetKey = (type: string, code: string) => JSON.stringify([type, code]);
 
-function AssetRows({ items, assets, onChange, label }: {
+export function AssetRows({ items, assets, onChange, label }: {
   items: ShopAsset[]; assets: Asset[]; onChange: (items: ShopAsset[]) => void; label: string;
 }) {
   const { t } = useI18n();

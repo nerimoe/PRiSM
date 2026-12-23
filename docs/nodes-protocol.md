@@ -32,7 +32,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 
 ### 节点管理（`packages/server/src/routes/platform/merchant-nodes.ts`）
 - `GET /nodes?shopId=<id>&kind=<hinata_io|launcher|iot>`：列出店铺节点、实时在线态、版本/型号、当前运行程序及各资源绑定关系（含 IoT 节点已占用 GPIO 引脚）。
-- `POST /nodes` / `PATCH /nodes/:id` / `DELETE /nodes/:id?shopId=<id>`：底层节点管理接口（支持脚本/自动化调用；日常商家后台直接在资源编辑页管理，无需单独硬件中心）。
+- `POST /nodes` / `PATCH /nodes/:id` / `DELETE /nodes/:id?shopId=<id>`：底层节点管理接口（支持脚本/自动化调用；日常商家后台直接在资源页管理，无需单独硬件中心）。
 - `GET /beacons?shopId=<id>`：返回店铺启用中的 BLE 信标池（`{ nodeId, nodeName, resourceId, beaconId, txPower, rssiThreshold }`）。
 
 ### 资源能力与管理接口（`packages/server/src/routes/platform/merchant-resources.ts`）
@@ -56,11 +56,11 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
   - `POST /machines/:id/host/commands`
 
 ### 商户网页端入口（`packages/prism-web/src/ui/merchant/`）
-- **统一资源页（`Resources.tsx` & `ResourceEditor.tsx`）**：所有设备平铺为资源，无独立硬件中心。
+- **统一资源页（`Resources.tsx`、`resource/ResourceWorkspace.tsx` & `ResourceEditor.tsx`）**：所有设备平铺为资源，无独立硬件中心。
   - 「基本信息」包含「位置校验」（跟随店铺并显示当前继承状态 / 强制校验位置，可选限定特定 IoT 控制器与近/标准/远感应距离覆盖 / 不校验位置）。
   - 「添加能力」自动标出冲突项并禁用，添加「投币」时自动一并启用「机台按键」。
-  - `HINATA IO` 与 `IoT 控制器` 在对应能力面板内联签发/轮换令牌，一次性展示配置片段；`启动器` 通过操作面板的安装流程（`HostInstallWizard.tsx`）安装，能力面板的「手动部署」保留令牌签发与 `launcher.json`；`IoT 控制器` 面板不暴露 HA 监听/蓝牙信标开关与底层射频参数，仅展示连接状态、自动分配的信标编号与全店 GPIO 引脚占用清单。
-- **操作面板（`Resources.tsx` & `HostControls.tsx`）**：提供独立的「机台按键」分组（同时支持键盘与 GPIO 按键）与「启动器」分组（切游戏、临时按键、中文文字输入、实时截屏、二次确认重启/关机、受控文件管理与 PowerShell 终端）；`HaWatchers.tsx` 同步显示 IoT 控制器监听器。
+  - `HINATA IO` 与 `IoT 控制器` 在对应能力面板内联签发/轮换令牌，一次性展示配置片段；`启动器` 在资源页的「Windows」里通过安装流程（`HostInstallWizard.tsx`）安装，添加能力时的「手动部署」保留令牌签发与 `launcher.json`；`IoT 控制器` 面板不暴露 HA 监听/蓝牙信标开关与底层射频参数，仅展示连接状态、自动分配的信标编号与全店 GPIO 引脚占用清单。
+- **一个资源的页面（`resource/ResourceWorkspace.tsx`）**：每个游戏一项（启动、停止、投币、刷卡、按键、文字输入、截屏和它自己的设置），`HostControls.tsx` 提供「Windows」（连接状态、安装与更新、维护模式、临时按键、截屏、二次确认重启/关机、任务记录）、「文件」「下载」「命令行」，`resource/KioskPane.tsx` 提供 kiosk；资源列表上的`HaWatchers.tsx` 同步显示 IoT 控制器监听器。
 - **独立「设置 → 位置校验」（`LocationSettings.tsx`）**：聚合展示当前生效定位方式（在线蓝牙信标优先 / 无在线信标自动回退 GPS）、入场/离场/资源操作三个独立开关、蓝牙信标池在线状态与默认感应距离、GPS 地图与围栏半径（不展示时区）、以及已单独覆盖定位的资源列表（支持一键恢复跟随店铺）。
 
 ---
@@ -230,7 +230,7 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 
 主机命令 `log.read`（无参数）经 DeviceBus 审计转为 `host.log.read`，需设备管理权限，Launcher 0.3.9 起支持。节点返回本地持久化日志（`%LOCALAPPDATA%\PRiSM Launcher\launcher.log` 及轮转文件）最新的至多 512 KiB 文本：`content` 旧行在前，`size` 为全部日志字节数，超出上限时 `truncated` 为 `true`。日志跨重启与崩溃保留，含每次启动的分隔行与 panic 记录，可在节点重新上线后取回上次运行的日志；正文属敏感结果，只回给调用方，不写入操作审计。任务中心的「下载日志」按钮使用该命令。
 
-任务中心按实际面板宽度自适应：内容区宽度至少 680px 时双栏，窄面板/手机单栏。已结束任务提供「删除记录」（`tasks.remove {taskId}` / `host.tasks.remove`，设备管理权限与操作审计）；只清除节点内的记录及重试参数，保留下载/解包文件。进行中任务必须先取消并等待后台线程退出。删除后轮询不恢复已移除记录。
+任务中心在资源页的「Windows」里，按实际面板宽度自适应：内容区宽度至少 680px 时双栏，窄面板/手机单栏。已结束任务提供「删除记录」（`tasks.remove {taskId}` / `host.tasks.remove`，设备管理权限与操作审计）；只清除节点内的记录及重试参数，保留下载/解包文件。进行中任务必须先取消并等待后台线程退出。删除后轮询不恢复已移除记录。
 
 维护状态行在有游戏运行时提供「停止当前游戏」。命令 `stop` / `host.stop` 经设备管理权限和审计，节点再次校验已进入维护后，终止 Launcher 管理的整棵游戏 Job 进程树并等待退出（最多 5 秒），不会影响其它程序。维护期间保持停止；可手动启动测试，结束维护后恢复最后成功启动的游戏守护。没有游戏时重复停止安全返回成功。状态轮询返回当前 `program`，停止后立即刷新顶栏。
 

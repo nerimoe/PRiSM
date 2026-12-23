@@ -1,0 +1,178 @@
+import { useState } from "react";
+import { Camera, CreditCard, Keyboard, Play, Square, Type } from "lucide-react";
+import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
+import { useI18n } from "../../../i18n";
+import { deviceActions } from "../resource-capabilities";
+import { stayLength, tileView } from "../resource-tile";
+import { CoinDots, Confirm, Notice, TaskResult, field, plainButton, primaryButton, tileColor } from "./ui";
+import { useActions, type PaneContext } from "./use-actions";
+
+/** The coin a game takes: its own, or the machine's. */
+export const coinOf = (device: Resource, game: HostProgram | null) =>
+  game?.coin ?? {
+    keyId: device.coin?.keyId ?? device.coinKeyId ?? null,
+    cap: device.coin?.cap ?? device.coinCap ?? null,
+    afterSwipe: device.coin?.afterSwipe ?? device.coinAfterSwipe ?? false,
+  };
+
+/** The last picture taken of each machine's screen, kept while the page is open. */
+const screens = new Map<string, { src: string; at: string }>();
+
+/**
+ * The machine as it is played: its screen, who is on it, its credits, and the buttons that act on
+ * it. `game` is one of the Launcher's; a machine without any is its own single game.
+ */
+export function MachinePlay({ context, game, occupancy }: {
+  context: PaneContext; game: HostProgram | null; occupancy?: ResourceOccupancyView;
+}) {
+  const { t } = useI18n();
+  const { device, state, reload, canManage, canOperate } = context;
+  const actions = useActions(context);
+  const [screen, setScreen] = useState(() => screens.get(device.id) ?? null);
+  const [typing, setTyping] = useState<"card" | "text" | null>(null);
+  const [card, setCard] = useState("");
+  const [text, setText] = useState("");
+  // What was just started or stopped, until the machine says so itself.
+  const [asked, setAsked] = useState<{ program: string | null; before: string | null | undefined } | null>(null);
+  /** Known to hold the Launcher's automatic start back, because it was stopped here or said so. */
+  const [paused, setPaused] = useState(false);
+  const reported = device.hostOnline === false ? null : device.hostProgram ?? null;
+  const program = asked && asked.before === device.hostProgram ? asked.program : reported;
+
+  const running = !!game && program === game.name;
+  // Coins, cards and keys go to whatever runs. While no game is known to run they can still be sent through the IO.
+  const acting = !game || running || program === null;
+  const names = deviceActions(device);
+  const view = tileView(device, state, occupancy, undefined, false);
+  const seat = view.seats?.occupants[0];
+  const stay = seat ? stayLength(seat.startedAt, Date.now()) : null;
+  const off = !device.enabled || !canOperate || !!actions.busy;
+  const hostOff = off || device.hostOnline !== true;
+  const coin = coinOf(device, game);
+  const keys = (device.keys ?? []).filter((key) => key.id !== coin.keyId);
+  const other = game && program && !running ? device.host?.programs.find((one) => one.name === program) : null;
+  const title = game ? (game.title ?? game.name) : device.name;
+
+  async function start() {
+    if (!await actions.command({ action: "switch", name: game!.name }, t("正在启动{name}", { name: title }))) return;
+    setAsked({ program: game!.name, before: device.hostProgram });
+    void reload();
+    const now = await Api.hostTasks(device.id).catch(() => null);
+    setPaused(!!now?.maintenance);
+  }
+  /** The Launcher starts a game again when it exits, unless it is told to pause; stopping one is only possible then. */
+  async function stop() {
+    if (!await actions.command({ action: "maintenance.set", enabled: true }, "", "stop")) return;
+    if (!await actions.command({ action: "stop" }, t("已停止"))) return;
+    setAsked({ program: null, before: device.hostProgram });
+    setPaused(true);
+    void reload();
+  }
+  async function resume() {
+    if (await actions.command({ action: "maintenance.set", enabled: false }, t("已恢复自动启动"), "resume")) setPaused(false);
+  }
+  async function takeScreen() {
+    const answer = await actions.command({ action: "screenshot" }, "", "screenshot");
+    if (typeof answer?.data !== "string") return;
+    const next = {
+      src: `data:${typeof answer.mime === "string" ? answer.mime : "image/jpeg"};base64,${answer.data}`,
+      at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    screens.set(device.id, next);
+    setScreen(next);
+  }
+
+  const occupants = view.seats?.occupants.map((one) => one.displayName ?? one.playerId).join("、");
+  const status = other
+    ? t("现在运行的是{name}", { name: other.title ?? other.name })
+    : game && device.hostOnline === false
+      ? t("启动器离线")
+      : game && !running
+        ? t("没有在运行")
+        : occupants
+          ? stay && t("{name}在玩，{time}", {
+              name: occupants,
+              time: stay.hours ? t("{hours} 时 {minutes} 分", stay) : t("{minutes} 分钟", { minutes: stay.minutes }),
+            })
+          : t(device.relayOnline === false ? "机台离线" : "没有人在玩");
+
+  return (
+    <div className="grid gap-4">
+      <div className={device.host && canManage ? "rw-play" : "grid gap-4"}>
+        {device.host && canManage && (
+          <div className="rw-stage" style={{ background: tileColor(game?.name ?? device.id) }}>
+            {screen && acting
+              ? <a href={screen.src} target="_blank" rel="noreferrer" className="block size-full"><img src={screen.src} alt={t("{name} 截屏", { name: device.name })} /></a>
+              : <span className="rw-stage-name" aria-hidden="true">{[...title.trim()][0]}</span>}
+            {acting && (
+              <button type="button" className="focus-ring rw-stage-btn" disabled={hostOff} onClick={() => void takeScreen()}>
+                <Camera size={14} aria-hidden="true" />
+                {actions.busy === "screenshot" ? t("截屏中…") : screen ? t("{time} 的画面", { time: screen.at }) : t("截取画面")}
+              </button>
+            )}
+          </div>
+        )}
+        <div className="grid min-w-0 gap-3.5">
+          <div>
+            <h2 className="rw-title">{title}</h2>
+            <p className="rw-sub !text-[13px]">{status}</p>
+          </div>
+          {acting && view.coins && <CoinDots value={view.coins.value} cap={game ? coin.cap : view.coins.cap} old={view.coins.old} />}
+          {canOperate && (
+            <div className="rw-ops">
+              {game && !running && canManage && (
+                <button type="button" className={program === null && names.includes("coin") ? plainButton : primaryButton} disabled={hostOff} onClick={() => void start()}>
+                  <Play size={14} aria-hidden="true" />{t(actions.busy === "switch" ? "启动中…" : "启动")}
+                </button>
+              )}
+              {acting && names.includes("coin") && coin.keyId && (
+                <button type="button" className={`${primaryButton} order-first`} disabled={off} onClick={() => void actions.send("coin")}>
+                  {t(actions.busy === "coin" ? "投币中…" : "投一币")}
+                </button>
+              )}
+              {acting && names.includes("aime.scan") && (
+                <button type="button" className={plainButton} aria-expanded={typing === "card"} disabled={off} onClick={() => setTyping(typing === "card" ? null : "card")}>
+                  <CreditCard size={16} aria-hidden="true" />{t("刷卡")}
+                </button>
+              )}
+              {acting && device.host && canManage && (
+                <button type="button" className={plainButton} aria-expanded={typing === "text"} disabled={hostOff} onClick={() => setTyping(typing === "text" ? null : "text")}>
+                  <Type size={16} aria-hidden="true" />{t("输入文字")}
+                </button>
+              )}
+              {acting && names.includes("key.press") && keys.map((key) => (
+                <button key={key.id} type="button" className={plainButton} disabled={off} onClick={() => void actions.send("key.press", { keyId: key.id }, `key:${key.id}`)}>
+                  <Keyboard size={16} aria-hidden="true" />{key.name}
+                </button>
+              ))}
+              {running && canManage && (
+                <Confirm className={plainButton} disabled={hostOff} confirm="停止"
+                  label={<><Square size={12} aria-hidden="true" />{t("停止")}</>}
+                  question={t("停止后机台不会自动再启动游戏。")} onConfirm={() => void stop()} />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      {typing === "card" && (
+        <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (card.length === 20) void actions.send("aime.scan", { cardNumber: card }); }}>
+          <input autoFocus className={`${field} flex-1 font-mono`} inputMode="numeric" placeholder={t("20 位卡号")} aria-label={t("卡号")} value={card}
+            onChange={(event) => setCard(event.target.value.replace(/\D/g, "").slice(0, 20))} />
+          <button type="submit" className={plainButton} disabled={off || card.length !== 20}>{t("刷卡")}</button>
+        </form>
+      )}
+      {typing === "text" && (
+        <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); if (text) void actions.command({ action: "text", text }).then((done) => done && setText("")); }}>
+          <input autoFocus className={`${field} flex-1`} maxLength={256} placeholder={t("输入要发送到当前窗口的文字")} aria-label={t("输入文字")} value={text} onChange={(event) => setText(event.target.value)} />
+          <button type="submit" className={plainButton} disabled={hostOff || !text}>{t("发送")}</button>
+        </form>
+      )}
+      {paused && (
+        <Notice action={<button type="button" className={plainButton} disabled={hostOff} onClick={() => void resume()}>{t("恢复自动启动")}</button>}>
+          {t("维护模式已开启：游戏退出后、开机后都不会自动启动。")}
+        </Notice>
+      )}
+      <TaskResult error={actions.error} message={actions.message} />
+    </div>
+  );
+}

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Api, type TTLockManagementField, type TTLockManagementOperation, type TTLockManagementResult } from "../../api";
 import { useI18n } from "../../i18n";
 import { button, input, staffMessage } from "./shared";
@@ -105,6 +105,7 @@ export function DoorManagement({ deviceId, disabled, onChanged }: { deviceId: st
   const [selected, setSelected] = useState("clock.read");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  useEffect(() => { void load(); }, [deviceId, disabled]);
   const load = async () => {
     if (operations || loading || disabled) return;
     setLoading(true); setError("");
@@ -113,14 +114,13 @@ export function DoorManagement({ deviceId, disabled, onChanged }: { deviceId: st
     finally { setLoading(false); }
   };
   const operation = operations?.find((one) => one.id === selected);
-  return <details className="border-t border-line pt-3" onToggle={(event) => { if (event.currentTarget.open) void load(); }}>
-    <summary className="cursor-pointer text-sm font-medium">{t("更多远程功能")}</summary>
-    <p className="py-2 text-xs text-ink/55">{t("支持范围取决于门锁型号和网关连接。起止日期使用当前浏览器时区，每周时段以门锁当地时间为准。")}</p>
+  return <div className="grid gap-2">
+    <p className="rw-note">{t("支持范围取决于门锁型号和网关连接。起止日期使用当前浏览器时区，每周时段以门锁当地时间为准。")}</p>
     {loading && <p className="text-xs">{t("加载中…")}</p>}
     {error && <div className="text-xs text-coral" role="alert">{error}<button type="button" className="ml-2 underline" onClick={() => void load()}>{t("重试")}</button></div>}
     {operations && <select aria-label={t("远程功能")} className={input} value={selected} onChange={(event) => setSelected(event.target.value)} disabled={disabled || executing}>
       {[...new Set(operations.map((one) => one.group))].map((group) => <optgroup key={group} label={t(group)}>{operations.filter((one) => one.group === group).map((one) => <option key={one.id} value={one.id}>{t(one.label)}</option>)}</optgroup>)}
     </select>}
     {operation && <OperationForm key={`${deviceId}:${operation.id}`} deviceId={deviceId} operation={operation} disabled={disabled} onChanged={onChanged} onBusyChange={setExecuting} />}
-  </details>;
+  </div>;
 }

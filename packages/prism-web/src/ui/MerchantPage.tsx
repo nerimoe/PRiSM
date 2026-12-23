@@ -43,6 +43,7 @@ import { ReportsPage } from "./merchant/Reports";
 import { SettingsPage } from "./merchant/Settings";
 import { BillingSetupFields, defaultBillingSetup } from "./merchant/BillingSetup";
 import { ResourcesPage } from "./merchant/Resources";
+import { ResourceWorkspace } from "./merchant/resource/ResourceWorkspace";
 import { BotsPage } from "./merchant/bots/BotsPage";
 import { ShopForm, MembersPanel } from "./merchant/ShopDetails";
 import { SetupContext, ShopGuide, useSetupStatus } from "./merchant/ShopGuide";
@@ -57,7 +58,7 @@ export function MerchantPage() {
   );
 }
 function MerchantContent() {
-  const { shopCode, section } = useParams();
+  const { shopCode, resourceId, section = resourceId ? "resources" : undefined } = useParams();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { t } = useI18n();
@@ -261,6 +262,7 @@ function Workspace({
   create: () => void;
   reload: () => Promise<void>;
 }) {
+  const { resourceId } = useParams();
   const { t } = useI18n();
   const [state, setState] = useState<{
     cashierEnabled: boolean;
@@ -410,7 +412,7 @@ function Workspace({
               {section === "guide" && state.owner ? (
                 <ShopGuide />
               ) : section === "resources" && canResources ? (
-                <ResourcesPage />
+                resourceId ? <ResourceWorkspace /> : <ResourcesPage />
               ) : section === "bots" && canResources ? (
                 <BotsPage />
               ) : section === "cashier" && canDashboard ? (

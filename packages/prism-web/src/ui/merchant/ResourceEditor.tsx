@@ -86,24 +86,50 @@ type IssuedCredential = {
   url: string;
 };
 
+export type EditorPane = "basic" | "usage" | "add" | CapabilityId;
+
+/** The fields of the save request that belong to each section. Everything else keeps what is stored. */
+const PANE_FIELDS: Record<EditorPane, readonly string[]> = {
+  basic: ["name", "aliases", "enabled", "locationOverride"],
+  usage: ["resourceGroupId", "pricingConfigOverrideId", "capacity", "occupancyMinutes"],
+  add: [],
+  power: ["homeAssistant"],
+  climate: ["climate"],
+  hinata_io: ["relayConnection", "hinataUrl", "hinataPassword", "rotateRelayToken"],
+  keys: ["keysEnabled", "keys"],
+  coin: ["coin"],
+  host: ["host", "rotateHostToken"],
+  iot: ["iot", "rotateIotToken"],
+  door: ["ttlockLockId", "kind"],
+  shop: ["shop"],
+  table: ["table", "capacity"],
+};
+
 /**
- * Resource configuration, one section at a time: basics (including location
- * override), billing & occupancy, each enabled capability, and the capability
- * picker with declarative conflict/dependency rules.
+ * Resource configuration. A new resource is set up here as a whole, one section
+ * at a time. On a resource's own page `only` shows just the named sections, and
+ * saving sends just their fields; with `add` it is the capability picker, which
+ * saves what was added.
  */
 export function ResourceEditor({
   value,
   groupId: initialGroupId,
+  only,
+  onDirtyChange,
   done,
   onLockChange,
   onStockChanged,
 }: {
+  only?: readonly EditorPane[];
+  /** Whether a section shown with `only` holds changes that are not saved. */
+  onDirtyChange?: (dirty: boolean) => void;
   value?: Resource;
   /** A kiosk's stock was changed, which is done at once rather than on saving. */
   onStockChanged?: () => void;
   /** The group a new resource is added to. */
   groupId?: string;
-  done: () => void;
+  /** Told which capabilities the picker added. */
+  done: (added: readonly CapabilityId[]) => void;
   /** Locks the dialog while a one-time token is on screen. */
   onLockChange: (locked: boolean) => void;
 }) {
@@ -131,7 +157,13 @@ export function ResourceEditor({
     },
   );
   const [caps, setCaps] = useState(initial);
-  const [pane, setPane] = useState<"basic" | "usage" | "add" | CapabilityId>("basic");
+  const adding = !!only?.includes("add");
+  const [pane, setPane] = useState<EditorPane>(adding ? "add" : "basic");
+  /** With `only`, the sections it names; the picker moves on to what was picked. */
+  const added = capabilityList.filter((id) => caps[id] && !initial[id]);
+  const shows = (id: EditorPane) => (only && !adding ? only.includes(id) : adding && pane !== "add" ? added.includes(id as CapabilityId) : pane === id);
+  /** The sections a save covers; null is the whole resource. */
+  const saving: readonly EditorPane[] | null = only ? (adding ? added : only) : null;
   const [name, setName] = useState(value?.name ?? "");
   const [aliases, setAliases] = useState<string[]>(value?.aliases ?? []);
   const [enabled, setEnabled] = useState(value ? !!value.enabled : true);
@@ -333,11 +365,11 @@ export function ResourceEditor({
     }
   }
   useEffect(() => {
-    if (pane !== "door" || !caps.door || ttLockMissing || locksAttempted || locksLoading) {
+    if (!shows("door") || !caps.door || ttLockMissing || locksAttempted || locksLoading) {
       return;
     }
     void loadDiscoveredLocks();
-  }, [pane, caps.door, ttLockMissing, locksAttempted, locksLoading, shopId]);
+  }, [pane, only, caps.door, ttLockMissing, locksAttempted, locksLoading, shopId]);
   const [products, setProducts] = useState<ShopProduct[]>(value?.shop?.products ?? []);
   const [tableStart, setTableStart] = useState<"full" | "seated">(value?.table?.startWhen ?? "full");
   const [tablePricing, setTablePricing] = useState<string[]>(value?.table?.pricingConfigIds ?? []);
@@ -444,10 +476,14 @@ export function ResourceEditor({
     return null;
   };
 
+  // Where the Launcher has games, buttons and coins are part of each game instead.
+  const playedByGame = !!only && !!value?.host?.programs.length;
+
   /** Adding a capability automatically enables any required dependencies. */
   const enable = (id: CapabilityId) => {
     if (conflictingCapabilities(id, caps).length > 0) return;
     const reqs = capabilityRequires(id);
+    if (id === "table" && !(Number(resourceCapacity) >= 2 && Number(resourceCapacity) <= 8)) setResourceCapacity("4");
     if (id === "climate" && ac.connection === NEW_CONNECTION && !ac.url.trim())
       setAc({ ...ac, connection: power.connection, url: power.url });
     if (id === "keys" || reqs.includes("keys")) {
@@ -487,6 +523,123 @@ export function ResourceEditor({
 
   const incomplete = (id: CapabilityId): string | null =>
     caps[id] ? missingConfig(id) : null;
+
+  /** What a save sends: every field for the whole resource, or just those of the sections it covers. */
+  const savedFields = ({ issuingRelay, issuingHost, issuingIot }: { issuingRelay: boolean; issuingHost: boolean; issuingIot: boolean }) => {
+    const all: Record<string, unknown> = {
+      shopId,
+      name: name.trim(),
+      aliases: aliases.map((alias) => alias.trim()).filter(Boolean),
+      kind: caps.door ? "door" : "machine",
+      enabled,
+      ...(resourceCapacity.trim() !== "" ? { capacity: Number(resourceCapacity) } : {}),
+      occupancyMinutes: Number(occupancyMinutes) || 15,
+      locationOverride: resourceHasPlayerLink
+        ? {
+            mode: locMode,
+            beaconNodeId: locMode === "require" ? (locBeaconNodeId || null) : null,
+            rssiThreshold: locMode === "require" ? locRssiThreshold : null,
+          }
+        : null,
+      shop: caps.shop ? { products } : null,
+      resourceGroupId: groupId,
+      pricingConfigOverrideId: overrideId || null,
+      table: caps.table ? { pricingConfigIds: tablePricing, startWhen: tableStart } : null,
+      relayConnection: caps.hinata_io && embedded ? "embedded" : "external",
+      ...(caps.hinata_io && embedded && issuingRelay && live?.hasRelayToken ? { rotateRelayToken: true } : {}),
+      hinataUrl: caps.hinata_io && !embedded ? hinataUrl.trim() : null,
+      ...(caps.hinata_io && !embedded && password ? { hinataPassword: password } : {}),
+      homeAssistant: caps.power ? haBody(power) : null,
+      climate: caps.climate ? haBody(ac) : null,
+      keysEnabled: caps.keys,
+      keys: caps.keys
+        ? buttons.map((one) =>
+            one.mode === "gpio"
+              ? {
+                  id: one.id,
+                  name: one.name.trim(),
+                  mode: "gpio" as const,
+                  nodeId: one.nodeId,
+                  pin: Number(one.pin),
+                  pulseMs: Math.min(5000, Math.max(10, Number(one.pulseMs) || 80)),
+                  activeLow: one.activeLow,
+                }
+              : {
+                  id: one.id,
+                  name: one.name.trim(),
+                  mode: "keyboard" as const,
+                  key: one.key,
+                },
+          )
+        : null,
+      host: caps.host
+        ? {
+            defaultProgram: hostDefaultProgram || null,
+            programs: hostPrograms.map((p) => {
+              const dataDirs = [...new Set((p.dataDirs ?? []).map((d) => d.trim()).filter(Boolean))];
+              return {
+                ...p,
+                name: p.name.trim(),
+                path: p.path.trim(),
+                title: p.title?.trim() || undefined,
+                ...(dataDirs.length ? { dataDirs } : { dataDirs: undefined }),
+              };
+            }),
+            updateSource:
+              hostUpdateMode === "mirror"
+                ? { mode: "mirror", prefix: hostUpdatePrefix.trim() }
+                : hostUpdateMode === "custom"
+                  ? { mode: "custom", manifestUrl: hostUpdateManifestUrl.trim() }
+                  : { mode: hostUpdateMode },
+          }
+        : null,
+      ...(caps.host && issuingHost ? { rotateHostToken: true } : {}),
+      iot: caps.iot ? {} : null,
+      ...(caps.iot && issuingIot ? { rotateIotToken: true } : {}),
+      coin: caps.coin
+        ? {
+            keyId: coinChosen ? coinKeyId : null,
+            cap: caps.hinata_io && embedded && Number(coinCap) > 0 ? Number(coinCap) : null,
+            afterSwipe: caps.hinata_io && embedded && Number(coinCap) > 0 && coinAfterSwipe,
+            feedbackNodeId:
+              isGpioCoin && coinFeedbackEnabled && coinFeedbackPin.trim() !== ""
+                ? coinFeedbackNodeId || null
+                : null,
+            feedbackPin:
+              isGpioCoin && coinFeedbackEnabled && coinFeedbackPin.trim() !== ""
+                ? Number(coinFeedbackPin)
+                : null,
+            feedbackEdge: coinFeedbackEdge,
+            feedbackDebounceMs: Math.min(2000, Math.max(1, Number(coinFeedbackDebounceMs) || 50)),
+            feedbackSignal: coinFeedbackSignal,
+          }
+        : null,
+      ttlockLockId: caps.door ? Number(lockId) : null,
+    };
+    if (!saving || !value) return all;
+    const wanted = new Set(saving.flatMap((id) => PANE_FIELDS[id]));
+    return {
+      shopId,
+      name: value.name,
+      aliases: value.aliases,
+      kind: value.kind,
+      enabled: !!value.enabled,
+      ...Object.fromEntries(Object.entries(all).filter(([key]) => wanted.has(key))),
+    };
+  };
+  // Drafts settle after mounting (the Home Assistant list arrives, idle settings load), so what counts
+  // as unchanged is whatever the form held when somebody first touched it.
+  const touched = useRef(false);
+  const unchanged = useRef("");
+  const snapshot = only ? JSON.stringify([savedFields({ issuingRelay: false, issuingHost: false, issuingIot: false }), idleExclude, password]) : "";
+  if (!touched.current) unchanged.current = snapshot;
+  const dirty = !!only && (adding ? added.length > 0 : snapshot !== unchanged.current);
+  const reportDirty = useRef(onDirtyChange);
+  reportDirty.current = onDirtyChange;
+  useEffect(() => {
+    reportDirty.current?.(dirty);
+    return () => reportDirty.current?.(false);
+  }, [dirty]);
 
   const seatsFrom = capabilityList.find((id) => caps[id] && capabilityMeta[id].seats) ?? null;
   const sections: { id: typeof pane; label: string; icon: LucideIcon; problem?: boolean; capability?: CapabilityId }[] = [
@@ -553,7 +706,7 @@ export function ResourceEditor({
           className={`${primary} justify-self-start`}
           onClick={() => {
             setIssued(null);
-            done();
+            done(added);
           }}
         >
           {t("我已保存配置")}
@@ -563,7 +716,7 @@ export function ResourceEditor({
   }
 
   if (value && confirmDelete) return (
-    <ActionForm key="delete" label="确认删除资源" done={done} submit={() => Api.deleteResource(value.id)}>
+    <ActionForm key="delete" label="确认删除资源" done={() => done([])} submit={() => Api.deleteResource(value.id)}>
       <p className="font-medium">{t("确定删除资源「{name}」？", { name: value.name })}</p>
       <p className="text-sm text-ink/60">{t("删除后，资源二维码和接入凭据将失效，无法恢复。已有使用记录的资源请改为停用。")}</p>
       <button type="button" className={`${buttonQuiet} justify-self-start`} onClick={() => setConfirmDelete(false)}>{t("取消")}</button>
@@ -573,9 +726,10 @@ export function ResourceEditor({
   return (
     <ActionForm
       key="edit"
-      sticky
+      sticky={!only}
+      hideSubmit={!!only && !dirty}
       noValidate
-      done={done}
+      done={() => done(added)}
       onResult={(result) => {
         const saved = result as {
           machine?: Resource;
@@ -608,6 +762,7 @@ export function ResourceEditor({
         const issuingIot = intent === "issue-iot";
         if (!name.trim()) throw new Error(t("请填写资源名称"));
         for (const id of capabilityList) {
+          if (saving && !saving.includes(id)) continue;
           const reason = incomplete(id);
           if (reason) {
             setPane(id);
@@ -615,109 +770,20 @@ export function ResourceEditor({
           }
         }
         const seats = resourceCapacity.trim() === "" ? null : Number(resourceCapacity);
-        if (caps.table && seats !== null && (!Number.isInteger(seats) || seats < 2 || seats > 8)) {
+        if (caps.table && (!saving || saving.includes("table") || saving.includes("usage")) && seats !== null && (!Number.isInteger(seats) || seats < 2 || seats > 8)) {
           setPane("table");
           throw new Error(t("桌游容量须为 2 到 8 人"));
         }
-        if (caps.hinata_io && embedded && !live?.hasRelayToken && !issuingRelay) {
+        if (caps.hinata_io && embedded && (!saving || saving.includes("hinata_io")) && !live?.hasRelayToken && !issuingRelay) {
           setPane("hinata_io");
           throw new Error(t("请先签发设备令牌，或改为外部中继。"));
         }
         const saved = await api<{ machine: Resource }>(`/api/v1/merchant/machines${value ? `/${value.id}` : ""}`, {
           method: value ? "PATCH" : "POST",
-          body: JSON.stringify({
-            shopId,
-            name: name.trim(),
-            aliases: aliases.map((alias) => alias.trim()).filter(Boolean),
-            kind: caps.door ? "door" : "machine",
-            enabled,
-            ...(resourceCapacity.trim() !== "" ? { capacity: Number(resourceCapacity) } : {}),
-            occupancyMinutes: Number(occupancyMinutes) || 15,
-            locationOverride: resourceHasPlayerLink
-              ? {
-                  mode: locMode,
-                  beaconNodeId: locMode === "require" ? (locBeaconNodeId || null) : null,
-                  rssiThreshold: locMode === "require" ? locRssiThreshold : null,
-                }
-              : null,
-            shop: caps.shop ? { products } : null,
-            resourceGroupId: groupId,
-            pricingConfigOverrideId: overrideId || null,
-            table: caps.table ? { pricingConfigIds: tablePricing, startWhen: tableStart } : null,
-            relayConnection: caps.hinata_io && embedded ? "embedded" : "external",
-            ...(caps.hinata_io && embedded && issuingRelay && live?.hasRelayToken ? { rotateRelayToken: true } : {}),
-            hinataUrl: caps.hinata_io && !embedded ? hinataUrl.trim() : null,
-            ...(caps.hinata_io && !embedded && password ? { hinataPassword: password } : {}),
-            homeAssistant: caps.power ? haBody(power) : null,
-            climate: caps.climate ? haBody(ac) : null,
-            keysEnabled: caps.keys,
-            keys: caps.keys
-              ? buttons.map((one) =>
-                  one.mode === "gpio"
-                    ? {
-                        id: one.id,
-                        name: one.name.trim(),
-                        mode: "gpio" as const,
-                        nodeId: one.nodeId,
-                        pin: Number(one.pin),
-                        pulseMs: Math.min(5000, Math.max(10, Number(one.pulseMs) || 80)),
-                        activeLow: one.activeLow,
-                      }
-                    : {
-                        id: one.id,
-                        name: one.name.trim(),
-                        mode: "keyboard" as const,
-                        key: one.key,
-                      },
-                )
-              : null,
-            host: caps.host
-              ? {
-                  defaultProgram: hostDefaultProgram || null,
-                  programs: hostPrograms.map((p) => {
-                    const dataDirs = [...new Set((p.dataDirs ?? []).map((d) => d.trim()).filter(Boolean))];
-                    return {
-                      ...p,
-                      name: p.name.trim(),
-                      path: p.path.trim(),
-                      title: p.title?.trim() || undefined,
-                      ...(dataDirs.length ? { dataDirs } : { dataDirs: undefined }),
-                    };
-                  }),
-                  updateSource:
-                    hostUpdateMode === "mirror"
-                      ? { mode: "mirror", prefix: hostUpdatePrefix.trim() }
-                      : hostUpdateMode === "custom"
-                        ? { mode: "custom", manifestUrl: hostUpdateManifestUrl.trim() }
-                        : { mode: hostUpdateMode },
-                }
-              : null,
-            ...(caps.host && issuingHost ? { rotateHostToken: true } : {}),
-            iot: caps.iot ? {} : null,
-            ...(caps.iot && issuingIot ? { rotateIotToken: true } : {}),
-            coin: caps.coin
-              ? {
-                  keyId: coinChosen ? coinKeyId : null,
-                  cap: caps.hinata_io && embedded && Number(coinCap) > 0 ? Number(coinCap) : null,
-                  afterSwipe: caps.hinata_io && embedded && Number(coinCap) > 0 && coinAfterSwipe,
-                  feedbackNodeId:
-                    isGpioCoin && coinFeedbackEnabled && coinFeedbackPin.trim() !== ""
-                      ? coinFeedbackNodeId || null
-                      : null,
-                  feedbackPin:
-                    isGpioCoin && coinFeedbackEnabled && coinFeedbackPin.trim() !== ""
-                      ? Number(coinFeedbackPin)
-                      : null,
-                  feedbackEdge: coinFeedbackEdge,
-                  feedbackDebounceMs: Math.min(2000, Math.max(1, Number(coinFeedbackDebounceMs) || 50)),
-                  feedbackSignal: coinFeedbackSignal,
-                }
-              : null,
-            ttlockLockId: caps.door ? Number(lockId) : null,
-          }),
+          body: JSON.stringify(savedFields({ issuingRelay, issuingHost, issuingIot })),
         });
         const own = idle.settings?.devices[saved.machine.id];
-        if ((caps.power || caps.climate) && !!own?.exclude !== idleExclude) {
+        if ((!saving || saving.includes("power") || saving.includes("climate")) && (caps.power || caps.climate) && !!own?.exclude !== idleExclude) {
           await api(idlePath(shopId, `/devices/${encodeURIComponent(saved.machine.id)}`), {
             method: "PUT",
             body: JSON.stringify({ exclude: idleExclude }),
@@ -726,8 +792,12 @@ export function ResourceEditor({
         return saved;
       }}
     >
-      <div className="grid gap-5 sm:min-h-[28rem] sm:grid-cols-[12.5rem_minmax(0,1fr)] sm:divide-x sm:divide-[var(--admin-outline-soft)]">
-        <nav aria-label={t("资源设置")} className="flex gap-1 overflow-x-auto pb-1 sm:flex-col sm:self-start sm:pr-4">
+      <div
+        className={only ? "rw-embed" : "grid gap-5 sm:min-h-[28rem] sm:grid-cols-[12.5rem_minmax(0,1fr)] sm:divide-x sm:divide-[var(--admin-outline-soft)]"}
+        onPointerDownCapture={() => { touched.current = true; }}
+        onFocusCapture={() => { touched.current = true; }}
+      >
+        {!only && <nav aria-label={t("资源设置")} className="flex gap-1 overflow-x-auto pb-1 sm:flex-col sm:self-start sm:pr-4">
           {sections.map((section) => {
             const cap = section.capability;
             const blockedBy = cap ? dependentCapabilities(cap, caps).map((d) => t(capabilityMeta[d].label)) : [];
@@ -812,15 +882,15 @@ export function ResourceEditor({
               </div>
             );
           })}
-        </nav>
-        <div className="grid min-w-0 content-start gap-4 sm:pl-5">
-      {pane === "basic" && (
+        </nav>}
+        <div className={only ? "grid min-w-0 gap-4" : "grid min-w-0 content-start gap-4 sm:pl-5"}>
+      {shows("basic") && (
         <div className="grid gap-4">
-        <PaneHeader icon={Info} title="基本信息" />
+        {!only && <PaneHeader icon={Info} title="基本信息" />}
         <div className="bill-entry !mb-0 grid gap-4">
         <Field label="资源名称">
           <input
-            autoFocus
+            autoFocus={!only}
             className={input}
             value={name}
             required
@@ -965,7 +1035,7 @@ export function ResourceEditor({
           <span>{t("启用")}</span>
           <input type="checkbox" role="switch" className="admin-switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         </label>
-        {value && (
+        {value && !only && (
           <button type="button" className={`${dangerActionBtn} justify-self-start`} onClick={() => setConfirmDelete(true)}>
             <Trash2 size={15} aria-hidden="true" />
             {t("删除资源")}
@@ -973,9 +1043,9 @@ export function ResourceEditor({
         )}
         </div>
       )}
-      {pane === "usage" && (
+      {shows("usage") && (
         <div className="grid gap-4">
-          <PaneHeader icon={Users} title="计费与占用" />
+          {!only && <PaneHeader icon={Users} title="计费与占用" />}
           <div className="bill-entry !mb-0 grid gap-3 sm:grid-cols-2">
               <Field label="所属资源组">
                 <select className={input} value={groupId} onChange={(e) => setGroupId(e.target.value)}>
@@ -1035,7 +1105,7 @@ export function ResourceEditor({
           )}
         </div>
       )}
-      {pane === "power" && caps.power && (
+      {shows("power") && caps.power && (
         <CapabilityPane meta={capabilityMeta.power} problem={incomplete("power")}>
           <div className="bill-entry !mb-0 grid gap-3">
             <HaEntityFields
@@ -1056,7 +1126,7 @@ export function ResourceEditor({
           </label>
         </CapabilityPane>
       )}
-      {pane === "climate" && caps.climate && (
+      {shows("climate") && caps.climate && (
         <CapabilityPane meta={capabilityMeta.climate} problem={incomplete("climate")}>
           <div className="bill-entry !mb-0 grid gap-3">
             <HaEntityFields
@@ -1081,7 +1151,7 @@ export function ResourceEditor({
           </label>
         </CapabilityPane>
       )}
-      {pane === "hinata_io" && caps.hinata_io && (
+      {shows("hinata_io") && caps.hinata_io && (
         <CapabilityPane meta={capabilityMeta.hinata_io} problem={incomplete("hinata_io")}>
           <div className="bill-entry !mb-0 grid gap-4">
             <Segmented
@@ -1118,11 +1188,11 @@ export function ResourceEditor({
                 </Field>
               </div>
             )}
-            <Hint>{t("如需配置投币、测试或服务等按键，请添加「机台按键」能力。")}</Hint>
+            {!only && <Hint>{t("如需配置投币、测试或服务等按键，请添加「机台按键」能力。")}</Hint>}
           </div>
         </CapabilityPane>
       )}
-      {pane === "keys" && caps.keys && (
+      {shows("keys") && caps.keys && (
         <CapabilityPane
           meta={capabilityMeta.keys}
           problem={incomplete("keys")}
@@ -1342,7 +1412,7 @@ export function ResourceEditor({
           </div>
         </CapabilityPane>
       )}
-      {pane === "coin" && caps.coin && (
+      {shows("coin") && caps.coin && (
         <CapabilityPane meta={capabilityMeta.coin} problem={incomplete("coin")}>
           <div className="grid gap-4">
             <div className="bill-entry !mb-0 grid gap-3">
@@ -1363,10 +1433,10 @@ export function ResourceEditor({
                 </select>
               </Field>
               <Hint>
-                {t("从「机台按键」中选择一个按钮作为投币触发（支持键盘按键或 GPIO 脉冲）。")}{" "}
-                <button type="button" className="underline" onClick={() => setPane("keys")}>
+                {t("从「机台按键」中选择一个按钮作为投币触发（支持键盘按键或 GPIO 脉冲）。")}
+                {!only && <>{" "}<button type="button" className="underline" onClick={() => setPane("keys")}>
                   {t("去编辑机台按键")}
-                </button>
+                </button></>}
               </Hint>
             </div>
 
@@ -1514,11 +1584,11 @@ export function ResourceEditor({
           </div>
         </CapabilityPane>
       )}
-      {pane === "host" && caps.host && (
+      {shows("host") && caps.host && (
         <CapabilityPane meta={capabilityMeta.host} problem={incomplete("host")}>
           <div className="grid gap-4">
 
-            <Hint>{t(live?.hasHostToken ? "机台状态、更新和重新安装在「操作」面板里。" : "保存后，在「操作」面板里安装到机台。")}</Hint>
+            <Hint>{t(live?.hasHostToken ? "机台状态、更新和重新安装在资源页的「Windows」里。" : "保存后，在资源页的「Windows」里安装到机台。")}</Hint>
 
             <div className="bill-entry !mb-0 grid gap-3">
               <GamePrograms
@@ -1615,7 +1685,7 @@ export function ResourceEditor({
           </div>
         </CapabilityPane>
       )}
-      {pane === "iot" && caps.iot && (
+      {shows("iot") && caps.iot && (
         <CapabilityPane meta={capabilityMeta.iot} problem={incomplete("iot")}>
           <div className="grid gap-4">
             <EdgeTokenPanel
@@ -1659,7 +1729,7 @@ export function ResourceEditor({
           </div>
         </CapabilityPane>
       )}
-      {pane === "door" && caps.door && (() => {
+      {shows("door") && caps.door && (() => {
         const numericLockId = Number(lockId);
         const matchedDiscovered = Number.isInteger(numericLockId) && numericLockId > 0
           ? discoveredLocks?.find((item) => item.lockId === numericLockId) ?? null
@@ -1782,13 +1852,13 @@ export function ResourceEditor({
           </CapabilityPane>
         );
       })()}
-      {pane === "shop" && caps.shop && (
+      {shows("shop") && caps.shop && (
         <CapabilityPane meta={capabilityMeta.shop} problem={incomplete("shop")}>
           <ShopProductsEditor products={products} onChange={setProducts} onStockChanged={onStockChanged}
             saved={value?.shop ? { id: value.id, products: value.shop.products, stock: value.shopStock ?? {} } : undefined} />
         </CapabilityPane>
       )}
-      {pane === "table" && caps.table && (
+      {shows("table") && caps.table && (
         <CapabilityPane meta={capabilityMeta.table} problem={incomplete("table")}>
           <div className="grid gap-4">
             <div className="bill-entry !mb-0 grid gap-2.5">
@@ -1805,7 +1875,7 @@ export function ResourceEditor({
                     onChange={(e) => setResourceCapacity(e.target.value)}
                   />
                 </Field>
-                <div className="grid gap-1.5">
+                <div className={only ? "hidden" : "grid gap-1.5"}>
                   <span className="text-xs text-ink/55">{t("常用桌型")}</span>
                   <div className="flex flex-wrap gap-1.5">
                     {[2, 3, 4, 6, 8].map((n) => (
@@ -1884,11 +1954,11 @@ export function ResourceEditor({
           </div>
         </CapabilityPane>
       )}
-      {pane === "add" && (
+      {shows("add") && (
         <div className="grid gap-4">
-          <PaneHeader icon={Plus} title="添加能力" />
+          {!only && <PaneHeader icon={Plus} title="添加能力" />}
           <ul className="grid gap-2.5">
-            {capabilityList.filter((id) => !caps[id]).map((id) => {
+            {capabilityList.filter((id) => !caps[id] && !(playedByGame && (id === "keys" || id === "coin"))).map((id) => {
               const item = capabilityMeta[id];
               const conflicts = conflictingCapabilities(id, caps);
               const missingReqs = capabilityRequires(id).filter((req) => !caps[req]);
