@@ -263,4 +263,6 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 
 **指令分流**：主机命令 `reboot`、`update.check`、`update.apply` 在 Agent 在线时改发 `agent.reboot`、`agent.update.check`、`agent.update.apply`（参数与权限不变），否则发给 Launcher。其余主机命令始终由 Launcher 执行。由 Agent 负责更新的 Launcher 会拒绝更新指令。
 
+两者各自连接平台，在线状态互不代表，也不互相通信。`GET /machines/:id/host` 的 `online` 是 Launcher 的状态，`service` 为 `{ online }` 或 `null`（未启用）是 Agent 的状态，设备管理权限即可读取；网页据此并排显示，并在任一在线时允许重启和更新。
+
 `revision` 是当前 XML 的 SHA-256，机台上的配置已变化时拒绝写入。`watched` 表示 Agent 会在 kiosk 账号下次登录后检查 Launcher，并在失败时自动回滚。审计记录保存 `exec` 的完整脚本，不保存口令、整份 XML 或命令输出。安装、迁移、维护口令与回滚规则见 [`clients/prism-launcher/README.md`](../clients/prism-launcher/README.md)。

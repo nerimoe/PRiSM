@@ -553,9 +553,14 @@ merchantResourceRouter.get("/machines/:id/host", async (c) => {
   if (!host) return c.json({ bound: false, online: false, program: null, nodeId: null, config: null });
   const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
   const relay = machineRelayNamespace(c.env);
-  const live = target && relay ? await relay.getByName(target.channel).nodeStatus().catch(() => null) : null;
+  const statusOf = (channel: string | undefined) =>
+    channel && relay ? relay.getByName(channel).nodeStatus().catch(() => null) : null;
+  const agent = await getNode(c.env.DB, shopId, agentNodeId(device.id));
+  const [live, service] = await Promise.all([statusOf(target?.channel), statusOf(agent?.channel)]);
   return c.json({
     bound: true,
+    // The kiosk background service, a connection of its own; null on a machine without one.
+    service: agent ? { online: service?.online ?? false } : null,
     online: live?.online ?? false,
     program: live?.program ?? null,
     version: live?.version ?? null,

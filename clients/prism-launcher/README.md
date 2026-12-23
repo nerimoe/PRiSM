@@ -15,7 +15,7 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 
 管理员或具有设备管理权限的店长、经理使用商户登录态调用（均经 `DeviceBus` 写入审计日志）：
 
-- `GET /api/v1/merchant/machines/{机台ID}/host`：返回绑定状态、Launcher 在线状态、当前运行程序名、版本号和已保存配置（含可选 `allowedRoots`、`updateSource`）。
+- `GET /api/v1/merchant/machines/{机台ID}/host`：返回绑定状态、Launcher 在线状态、后台服务状态（`service`，未启用时为 `null`）、当前运行程序名、版本号和已保存配置（含可选 `allowedRoots`、`updateSource`）。
 - `PUT /api/v1/merchant/machines/{机台ID}/host/config`：保存 `{ nodeId, defaultProgram, programs, allowedRoots, updateSource }`，Launcher 在线时立即推送 `node.setConfig`。
 - `POST /api/v1/merchant/machines/{机台ID}/host/commands`：同步下发指令并等待结果：
   - 检查并下载更新：`{"action":"update.check"}`

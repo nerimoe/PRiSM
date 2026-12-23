@@ -393,6 +393,8 @@ export type HostStatus = {
   program: string | null;
   version: string | null;
   nodeId: string | null;
+  /** The kiosk background service: connected apart from the Launcher, and null where there is none. */
+  service?: { online: boolean } | null;
   config: {
     default: string | null;
     programs: HostProgram[];

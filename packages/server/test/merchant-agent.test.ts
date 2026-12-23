@@ -201,6 +201,7 @@ describe("a Launcher with a background service", () => {
       const { channel, method, params } = f.calls.at(-1)!;
       return [channel.slice(0, 2), method, params];
     };
+    expect((await f.request("GET", "/machines/pc-1/host")).body.service).toBeNull();
     expect(await send({ action: "reboot" })).toEqual(["ln", "host.reboot", {}]);
     await f.request("POST", "/machines/pc-1/agent/token");
 
@@ -214,7 +215,10 @@ describe("a Launcher with a background service", () => {
     expect((await send({ action: "powershell", script: "whoami" })).slice(0, 2)).toEqual(["ln", "host.powershell"]);
 
     const { channel } = f.sqlite.query<{ channel: string }, []>("SELECT channel FROM shop_nodes WHERE id='ag_pc-1'").get()!;
+    expect((await f.request("GET", "/machines/pc-1/host")).body).toMatchObject({ online: true, service: { online: true } });
     f.offline.add(channel);
+    // Two connections, two states.
+    expect((await f.request("GET", "/machines/pc-1/host")).body).toMatchObject({ online: true, service: { online: false } });
     expect(await send({ action: "reboot" })).toEqual(["ln", "host.reboot", {}]);
   });
 

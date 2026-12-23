@@ -5066,7 +5066,6 @@
   "启动器里的这些程序还不在允许列表中：": "These Launcher programs are not on the allow list yet:",
   "复制命令": "Copy command",
   "完整脚本会写入操作记录，不要在里面写密码。": "The whole script is kept in the operation log. Do not put passwords in it.",
-  "已写入 Windows，重启机台后生效": "Written to Windows. Restart the machine to apply it",
   "恢复上一份配置": "Restore previous configuration",
   "恢复到最近一次修改之前？": "Go back to before the last change?",
   "收起 XML": "Hide XML",
@@ -5080,7 +5079,6 @@
   "编辑完整 XML": "Edit full XML",
   "自动启动": "Starts automatically",
   "要允许的 EXE 完整路径": "Full path of the EXE to allow",
-  "轮换令牌": "Rotate token",
   "这会替换整份 kiosk 配置。": "This replaces the whole kiosk configuration.",
   "配置没有变化": "Nothing changed",
   "重启机台": "Restart machine",
@@ -5109,5 +5107,10 @@
   "以机台当前账号执行": "Run as the machine's current account",
   "以 SYSTEM 执行（完全控制机台）": "Run as SYSTEM (full control of the machine)",
   "或用安装程序": "Or use the installer",
-  "在机台上用管理员 PowerShell 执行，会安装 Launcher 并写好上面的配置。": "Run it in an administrator PowerShell on the machine. It installs the Launcher and writes the configuration above."
+  "在机台上用管理员 PowerShell 执行，会安装 Launcher 并写好上面的配置。": "Run it in an administrator PowerShell on the machine. It installs the Launcher and writes the configuration above.",
+  "等待后台服务连接": "Waiting for the background service",
+  "请确认机台已开机联网。还没安装或命令已丢失时，在下方重新生成安装命令。": "Check that the machine is on and online. If the service is not installed yet or the command was lost, generate a new install command below.",
+  "后台服务": "Background service",
+  "重新生成安装命令": "New install command",
+  "负责 kiosk 配置、重启和更新，与 Launcher 各自连接平台": "Handles kiosk settings, restarts and updates. It connects to the platform separately from the Launcher."
 }

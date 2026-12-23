@@ -160,8 +160,7 @@ export function HostControls({
   const [psTimeoutMs, setPsTimeoutMs] = useState(15_000);
   const [psShell, setPsShell] = useState<"powershell" | "pwsh">("powershell");
   /** Run as LocalSystem through the kiosk background service; owners only. */
-  const [psSystem, setPsSystem] = useState(false);
-  const [systemOnline, setSystemOnline] = useState(false);
+  const [psSystemChosen, setPsSystem] = useState(false);
   const [psPassphrase, setPsPassphrase] = useState("");
   const [psResult, setPsResult] = useState<HostPowerShellResult | null>(null);
 
@@ -232,24 +231,14 @@ export function HostControls({
     if (tab === "files") setFilesMounted(true);
   }, [tab]);
 
-  useEffect(() => {
-    if (tab !== "terminal" || !isOwner) return;
-    let current = true;
-    Api.agentStatus(device.id).then(
-      ({ online: up }) => {
-        if (!current) return;
-        setSystemOnline(up);
-        if (!up) setPsSystem(false);
-      },
-      () => {},
-    );
-    return () => { current = false; };
-  }, [device.id, isOwner, tab]);
-
   const programs = status?.config?.programs ?? device.host?.programs ?? [];
   const runningName = status?.program ? programs.find((prog) => prog.name === status.program)?.title || status.program : null;
   const online = status?.online;
   const offline = online === false;
+  const service = status?.service ?? null;
+  // Restarting and updating are done by whichever of the two is connected.
+  const eitherOff = disabled || (offline && !service?.online);
+  const psSystem = psSystemChosen && isOwner && !!service?.online;
   // SYSTEM commands do not go through the Launcher.
   const psOff = disabled || (offline && !psSystem);
   const psReady = !psSystem || !!psPassphrase;
@@ -624,6 +613,16 @@ export function HostControls({
               {`v${status.version}`}
             </span>
           )}
+          {service && (
+            <span
+              className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
+                service.online ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400" : "bg-coral/10 text-coral"
+              }`}
+              title={t("负责 kiosk 配置、重启和更新，与 Launcher 各自连接平台")}
+            >
+              {t(service.online ? "后台服务在线" : "后台服务离线")}
+            </span>
+          )}
           {runningName && (
             <span className="truncate font-medium text-ink/75">{t("当前：{name}", { name: runningName })}</span>
           )}
@@ -633,7 +632,7 @@ export function HostControls({
           <button
             type="button"
             className={`${buttonQuiet} min-h-8 border border-ink/10 px-2.5 text-xs`}
-            disabled={disabled || offline || !!busy}
+            disabled={eitherOff || !!busy}
             onClick={() => void run("update.check", { action: "update.check" })}
           >
             <RefreshCw size={13} className={busy === "update.check" ? "animate-spin" : ""} aria-hidden="true" />
@@ -740,7 +739,7 @@ export function HostControls({
                     className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
                     placeholder="https://.../prism-launcher.exe"
                     value={manualUrl}
-                    disabled={disabled || offline}
+                    disabled={eitherOff}
                     onChange={(e) => setManualUrl(e.target.value)}
                   />
                 ) : (
@@ -748,14 +747,14 @@ export function HostControls({
                     className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
                     placeholder={t("填入本地 prism-launcher.exe 路径，如 D:\\Games\\prism-launcher.exe")}
                     value={manualPath}
-                    disabled={disabled || offline}
+                    disabled={eitherOff}
                     onChange={(e) => setManualPath(e.target.value)}
                   />
                 )}
                 <button
                   type="button"
                   className={`${primary} min-h-8 shrink-0 px-3 text-xs`}
-                  disabled={disabled || offline || !!busy}
+                  disabled={eitherOff || !!busy}
                   onClick={() => void applyManualUpdate()}
                 >
                   {busy === "update.apply"
@@ -774,14 +773,14 @@ export function HostControls({
                     className={`${input} min-h-7 font-mono text-[11px]`}
                     placeholder={t("可选：SHA-256（64 位十六进制）")}
                     value={manualSha256}
-                    disabled={disabled || offline}
+                    disabled={eitherOff}
                     onChange={(e) => setManualSha256(e.target.value)}
                   />
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
                     <input
                       type="checkbox"
                       checked={manualForce}
-                      disabled={disabled || offline}
+                      disabled={eitherOff}
                       onChange={(e) => setManualForce(e.target.checked)}
                     />
                     <span>{t("允许覆盖同版本或降级安装（强制）")}</span>
@@ -1110,7 +1109,7 @@ export function HostControls({
                 <button
                   type="button"
                   className={`${button} min-h-8 border-coral/25 bg-panel px-3 text-xs text-coral hover:bg-coral/5`}
-                  disabled={disabled || offline || !!busy}
+                  disabled={eitherOff || !!busy}
                   onClick={() => setConfirmPower("reboot")}
                 >
                   <RotateCcw size={13} aria-hidden="true" />
@@ -1601,14 +1600,14 @@ export function HostControls({
       {/* Works while the Launcher is offline: the background service has its own connection. */}
       {tab === "kiosk" && isOwner && (
         <div className={bodyPad}>
-          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} />
+          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} onServiceChanged={() => void loadStatus()} />
         </div>
       )}
 
       {/* Tab 4: PowerShell Terminal */}
       {tab === "terminal" && (
         <div className={`grid gap-3 ${bodyPad}`}>
-          {systemOnline && (
+          {isOwner && service?.online && (
             <select
               className={`${input} min-h-8 text-xs`}
               aria-label={t("执行身份")}

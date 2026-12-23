@@ -19,10 +19,12 @@ import { button, buttonDanger, buttonQuiet, input, primary } from "./shared";
 type Confirming = "token" | "remove" | "restore" | "reboot" | "xml" | null;
 
 /** Owner-only: what Windows kiosk mode allows on this machine, through its background service. */
-export function HostKioskPanel({ machineId, programs, disabled }: {
+export function HostKioskPanel({ machineId, programs, disabled, onServiceChanged }: {
   machineId: string;
   programs: readonly HostProgram[];
   disabled: boolean;
+  /** The background service was enabled, re-keyed or removed. */
+  onServiceChanged: () => void;
 }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<AgentStatus | null>(null);
@@ -32,6 +34,8 @@ export function HostKioskPanel({ machineId, programs, disabled }: {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  /** Written here just now; the machine only keeps track of changes it can check after a restart. */
+  const [written, setWritten] = useState(false);
   const [confirming, setConfirming] = useState<Confirming>(null);
   const [newPath, setNewPath] = useState("");
   const [xmlDraft, setXmlDraft] = useState<string | null>(null);
@@ -86,7 +90,8 @@ export function HostKioskPanel({ machineId, programs, disabled }: {
     if (!done) return;
     setNewPath("");
     setXmlDraft(null);
-    setMessage(t(done.changed ? "已写入 Windows，重启机台后生效" : "配置没有变化"));
+    if (done.changed) setWritten(true);
+    else setMessage(t("配置没有变化"));
   }
 
   const edit = (profile: KioskProfile, add: string[], remove: string[] = []) => kiosk
@@ -98,6 +103,7 @@ export function HostKioskPanel({ machineId, programs, disabled }: {
     if (next) {
       setIssued(next);
       setStatus({ provisioned: true, online: false, version: null });
+      onServiceChanged();
     }
   }
 
@@ -121,74 +127,82 @@ export function HostKioskPanel({ machineId, programs, disabled }: {
   const card = "grid gap-2.5 rounded-xl border border-ink/10 p-3.5";
   const install = issued ? kioskSetupCommand(issued.wsUrl, issued.token) : "";
 
+  const refresh = (
+    <button type="button" className={`${buttonQuiet} min-h-8 text-xs`} disabled={!!busy} onClick={() => void load()}>
+      <RefreshCw size={13} className={busy === "load" ? "animate-spin" : ""} aria-hidden="true" />
+      {t("刷新")}
+    </button>
+  );
+
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3.5">
-      <section className={card}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="flex items-center gap-1.5 text-sm font-semibold">
-            {t("Kiosk 管理")}
-            <span className="text-xs font-normal text-ink/55">
-              {status ? t(!status.provisioned ? "未启用" : status.online ? "后台服务在线" : "后台服务离线") : "…"}
-              {status?.version ? ` · v${status.version}` : ""}
-            </span>
-          </h4>
-          <button type="button" className={`${buttonQuiet} min-h-8 text-xs`} disabled={!!busy} onClick={() => void load()}>
-            <RefreshCw size={13} className={busy === "load" ? "animate-spin" : ""} aria-hidden="true" />
-            {t("刷新")}
-          </button>
-        </div>
-        <p className="text-xs leading-relaxed text-ink/60">
-          {t("在这里管理 Windows kiosk 允许运行的程序，不用再远程登录机台。需要在机台上安装一次后台服务，不用 kiosk 模式的机台不需要。")}
-        </p>
-        {status && !status.provisioned && (
-          <button type="button" className={`${primary} justify-self-start`} disabled={off} onClick={() => void issue()}>
-            {t("启用")}
-          </button>
-        )}
-        {issued && (
-          <div className="grid gap-2 rounded-lg bg-ink/5 p-3">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-medium">{t("在机台上下载安装程序，用管理员 PowerShell 在其所在目录执行")}</span>
-              <CopyButton value={install} label="复制命令" />
-            </div>
-            <code className="break-all text-xs">{install}</code>
+      {status && !status.online && (
+        <section className={card}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-semibold">{t(status.provisioned ? "等待后台服务连接" : "Kiosk 管理")}</h4>
+            {refresh}
+          </div>
+          {!status.provisioned && (
+            <>
+              <p className="text-xs leading-relaxed text-ink/60">
+                {t("在这里管理 Windows kiosk 允许运行的程序，不用再远程登录机台。需要在机台上安装一次后台服务，不用 kiosk 模式的机台不需要。")}
+              </p>
+              <button type="button" className={`${primary} justify-self-start`} disabled={off} onClick={() => void issue()}>
+                {t("启用")}
+              </button>
+            </>
+          )}
+          {status.provisioned && !issued && (
             <p className="text-xs leading-relaxed text-ink/60">
-              <a className="focus-ring underline" href={SETUP_URL}>prism-setup.exe</a>{" · "}
-              {t("现有 Launcher 的配置会自动沿用。命令只显示这一次。")}
+              {t("请确认机台已开机联网。还没安装或命令已丢失时，在下方重新生成安装命令。")}
             </p>
-          </div>
-        )}
-        {status?.provisioned && (
-          <div className="flex flex-wrap items-center gap-2">
-            {guarded("token", "轮换令牌", "旧令牌会立即失效，需要在机台上重新运行安装程序。", () => void issue())}
-            {guarded("remove", "停用", "平台将不再管理此机台的 kiosk，机台上的服务需另行卸载。", () => void run("remove", async () => {
-              await Api.agentRemove(machineId);
-              setKiosk(null);
-              setIssued(null);
-              setStatus({ provisioned: false, online: false, version: null });
-            }))}
-            {status.online && guarded("reboot", "重启机台", "正在运行的游戏会被关闭。", () => void run("reboot", () => Api.hostCommand(machineId, { action: "reboot" })).then((done) => {
-              if (done) setMessage(t("机台即将重启"));
-            }))}
-          </div>
-        )}
-      </section>
+          )}
+          {issued && (
+            <div className="grid gap-2 rounded-lg bg-ink/5 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium">{t("在机台上下载安装程序，用管理员 PowerShell 在其所在目录执行")}</span>
+                <CopyButton value={install} label="复制命令" />
+              </div>
+              <code className="break-all text-xs">{install}</code>
+              <p className="text-xs leading-relaxed text-ink/60">
+                <a className="focus-ring underline" href={SETUP_URL}>prism-setup.exe</a>{" · "}
+                {t("现有 Launcher 的配置会自动沿用。命令只显示这一次。")}
+              </p>
+            </div>
+          )}
+        </section>
+      )}
 
-      {error && <p role="alert" className="rounded-lg bg-coral/10 px-3 py-2 text-xs text-coral">{error}</p>}
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-coral/10 px-3 py-2 text-xs text-coral">
+          <span className="min-w-0">{error}</span>
+          {!kiosk && status?.online !== false && refresh}
+        </div>
+      )}
       {message && <p role="status" className="rounded-lg bg-mint/10 px-3 py-2 text-xs">{message}</p>}
 
       {status?.online && kiosk && (
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-sm font-semibold">{t("Windows kiosk 允许的程序")}</h4>
-            {kiosk.canRestore && guarded("restore", "恢复上一份配置", "恢复到最近一次修改之前？", () => void change("restore", { action: "kiosk.restore" }))}
+            <div className="flex flex-wrap items-center">
+              {kiosk.canRestore && guarded("restore", "恢复上一份配置", "恢复到最近一次修改之前？", () => void change("restore", { action: "kiosk.restore" }))}
+              {refresh}
+            </div>
           </div>
-          {kiosk.pending && (
-            <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
-              {t(kiosk.pending.watched
-                ? "有修改等待重启生效。重启登录后 3 分钟内 Launcher 没有启动，会自动恢复原配置并再次重启。"
-                : "有修改等待重启生效。")}
-            </p>
+          {(kiosk.pending || written) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
+              <p className="min-w-0 flex-1 basis-64">
+                {t(kiosk.pending?.watched
+                  ? "有修改等待重启生效。重启登录后 3 分钟内 Launcher 没有启动，会自动恢复原配置并再次重启。"
+                  : "有修改等待重启生效。")}
+              </p>
+              {guarded("reboot", "重启机台", "正在运行的游戏会被关闭。", () => void run("reboot", () => Api.hostCommand(machineId, { action: "reboot" })).then((done) => {
+                if (!done) return;
+                setWritten(false);
+                setMessage(t("机台即将重启"));
+              }))}
+            </div>
           )}
           {kiosk.lastRollback && (
             <p className="rounded-lg bg-coral/10 px-3 py-2 text-xs text-coral">
@@ -363,6 +377,20 @@ export function HostKioskPanel({ machineId, programs, disabled }: {
             </div>
           )}
         </section>
+      )}
+
+      {status?.provisioned && (
+        <div className="flex flex-wrap items-center gap-1 px-1 text-xs text-ink/45">
+          <span className="mr-auto">{t("后台服务")}{status.version ? ` v${status.version}` : ""}</span>
+          {guarded("token", "重新生成安装命令", "旧令牌会立即失效，需要在机台上重新运行安装程序。", () => void issue())}
+          {guarded("remove", "停用", "平台将不再管理此机台的 kiosk，机台上的服务需另行卸载。", () => void run("remove", async () => {
+            await Api.agentRemove(machineId);
+            setKiosk(null);
+            setIssued(null);
+            setStatus({ provisioned: false, online: false, version: null });
+            onServiceChanged();
+          }))}
+        </div>
       )}
     </div>
   );
