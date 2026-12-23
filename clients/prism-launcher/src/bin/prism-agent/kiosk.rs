@@ -30,6 +30,35 @@ try {
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 "#;
 
+// The bridge may say nothing about a kiosk set up another way (Settings, a provisioning package).
+// Windows keeps what is in force under these keys, with the original text below `RawData`.
+// First line: whether a kiosk is in force. Second: its XML when the text is there.
+const REGISTRY_SCRIPT: &str = r#"
+try {
+  $active = "__ROOT__\AssignedAccessConfiguration"
+  $inForce = $false
+  foreach ($name in 'Profiles', 'Configs', 'GroupConfigs') {
+    $key = Get-Item -LiteralPath "$active\$name" -ErrorAction SilentlyContinue
+    if ($key -and ($key.SubKeyCount -or $key.ValueCount)) { $inForce = $true }
+  }
+  $found = ''
+  if ($inForce) {
+    foreach ($root in $active, "__ROOT__\AssignedAccessCsp") {
+      foreach ($key in @(Get-Item -LiteralPath $root -ErrorAction SilentlyContinue) + @(Get-ChildItem -LiteralPath $root -Recurse -ErrorAction SilentlyContinue)) {
+        if (-not $key) { continue }
+        foreach ($name in $key.GetValueNames()) {
+          $text = (@($key.GetValue($name)) -join "`n").Trim([char]0xFEFF, [char]0, ' ', "`r", "`n", "`t")
+          if ($text.StartsWith('&lt;')) { $text = [System.Net.WebUtility]::HtmlDecode($text) }
+          if (-not $found -and $text.StartsWith('<') -and $text.Contains('AssignedAccessConfiguration')) { $found = $text }
+        }
+      }
+    }
+  }
+  [string]$inForce
+  [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($found))
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+"#;
+
 // An empty file clears the configuration.
 const WRITE_SCRIPT: &str = r#"
 try {
@@ -38,7 +67,15 @@ try {
   if (-not $o) { throw 'MDM_AssignedAccess is not available' }
   if ($c.Trim()) { $o.Configuration = [System.Net.WebUtility]::HtmlEncode($c) } else { $o.Configuration = $null }
   Set-CimInstance -CimInstance $o -ErrorAction Stop
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+} catch {
+  $message = $_.Exception.Message
+  # Microsoft fixed kiosk deployment failing on these builds in 26100.7705 / 26200.7705.
+  $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+  if ($v.CurrentBuild -in '26100', '26200' -and $v.UBR -ge 4484 -and $v.UBR -lt 7705) {
+    $message += "。此 Windows 版本（$($v.CurrentBuild).$($v.UBR)）有已知的 kiosk 配置故障，请先更新系统再试"
+  }
+  [Console]::Error.WriteLine($message); exit 1
+}
 "#;
 
 const BLOCKED_SCRIPT: &str = r#"
@@ -73,9 +110,19 @@ try {
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 "#;
 
+/// What the machine says about its kiosk configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Current {
+    /// Empty when there is none, or when it could not be read.
+    pub xml: String,
+    /// A kiosk is in force whose configuration Windows does not give back. It can be
+    /// replaced, but never put back, so nothing may treat it as "no kiosk".
+    pub hidden: bool,
+}
+
 /// Where the configuration lives; replaced by a fake in tests.
 pub trait Policy: Send {
-    fn read(&self) -> Result<String, String>;
+    fn read(&self) -> Result<Current, String>;
     fn write(&self, xml: &str) -> Result<(), String>;
 }
 
@@ -98,12 +145,32 @@ fn run_script(script: &str, cwd: &Path, timeout_ms: u64) -> Result<String, Strin
     Ok(out["stdout"].as_str().unwrap_or("").trim().trim_start_matches('\u{feff}').to_string())
 }
 
+fn decode_xml(raw: &str) -> Result<String, String> {
+    let bytes = BASE64.decode(raw.trim()).map_err(|e| format!("读取 kiosk 配置失败: {e}"))?;
+    let xml = String::from_utf8(bytes).map_err(|e| format!("读取 kiosk 配置失败: {e}"))?;
+    Ok(xml.trim_start_matches('\u{feff}').trim().to_string())
+}
+
+fn read_registry(root: &str, work_dir: &Path) -> Result<Current, String> {
+    let out = run_script(&REGISTRY_SCRIPT.replace("__ROOT__", root), work_dir, 30_000)
+        .map_err(|e| format!("读取 kiosk 配置失败: {e}"))?;
+    let (in_force, raw) = out.split_once('\n').unwrap_or((&out, ""));
+    let xml = decode_xml(raw)?;
+    let readable = xml_ops::validate(&xml).is_ok();
+    Ok(Current {
+        hidden: in_force.trim().eq_ignore_ascii_case("true") && !readable,
+        xml: if readable { xml } else { String::new() },
+    })
+}
+
 impl Policy for MdmPolicy {
-    fn read(&self) -> Result<String, String> {
+    fn read(&self) -> Result<Current, String> {
         let raw = run_script(READ_SCRIPT, &self.work_dir, 30_000).map_err(|e| format!("读取 kiosk 配置失败: {e}"))?;
-        let bytes = BASE64.decode(raw).map_err(|e| format!("读取 kiosk 配置失败: {e}"))?;
-        let xml = String::from_utf8(bytes).map_err(|e| format!("读取 kiosk 配置失败: {e}"))?;
-        Ok(xml.trim_start_matches('\u{feff}').trim().to_string())
+        let xml = decode_xml(&raw)?;
+        if !xml.is_empty() {
+            return Ok(Current { xml, hidden: false });
+        }
+        read_registry(r"HKLM:\SOFTWARE\Microsoft\Windows", &self.work_dir)
     }
 
     fn write(&self, xml: &str) -> Result<(), String> {
@@ -193,7 +260,7 @@ impl<P: Policy> Kiosk<P> {
     }
 
     pub fn describe(&self) -> Result<Value, String> {
-        let xml = self.policy.read()?;
+        let Current { xml, hidden } = self.policy.read()?;
         let profiles = if xml.is_empty() { Vec::new() } else { xml_ops::inspect(&xml)? };
         let launcher = self.launcher.to_string_lossy();
         let mut launchers = profiles.iter().flat_map(|p| &p.apps).filter(|app| xml_ops::is_launcher(&app.path));
@@ -203,6 +270,7 @@ impl<P: Policy> Kiosk<P> {
             .and_then(|raw| serde_json::from_str(&raw).ok());
         Ok(json!({
             "configured": !xml.is_empty(),
+            "hidden": hidden,
             "revision": xml_ops::revision(&xml),
             "xml": xml,
             "launcherPath": launcher,
@@ -215,9 +283,9 @@ impl<P: Policy> Kiosk<P> {
         }))
     }
 
-    fn current(&self, revision: &str) -> Result<String, String> {
+    fn current(&self, revision: &str) -> Result<Current, String> {
         let current = self.policy.read()?;
-        if xml_ops::revision(&current) != revision {
+        if xml_ops::revision(&current.xml) != revision {
             return Err("机台上的 kiosk 配置已变化，请刷新后重试".into());
         }
         Ok(current)
@@ -225,11 +293,11 @@ impl<P: Policy> Kiosk<P> {
 
     pub fn edit(&mut self, revision: &str, profile: Option<&str>, add: &[String], remove: &[String], launcher: Option<UserSession>) -> Result<Value, String> {
         let current = self.current(revision)?;
-        if current.is_empty() {
-            return Err("机台上没有可编辑的 kiosk 配置，请先粘贴完整 XML".into());
+        if current.xml.is_empty() {
+            return Err("读不到可编辑的 kiosk 配置，请先粘贴完整 XML".into());
         }
         require_files(add)?;
-        let next = xml_ops::edit(&current, profile, add, remove)?;
+        let next = xml_ops::edit(&current.xml, profile, add, remove)?;
         self.commit(current, next, launcher)
     }
 
@@ -242,13 +310,16 @@ impl<P: Policy> Kiosk<P> {
 
     pub fn relocate_launcher(&mut self, revision: &str, launcher: Option<UserSession>) -> Result<Value, String> {
         let current = self.current(revision)?;
-        let next = xml_ops::relocate_launcher(&current, &self.launcher_file()?)?;
+        let next = xml_ops::relocate_launcher(&current.xml, &self.launcher_file()?)?;
         self.commit(current, next, launcher)
     }
 
     /// Write a configuration from scratch. `signed_in` is the account's session, if it has one.
-    pub fn create(&mut self, revision: &str, account: Option<&str>, apps: &[String], signed_in: Option<UserSession>) -> Result<Value, String> {
+    pub fn create(&mut self, revision: &str, account: Option<&str>, apps: &[String], overwrite: bool, signed_in: Option<UserSession>) -> Result<Value, String> {
         let current = self.current(revision)?;
+        if current.hidden && !overwrite {
+            return Err("机台上已有 kiosk 配置，但读不到它的内容；重新生成会替换它".into());
+        }
         require_files(apps)?;
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|e| format!("生成随机数失败: {e}"))?;
@@ -275,7 +346,16 @@ impl<P: Policy> Kiosk<P> {
         self.commit(current, previous, launcher)
     }
 
-    fn commit(&mut self, current: String, next: String, launcher: Option<UserSession>) -> Result<Value, String> {
+    fn commit(&mut self, current: Current, next: String, launcher: Option<UserSession>) -> Result<Value, String> {
+        let Current { xml: current, hidden } = current;
+        if hidden {
+            // There is nothing to go back to: clearing the kiosk would open the desktop instead.
+            self.policy.write(&next)?;
+            if !xml_ops::same_policy(&self.policy.read()?.xml, &next) {
+                return Err("写入后读回的 kiosk 配置不一致".into());
+            }
+            return Ok(json!({ "changed": true, "watched": false }));
+        }
         if xml_ops::same_policy(&current, &next) {
             return Ok(json!({ "changed": false }));
         }
@@ -292,7 +372,7 @@ impl<P: Policy> Kiosk<P> {
         // On disk before the change: a power cut in between must still be recoverable.
         self.save_pending(&pending)?;
         let written = self.policy.write(&next).and_then(|()| {
-            let kept = self.policy.read()?;
+            let kept = self.policy.read()?.xml;
             if xml_ops::same_policy(&kept, &next) { Ok(()) } else { Err("写入后读回的 kiosk 配置不一致".to_string()) }
         });
         if let Err(e) = written {
@@ -404,16 +484,18 @@ mod tests {
         xml: RefCell<String>,
         /// Written text Windows refuses.
         refuse: Option<&'static str>,
+        hidden: std::cell::Cell<bool>,
     }
     impl Policy for Fake {
-        fn read(&self) -> Result<String, String> {
-            Ok(self.xml.borrow().clone())
+        fn read(&self) -> Result<Current, String> {
+            Ok(Current { xml: self.xml.borrow().clone(), hidden: self.hidden.get() })
         }
         fn write(&self, xml: &str) -> Result<(), String> {
             if self.refuse.is_some_and(|bad| xml.contains(bad)) {
                 return Err("general error".into());
             }
             *self.xml.borrow_mut() = xml.to_string();
+            self.hidden.set(false);
             Ok(())
         }
     }
@@ -426,7 +508,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prism-agent-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        Kiosk::new(Fake { xml: RefCell::new(doc("good")), refuse: Some("bad.exe") }, dir.clone(), dir.join(LAUNCHER_EXE))
+        Kiosk::new(Fake { xml: RefCell::new(doc("good")), refuse: Some("bad.exe"), hidden: Default::default() }, dir.clone(), dir.join(LAUNCHER_EXE))
     }
 
     fn session(logon_time: i64) -> UserSession {
@@ -434,7 +516,7 @@ mod tests {
     }
 
     fn revision_of(kiosk: &Kiosk<Fake>) -> String {
-        xml_ops::revision(&kiosk.policy.read().unwrap())
+        xml_ops::revision(&kiosk.policy.read().unwrap().xml)
     }
 
     #[test]
@@ -458,7 +540,7 @@ mod tests {
         assert_eq!(kiosk.watch(&missing, later(2179)).unwrap(), Verdict::Wait);
         assert_eq!(kiosk.watch(&missing, later(2180)).unwrap(), Verdict::RolledBack);
         // Both changes are undone, not only the latest.
-        assert_eq!(kiosk.policy.read().unwrap(), doc("good"));
+        assert_eq!(kiosk.policy.read().unwrap().xml, doc("good"));
         let state = kiosk.describe().unwrap();
         assert!(state["pending"].is_null());
         assert!(state["lastRollback"]["at"].is_u64());
@@ -479,10 +561,10 @@ mod tests {
         assert!(kiosk.pending().is_none());
 
         assert_eq!(kiosk.restore(Some(session(2))).unwrap()["changed"], true);
-        assert_eq!(kiosk.policy.read().unwrap(), doc("good"));
+        assert_eq!(kiosk.policy.read().unwrap().xml, doc("good"));
         // Undoing before the restart returns to the configuration that is running: nothing to watch.
         assert_eq!(kiosk.restore(Some(session(2))).unwrap()["watched"], false);
-        assert_eq!(kiosk.policy.read().unwrap(), doc("next"));
+        assert_eq!(kiosk.policy.read().unwrap().xml, doc("next"));
         assert!(kiosk.pending().is_none());
         fs::remove_dir_all(&kiosk.dir).unwrap();
     }
@@ -493,7 +575,7 @@ mod tests {
         assert!(kiosk.replace("stale", &doc("next"), None).unwrap_err().contains("已变化"));
         let revision = revision_of(&kiosk);
         assert!(kiosk.replace(&revision, &doc("bad"), Some(session(1))).unwrap_err().contains("已保留原配置"));
-        assert_eq!(kiosk.policy.read().unwrap(), doc("good"));
+        assert_eq!(kiosk.policy.read().unwrap().xml, doc("good"));
         assert!(kiosk.pending().is_none());
         assert!(kiosk.edit(&revision, None, &[r"C:\definitely\missing.exe".into()], &[], None).unwrap_err().contains("没有这个文件"));
         // Without a running Launcher there is nothing to compare the next sign-in with.
@@ -507,11 +589,11 @@ mod tests {
         let mut kiosk = setup("create");
         *kiosk.policy.xml.borrow_mut() = String::new();
         let revision = revision_of(&kiosk);
-        assert!(kiosk.create(&revision, Some("kiosk"), &[], None).unwrap_err().contains("prism-setup.exe"));
+        assert!(kiosk.create(&revision, Some("kiosk"), &[], false, None).unwrap_err().contains("prism-setup.exe"));
         fs::write(&kiosk.launcher, "").unwrap();
         let game = kiosk.dir.join("game.exe");
         fs::write(&game, "").unwrap();
-        assert_eq!(kiosk.create(&revision, Some("kiosk"), &[game.to_string_lossy().into_owned()], None).unwrap()["watched"], true);
+        assert_eq!(kiosk.create(&revision, Some("kiosk"), &[game.to_string_lossy().into_owned()], false, None).unwrap()["watched"], true);
         let state = kiosk.describe().unwrap();
         assert_eq!(state["launcherMoved"], false);
         assert_eq!(state["profiles"][0]["apps"].as_array().unwrap().len(), 2);
@@ -522,8 +604,44 @@ mod tests {
         let missing = [(session(5), false)];
         kiosk.watch(&missing, t0).unwrap();
         assert_eq!(kiosk.watch(&missing, t0 + ROLLBACK_AFTER).unwrap(), Verdict::RolledBack);
-        assert_eq!(kiosk.policy.read().unwrap(), "");
+        assert_eq!(kiosk.policy.read().unwrap().xml, "");
         fs::remove_dir_all(&kiosk.dir).unwrap();
+    }
+
+    #[test]
+    fn never_takes_an_unreadable_kiosk_for_none() {
+        let mut kiosk = setup("hidden");
+        *kiosk.policy.xml.borrow_mut() = String::new();
+        kiosk.policy.hidden.set(true);
+        fs::write(&kiosk.launcher, "").unwrap();
+        let state = kiosk.describe().unwrap();
+        assert_eq!((&state["configured"], &state["hidden"]), (&json!(false), &json!(true)));
+        let revision = revision_of(&kiosk);
+        assert!(kiosk.create(&revision, Some("kiosk"), &[], false, Some(session(1))).unwrap_err().contains("替换"));
+        assert!(kiosk.policy.hidden.get());
+        // Replaced on request, with nothing to roll back to.
+        assert_eq!(kiosk.create(&revision, Some("kiosk"), &[], true, Some(session(1))).unwrap()["watched"], false);
+        assert!(kiosk.pending().is_none() && kiosk.backups().is_empty());
+        fs::remove_dir_all(&kiosk.dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_configuration_windows_keeps_in_the_registry() {
+        let dir = std::env::temp_dir();
+        let root = format!(r"HKCU:\Software\PRiSM-Agent-Test-{}", std::process::id());
+        let ps = |script: String| run_script(&script, &dir, 30_000).unwrap();
+        let read = || read_registry(&root, &dir).unwrap();
+        // Windows creates these keys empty on every machine.
+        ps(format!("foreach ($k in 'Profiles','Configs','RawData') {{ New-Item -Force \"{root}\\AssignedAccessConfiguration\\$k\" | Out-Null }}"));
+        assert_eq!(read(), Current { xml: String::new(), hidden: false });
+        ps(format!("New-Item -Force '{root}\\AssignedAccessConfiguration\\Profiles\\{{a}}' | Out-Null"));
+        assert_eq!(read(), Current { xml: String::new(), hidden: true });
+        let xml = doc("游戏");
+        ps(format!("New-ItemProperty '{root}\\AssignedAccessConfiguration\\RawData' -Name Any -Value '{xml}' | Out-Null"));
+        assert_eq!(read(), Current { xml, hidden: false });
+        ps(format!("Remove-Item -Recurse -Force '{root}'"));
+        // The real location answers without special rights; what it says depends on this machine.
+        read_registry(r"HKLM:\SOFTWARE\Microsoft\Windows", &dir).unwrap();
     }
 
     #[test]

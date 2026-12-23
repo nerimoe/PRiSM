@@ -40,6 +40,8 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
   const [accounts, setAccounts] = useState<KioskAccount[]>([]);
   /** Empty for the account Windows creates and signs in itself. */
   const [account, setAccount] = useState("");
+  /** Agreed to replace a kiosk that cannot be read, and so cannot be restored. */
+  const [replace, setReplace] = useState(false);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -138,7 +140,7 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
   const apply = () => attempt(async () => {
     if (!state) return;
     if (!profile) {
-      await Api.agentCommand(machineId, { action: "kiosk.create", revision: state.revision, account: account || null, apps: chosen });
+      await Api.agentCommand(machineId, { action: "kiosk.create", revision: state.revision, account: account || null, apps: chosen, ...(state.hidden ? { overwrite: true } : {}) });
     } else {
       let { revision } = state;
       if (state.launcherMoved) {
@@ -248,6 +250,15 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
       {step === "kiosk" && !state && !error && waiting("正在读取机台上的设置")}
       {step === "kiosk" && state && (
         <>
+          {state.hidden && (
+            <div className="grid gap-2 rounded-lg bg-amber-500/10 px-3 py-2.5 text-sm leading-relaxed">
+              <p>{t("机台上已有 kiosk 配置，但读不到它的内容。有当初的 XML 时，建议退出安装，到 Kiosk 页的「编辑完整 XML」粘贴进来，原来的设置就能保留。")}</p>
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-1" checked={replace} disabled={busy} onChange={(e) => setReplace(e.target.checked)} />
+                {t("重新生成并替换原来的配置。出问题时无法自动恢复。")}
+              </label>
+            </div>
+          )}
           {profile ? (
             <p className="text-sm">{t(changes ? "机台上已有 kiosk 配置，会保留它并做以下修改：" : "机台上已有 kiosk 配置，不需要修改。")}</p>
           ) : (
@@ -281,7 +292,7 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
           )}
           <div className="flex flex-wrap items-center gap-2">
             {changes ? (
-              <button type="button" className={primary} disabled={disabled || busy} onClick={() => void apply()}>{t(busy ? "写入中…" : "写入并重启机台")}</button>
+              <button type="button" className={primary} disabled={disabled || busy || (!!state.hidden && !replace)} onClick={() => void apply()}>{t(busy ? "写入中…" : "写入并重启机台")}</button>
             ) : (
               <button type="button" className={primary} onClick={() => setStep("done")}>{t("完成")}</button>
             )}
@@ -293,7 +304,7 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
       {step === "restart" && (
         <>
           {waiting(note || "机台正在重启")}
-          <p className="text-xs leading-relaxed text-ink/60">{t("登录后 3 分钟内启动器没有运行，会自动恢复原来的配置。可以离开此页，不影响重启。")}</p>
+          <p className="text-xs leading-relaxed text-ink/60">{t(state?.hidden ? "可以离开此页，不影响重启。" : "登录后 3 分钟内启动器没有运行，会自动恢复原来的配置。可以离开此页，不影响重启。")}</p>
         </>
       )}
 

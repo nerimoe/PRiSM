@@ -67,6 +67,9 @@ struct CreateParams {
     account: Option<String>,
     #[serde(default)]
     apps: Vec<String>,
+    /// Replace a kiosk whose configuration could not be read.
+    #[serde(default)]
+    overwrite: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,7 +127,7 @@ impl Agent {
             "agent.kiosk.create" => {
                 let p: CreateParams = serde_json::from_value(params).map_err(bad)?;
                 let signed_in = p.account.as_deref().and_then(kiosk::session_of);
-                lock()?.create(&p.revision, p.account.as_deref(), &p.apps, signed_in)
+                lock()?.create(&p.revision, p.account.as_deref(), &p.apps, p.overwrite, signed_in)
             }
             "agent.kiosk.apply" => {
                 let p: ApplyParams = serde_json::from_value(params).map_err(bad)?;

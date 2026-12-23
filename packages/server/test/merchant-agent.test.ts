@@ -206,7 +206,7 @@ describe("PRiSM Agent", () => {
       ["agent.kiosk.apply", { revision, xml: "<AssignedAccessConfiguration/>" }],
       ["agent.kiosk.restore", {}],
       ["agent.kiosk.apply", { revision, relocateLauncher: true }],
-      ["agent.kiosk.create", { revision, account: null, apps: [] }],
+      ["agent.kiosk.create", { revision, account: null, apps: [], overwrite: false }],
     ]);
 
     const stored = JSON.stringify([

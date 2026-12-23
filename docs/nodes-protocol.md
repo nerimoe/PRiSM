@@ -250,14 +250,14 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 | `action` | 节点方法 | 参数 | 结果 |
 | --- | --- | --- | --- |
 | `exec` | `agent.exec` | `{ script, passphrase, timeoutMs? }` | 同 `host.powershell` |
-| `kiosk.get` | `agent.kiosk.get` | 无 | `{ configured, revision, xml, profiles, pending, lastRollback, canRestore, launcherPath, launcherMoved }` |
+| `kiosk.get` | `agent.kiosk.get` | 无 | `{ configured, hidden, revision, xml, profiles, pending, lastRollback, canRestore, launcherPath, launcherMoved }` |
 | `kiosk.edit` | `agent.kiosk.apply` | `{ revision, profileId?, add?, remove? }` | `{ changed, watched? }` |
 | `kiosk.replace` | `agent.kiosk.apply` | `{ revision, xml }` | `{ changed, watched? }` |
 | `kiosk.restore` | `agent.kiosk.restore` | 无 | `{ changed, watched? }` |
 | `kiosk.blocked` | `agent.kiosk.blocked` | 无 | `{ items: [{ path, count, lastAt }] }` |
 | `kiosk.accounts` | `agent.kiosk.accounts` | 无 | `{ items: [{ name, autoLogon }] }` |
 | `kiosk.relocate` | `agent.kiosk.apply` | `{ revision }`（下发时带 `relocateLauncher: true`） | `{ changed, watched? }` |
-| `kiosk.create` | `agent.kiosk.create` | `{ revision, account, apps? }`，`account` 为 `null` 时由 Windows 新建账号并自动登录 | `{ changed, watched? }` |
+| `kiosk.create` | `agent.kiosk.create` | `{ revision, account, apps?, overwrite? }`，`account` 为 `null` 时由 Windows 新建账号并自动登录 | `{ changed, watched? }` |
 
 平台连接时及主机配置变化时向 Agent 推送 `node.setConfig`：`{ allowedRoots?, updateSource? }`，取自机台的 `host` 能力。
 
@@ -265,4 +265,4 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 
 两者各自连接平台，在线状态互不代表，也不互相通信。`GET /machines/:id/host` 的 `online` 是 Launcher 的状态，`service` 为 `{ online, connection }` 或 `null`（未启用）是 Agent 的状态，设备管理权限即可读取；两处的 `connection` 标识当前连接，重新连接后改变，安装流程用它判断机台是否已装好或重启完成。网页平时只显示一个「机台在线」，只有一方掉线时才说明影响，并在任一在线时允许重启和更新。
 
-`revision` 是当前 XML 的 SHA-256，机台上的配置已变化时拒绝写入。`watched` 表示 Agent 会在 kiosk 账号下次登录后检查 Launcher，并在失败时自动回滚。审计记录保存 `exec` 的完整脚本，不保存口令、整份 XML 或命令输出。安装、迁移、维护口令与回滚规则见 [`clients/prism-launcher/README.md`](../clients/prism-launcher/README.md)。
+`hidden` 表示机台有生效的 kiosk 但读不到内容，此时 `kiosk.create` 必须带 `overwrite: true`。`revision` 是当前 XML 的 SHA-256，机台上的配置已变化时拒绝写入。`watched` 表示 Agent 会在 kiosk 账号下次登录后检查 Launcher，并在失败时自动回滚。审计记录保存 `exec` 的完整脚本，不保存口令、整份 XML 或命令输出。安装、迁移、维护口令与回滚规则见 [`clients/prism-launcher/README.md`](../clients/prism-launcher/README.md)。

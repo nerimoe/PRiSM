@@ -90,6 +90,8 @@ Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连�
 ### kiosk 配置
 
 - 配置经 MDM 桥（`root\cimv2\mdm\dmmap` 的 `MDM_AssignedAccess`）读写。增删程序只改动 `AllowedApps` 中对应的 `App`，其余 XML 原样保留；也可以替换整份 XML。
+- MDM 桥没有返回内容时（例如 kiosk 是用其他方式配置的），改从 `HKLM\SOFTWARE\Microsoft\Windows` 下的 `AssignedAccessConfiguration` 与 `AssignedAccessCsp` 查找 Windows 保存的原始 XML。两处都没有、但确有生效的 kiosk 时，页面提示粘贴当初的 XML 接管；重新生成须明确同意替换，这种情况没有可用的备份，也不做登录后检查。
+- Windows 11 24H2 / 25H2 的 `26100.4484`～`26100.7704`（25H2 为 `26200` 同号）有[写入 kiosk 配置失败的已知问题](https://learn.microsoft.com/en-us/answers/questions/5604084/multi-app-kiosk-deployment-fails-on-windows-11-bui)，写入被拒绝时会提示先更新系统，原配置不变。
 - 没有配置或只有单应用 kiosk 时可以直接生成：选择一个本机普通账号，或由 Windows 新建专用账号并自动登录。生成的配置会自动启动 Launcher，并允许启动器里已配置的程序。选用已有账号时不会替它设置自动登录。
 - 迁移后原配置启动的仍是旧位置的 Launcher，页面会提示改用新位置。
 - 只接受机台上存在的 EXE 完整路径，Assigned Access 不支持目录或通配符。Launcher 本身和自动启动的程序不能移除。批处理需要允许 `cmd.exe` 以及它启动的程序；「查看最近被拦截的程序」读取 AppLocker 最近 7 天的 8004 事件，可用来找出漏掉的子程序。

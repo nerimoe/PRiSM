@@ -448,6 +448,8 @@ export type KioskProfile = { id: string; kind: "allowed_apps" | "single_app"; ap
 /** The Windows Assigned Access configuration as the machine's Agent reads it. */
 export type KioskState = {
   configured: boolean;
+  /** The machine has a kiosk whose configuration Windows does not give back. */
+  hidden?: boolean;
   revision: string;
   xml: string;
   profiles: KioskProfile[];
@@ -474,7 +476,7 @@ export type AgentCommandInput =
   | { action: "kiosk.blocked" }
   | { action: "kiosk.accounts" }
   | { action: "kiosk.relocate"; revision: string }
-  | { action: "kiosk.create"; revision: string; account: string | null; apps: string[] };
+  | { action: "kiosk.create"; revision: string; account: string | null; apps: string[]; overwrite?: boolean };
 
 export type HostDownloadInspectFile = {
   id: string;

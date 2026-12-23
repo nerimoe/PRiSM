@@ -123,6 +123,8 @@ const agentCommandSchema = z.discriminatedUnion("action", [
     /** Null lets Windows create an account and sign it in by itself. */
     account: z.string().trim().min(1).max(64).nullable(),
     apps: kioskPaths.default([]),
+    /** Replace a kiosk the machine has but cannot show; there is no going back from that. */
+    overwrite: z.boolean().default(false),
   }),
 ]);
 
@@ -157,7 +159,7 @@ merchantAgentRouter.post("/machines/:id/agent/commands", async (c) => {
       break;
     case "kiosk.create":
       action = "host.agent.kiosk.create";
-      payload = { revision: cmd.revision, account: cmd.account, apps: cmd.apps };
+      payload = { revision: cmd.revision, account: cmd.account, apps: cmd.apps, overwrite: cmd.overwrite };
       break;
     default:
       action = `host.agent.${cmd.action}`;

@@ -5149,5 +5149,9 @@
   "机台状态、更新和重新安装在「操作」面板里。": "Status, updates and reinstalling are in the Actions panel.",
   "保存后，在「操作」面板里安装到机台。": "After saving, install it on the machine from the Actions panel.",
   "手动部署": "Manual deployment",
-  "不使用安装程序时，在这里签发令牌并自行放置 launcher.json。": "Without the installer, issue a token here and place launcher.json yourself."
+  "不使用安装程序时，在这里签发令牌并自行放置 launcher.json。": "Without the installer, issue a token here and place launcher.json yourself.",
+  "机台上已有 kiosk 配置，但 Windows 没有提供它的内容，所以没法在这里增删程序。有当初的 XML 时，点下方「编辑完整 XML」粘贴进来即可接管。没有的话可以重新设置，会替换原来的配置。": "The machine already has a kiosk configuration, but Windows does not provide its content, so programs cannot be added or removed here. If you have the original XML, paste it under \"Edit full XML\" below to take over. Otherwise set it up again, which replaces the old configuration.",
+  "机台上已有 kiosk 配置，但读不到它的内容。有当初的 XML 时，建议退出安装，到 Kiosk 页的「编辑完整 XML」粘贴进来，原来的设置就能保留。": "The machine already has a kiosk configuration, but its content cannot be read. If you have the original XML, exit setup and paste it under \"Edit full XML\" on the Kiosk tab to keep the old settings.",
+  "重新生成并替换原来的配置。出问题时无法自动恢复。": "Generate a new one and replace the old configuration. It cannot be restored automatically if something goes wrong.",
+  "可以离开此页，不影响重启。": "You can leave this page."
 }

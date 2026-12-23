@@ -175,7 +175,9 @@ export function HostKioskPanel({ machineId, programs, disabled, onInstall, onSer
           )}
           {!lists.length && (
             <p className="text-xs leading-relaxed text-ink/60">
-              {t(kiosk.configured
+              {t(kiosk.hidden
+                ? "机台上已有 kiosk 配置，但 Windows 没有提供它的内容，所以没法在这里增删程序。有当初的 XML 时，点下方「编辑完整 XML」粘贴进来即可接管。没有的话可以重新设置，会替换原来的配置。"
+                : kiosk.configured
                 ? "当前是单应用 kiosk，没有允许列表。要允许多个程序，请重新设置。"
                 : "这台机器还没有 kiosk 配置。")}
             </p>
