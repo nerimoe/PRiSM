@@ -410,18 +410,18 @@ Home Assistant 的地址和令牌是**店铺级**的：一个 Home Assistant 一
 
 三步走完之前 DOM 里没有提交按钮，所以误点或回车都到不了服务端。后台的两处轮换——Bot 接入凭据和直连设备令牌——都走这套。
 
-### 「操作」面板
+### 资源页上的操作
 
-- `GET /api/v1/merchant/machines` 的每台设备带 `actions`：能力目录里当前可用的动作，形如 `{ name: "power.on", capability: "power" }`。后台「操作」面板（`merchant/ResourceActionsPanel.tsx`，由资源页与仪表板共用）按 `capability` 分组并自适应分栏渲染：1–2 项非启动器能力使用紧凑单列，3 项及以上非启动器能力按权重平衡拆为两列，含 `host`（PRiSM Launcher）时左侧展示「机台控制」、右侧嵌入带「控制与画面 / 文件管理 / PowerShell」三页签的启动器工作台；**新增能力不需要改前端**，前端只在接口没有 `actions` 时退回本地推导。
-- 空调分组（`ClimateControls`，与玩家扫码页共用）：开/关空调，以及按实体上报的模式、温度加减（按步长、限制在最低/最高温度之间）和风速，单击即下发；标题右侧显示「模式 · 设定温度 · 室温」。
-- 每个分组标题右侧显示与该组操作相关的状态：电源为实时 `power`（已开机/已关机/未知），直连刷卡为链路在线状态（外部中继则显示连接方式），门锁显示 `lockId`，麻将桌显示 `已入座 / 容量`。
+- `GET /api/v1/merchant/machines` 的每台设备带 `actions`：能力目录里当前可用的动作，形如 `{ name: "power.on", capability: "power" }`。后台在资源自己的页面上操作（`merchant/resource/ResourceWorkspace.tsx`，布局见[资源与资源组](resources.md)）：按钮按 `actions` 显示，前端只在接口没有 `actions` 时退回本地推导。新增能力要在 `merchant/resource/items.ts` 给它一个列表项。
+- 空调分组（`ClimateControls`，与玩家扫码页共用）：开/关空调，以及按实体上报的模式、温度加减（按步长、限制在最低/最高温度之间）和风速，单击即下发；标题是当前的模式、设定温度和室温。
+- 每一项的标题就是它现在的状态：电源为实时 `power`（已开机/已关机/未知），读卡器为链路状态（外部中继则显示连接方式），门锁为锁舌状态，牌桌为还差几人开局；左侧列表里也带同样的简短状态。
 - 麻将上桌的候选人来自 `staff/live-players`（已入场在店玩家），已入座的人不重复出现；上桌要求该玩家有进行中的入场，所以全量玩家列表里大多数人本来就会失败。
 - 刷卡由店员直接输入 **20 位卡号**（`cardNumber`）发送；也可以传 `playerId`，平台解密该玩家在本店最近用过的卡，这次操作同时记为该玩家占用这台机台。卡号只作为临时参数交给执行器，不落库；卡号格式不合法返回 400，玩家没有绑定卡返回 `SCAN_IDENTITY_NOT_BOUND_TO_PLAYER`。
 - `table.seat` / `table.unseat` 接受 `playerId`，让所选玩家上桌/下桌。上桌与玩家自身上桌走同一套校验：玩家必须启用、计费开启时必须有进行中的入场（`CHECKIN_REQUIRED`），桌游计费规则必须齐全且处于可计费时段。店员操作不校验店员自身定位，但玩家资格、封禁与牌桌容量照常校验。
-- `GET /api/v1/merchant/machines/:id/table` 返回 `{ table }`；`table` 为 `{ capacity, seats: [{ playerId, name, playing }] }`，供操作面板显示座位并选择下桌对象。没有桌游能力的设备返回 `null`。电源和空调的状态是另一个接口 `…/:id/state`，见「读取的接口」。
+- `GET /api/v1/merchant/machines/:id/table` 返回 `{ table }`；`table` 为 `{ capacity, seats: [{ playerId, name, playing }] }`，供资源页显示座位并选择下桌对象。没有桌游能力的设备返回 `null`。电源和空调的状态是另一个接口 `…/:id/state`，见「读取的接口」。
 
 - **按键和投币是两个能力。**
-  - **按键**（`hinata_io` 的 `keys`，「刷卡 · HINATA IO」里的「按键」）：店家自己添加的按键，每个有名称和键，最多 16 个，例如「投币」「服务」「测试」。键填字母、数字、F1–F24、Enter、Space、常用未加 Shift 的符号，或直接填 Windows Virtual-Key 码；服务端换算成数字键码保存（协议只传键码，带 Shift 的符号如 `!` 无法表示），后台读回来显示成键名（如 125 显示为 F14）。每个按键在后台这台资源的操作面板里显示为一个按钮，玩家页面不显示；被选作投币的那个按键不再单独列出，它就是「投币」按钮。
+  - **按键**（`hinata_io` 的 `keys`，「刷卡 · HINATA IO」里的「按键」）：店家自己添加的按键，每个有名称和键，最多 16 个，例如「投币」「服务」「测试」。键填字母、数字、F1–F24、Enter、Space、常用未加 Shift 的符号，或直接填 Windows Virtual-Key 码；服务端换算成数字键码保存（协议只传键码，带 Shift 的符号如 `!` 无法表示），后台读回来显示成键名（如 125 显示为 F14）。每个按键在后台这台资源的页面里显示为一个按钮，玩家页面不显示；被选作投币的那个按键不再单独列出，它就是「投币」按钮。
   - 按下其中一个是 `key.press`，请求带 `keyId`。只有店员能按（玩家请求返回 `403`），没有这个按键返回 `404 KEY_NOT_FOUND`。按键不走投币冷却、不查投币上限、不算投币、也不算在玩，事件记为 `key.press.*`，按了哪个（`keyId`、名称、键码）记在事件里。
   - **投币**（`coin` 能力，编辑器里单独的「投币」一栏）：资源怎么收一枚币，以及管住每一枚币的规则——冷却、投币上限、投币事件和播报、计费里的「在玩」、谁在占用。投币事件记在 `coin` 能力下（迁移前的投币事件仍是 `hinata_io`）。店员在后台投币不受投币冷却限制（冷却是防玩家连点的），投币上限照样检查。
 - **投币方式**（`coin.method`，「投币方式」）：目前只有 `key`（HINATA IO 按键）：从 IO 的按键里选一个作「投币按键」（`keyId`），投币时由 IO 按下它。用按键投币要先有「刷卡 · HINATA IO」；去掉 IO 时投币一起去掉，删掉被选的按键投币就停用（编辑器提示选一个）。以后接 Home Assistant 继电器之类的方式会加在 `method` 里，投币的规则不变。
@@ -472,7 +472,7 @@ TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_conn
 - 服务币、电子支付币，以及没有伴随投币计数增加的加币，记为 `cabinet.credit`；即使同一采样间隔内加币后又扣币，也分别记录增加和消耗。没有累计计数变化但余额上升时，也记录增加量。首份成功账本只作为基线，重复快照和心跳不重复记账。
 - 推出的事件记为 `hinata_io` 的 `signal`，日志附带 `previousCredit` / `credit` 和 `previousTotalCoin` / `totalCoin`，表示两次采样的读数；同一间隔有多件事时共用这对读数，不代表逐笔瞬时余额。原有投币、扣币、清零事件继续同名播报（没有 `player`：账本说不出是谁投的）；新增 `cabinet.credit` 只用于操作记录，不单独算作游玩活动。账本本身存为设备状态 `cabinet`，不记事件。
 - 令牌直连的 IO（不是端到端加密）发 hello 后，平台接着发 `io.setLiveConfig cabinetMonitor=1`，不用改机器上的配置文件。IO 只记在内存里，每次连接平台都再发一次；旧版 IO 不认识这个方法，游戏没有 `sysfile.dat` 时 IO 不会开始读，这两种都只回一个错误，平台不处理。
-- 后台「操作」面板的 HINATA IO 一栏显示 `GET /api/v1/merchant/machines/:id/cabinet` 的账本；「刷新机台状态」调 `POST …/cabinet/refresh`，平台向 IO 发 JSON-RPC `cabinet.getSnapshot`（5 秒超时），回答按普通快照处理并返回。这是平台第一个发给 IO 的 RPC，`MachineRelay` 按请求 `id` 匹配回答。
+- 资源页的「读卡器」一项显示 `GET /api/v1/merchant/machines/:id/cabinet` 的账本；「重新读取」调 `POST …/cabinet/refresh`，平台向 IO 发 JSON-RPC `cabinet.getSnapshot`（5 秒超时），回答按普通快照处理并返回。这是平台第一个发给 IO 的 RPC，`MachineRelay` 按请求 `id` 匹配回答。
 
 **一台机台多个游戏**（`packages/server/src/resources/playing.ts`）：装了启动器的机台会切换游戏，投币规则和账本都属于正在运行的那个游戏。
 
@@ -558,7 +558,7 @@ IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报�
 - `GET /api/v1/devices/session/device?ticket=`：玩家页的兜底读取，只在页面和 Hub 的通道 3 秒内没说话（连不上或断开）时用。后端照常读（实时读存储，否则并发问 HA，不记录），返回 `{ watching, power?, climate? }`，`watching` 只给旧版 App Clip。`/session/power` 语义相同，只返回电源。
 - `GET /api/v1/merchant/machines/states?shopId=`：看板的整店读取，用于**刷新按钮和 Hub 没给出状态时的兜底**。返回 `{ states: { [deviceId]: { watching, power?, climate? } } }`，只含带电源或空调的设备，每台只带它具备的能力：实时设备读存储，其余问 Home Assistant（并发上限 4，不记录），问不到的是 `null`。`watching` 只是标签。没有任何开关参数。店铺成员可读，非成员 403，缺 `shopId` 为 400。
 - `GET /api/v1/merchant/machines/:id/state`：单台设备，读法同上。只为动作读回之前的旧版看板保留，当前看板不再调用。
-- `GET /api/v1/merchant/machines/:id/table`：返回 `{ table }`（`{ capacity, seats: [{ playerId, name, playing }] }`，没有桌游能力为 `null`），给操作面板显示座位并选择下桌对象。座位不是 Home Assistant 状态，读它不会去问 HA。
+- `GET /api/v1/merchant/machines/:id/table`：返回 `{ table }`（`{ capacity, seats: [{ playerId, name, playing }] }`，没有桌游能力为 `null`），给资源页显示座位并选择下桌对象。座位不是 Home Assistant 状态，读它不会去问 HA。
 - `GET /api/v1/merchant/machines/ws?shopId=`（WebSocket 升级）：看板的实时通道，连到该店的 Hub。只给店铺成员（非成员 403，缺 `shopId` 400，没有 `Upgrade` 头 426）；浏览器带了 `Origin` 就必须是平台自己的来源（`APP_ORIGIN` / `EXTRA_ALLOWED_ORIGINS`），否则 403，因为会话是 Cookie。路由把店铺 ID 和 `x-prism-hub-board` 交给 Hub 并去掉 `Authorization`，Hub 以 `board` 标签接受连接。帧：`{"type":"states","states":{<deviceId>:{watching,power?,climate?}},"liveConnections"?:[…]}`：连接建立时、以及哪些设备是实时的发生变化时发整店，实时设备带值，非实时设备只带标签；紧接着 Hub 把替非实时设备问到的值再以 `states` 帧发出（只含这些设备）。`{"type":"state","deviceId":…,"power"?:"on"|"off"|null,"climate"?:{…}|null}`：某台设备现在的样子（实时设备的变化，或非实时设备的动作读回），没说的键不是这次的内容。客户端对每一帧都只是把说了的键写到那台设备上，不判断是否实时。实时设备的变化要它用到的所有 HA 连接都已宣布为实时才推，所以一个连接的第一份快照不会逐台推，只在宣布之后以 `states` 整店帧发一次。客户端每 30 秒发一次 `ping`，Hub 的自动应答 `pong` 不会唤醒对象。
 - **动作读回**：玩家和店员的开关机、空调动作成功后，后端读一次设备（`readAfterAction`，读法和其它读取一样：实时读存储，否则问 HA），读到的还没体现这个动作就在 0.4 秒和 1.6 秒时再读，最后一次就是答案。响应带 `device: { power?, climate? }`。设备不是实时的，这份结果交给 Hub（`deviceRead`），推给该设备的玩家页和所有看板；实时设备的变化由监听者的事件推送，Hub 忽略读回，免得旧值盖过新事件。Hub 自己的闲置关机不读回。
 

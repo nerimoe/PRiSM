@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   AirVent,
   AlertTriangle,
@@ -36,7 +36,6 @@ import { billTime } from "../bill-time";
 import {
   applyBoardAnswer,
   applyBoardFrame,
-  applyBoardState,
   awaitingState,
   framedDevices,
   type BoardFrame,
@@ -54,7 +53,7 @@ import {
 } from "./dashboard-metrics";
 import { PlayerWorkspace, type LiveSummary } from "./PlayerWorkspace";
 import { resourceCapabilities } from "./resource-capabilities";
-import { ResourceActionsModal } from "./ResourceActionsPanel";
+import { resourcePath } from "./resource/items";
 import { button, money, segment, useMerchant, useResource } from "./shared";
 import { useBoardLive } from "./use-board-live";
 
@@ -62,6 +61,7 @@ type DeviceFilter = "all" | "running" | "occupied" | "alert";
 
 export function DashboardPage() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const { shopId, shopCode, can, canAny, timeZone } = useMerchant();
   const canReports = can("reports.read");
   const canSessions = can("sessions.read");
@@ -97,7 +97,6 @@ export function DashboardPage() {
   const [statesFailed, setStatesFailed] = useState(false);
   const [occupancy, setOccupancy] = useState<Record<string, ResourceOccupancyView>>({});
   const [powerOffAt, setPowerOffAt] = useState<Record<string, string>>({});
-  const [acting, setActing] = useState<Resource | null>(null);
   const pushedAt = useRef<Record<string, number>>({});
 
   useEffect(() => {
@@ -204,17 +203,6 @@ export function DashboardPage() {
     );
     return () => clearTimeout(timer);
   }, [hasStateDevices, unread, awaiting, statesFailed, readStates]);
-
-  const setDeviceState = useCallback(
-    (id: string, next: Partial<BoardState>, askedAt: number) => {
-      if ((pushedAt.current[id] ?? 0) > askedAt) return;
-      setStates((previous) => ({
-        ...(previous ?? {}),
-        [id]: applyBoardState(previous?.[id], next),
-      }));
-    },
-    [],
-  );
 
   const deviceSummary = useMemo(
     () =>
@@ -578,7 +566,7 @@ export function DashboardPage() {
                 state={states?.[item.device.id] ?? null}
                 timeZone={displayZone}
                 canWrite={canOperateResources}
-                onOpen={() => setActing(item.device)}
+                onOpen={() => navigate(resourcePath(shopCode, item.device.id))}
               />
             ))}
           </div>
@@ -602,22 +590,6 @@ export function DashboardPage() {
         />
       </section>
       )}
-
-      {acting && (() => {
-        const activeActing = devices?.find((device) => device.id === acting.id) ?? acting;
-        return (
-          <ResourceActionsModal
-            device={activeActing}
-            state={states?.[activeActing.id] ?? null}
-            onState={(next, askedAt) => setDeviceState(activeActing.id, next, askedAt)}
-            onChanged={() => {
-              void loadDevices();
-              void readOccupancy();
-            }}
-            close={() => setActing(null)}
-          />
-        );
-      })()}
     </div>
   );
 }

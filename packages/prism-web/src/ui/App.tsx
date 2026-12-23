@@ -155,6 +155,10 @@ function Shell() {
               element={<MerchantBillingPage />}
             />
             <Route
+              path="/merchant/:shopCode/resources/:resourceId"
+              element={<MerchantPage />}
+            />
+            <Route
               path="/merchant/:shopCode/:section?"
               element={<MerchantPage />}
             />

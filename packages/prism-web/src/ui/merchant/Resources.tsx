@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { QRCodeSVG } from "qrcode.react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AirVent,
   Battery,
@@ -18,16 +17,15 @@ import {
   Pencil,
   Plus,
   Power,
-  Printer,
   QrCode,
   RefreshCw,
   Timer,
 } from "lucide-react";
-import { Api, api, type DeviceEvent, type OccupancyHistoryEntry, type Resource, type ResourceGroup, type ResourceOccupancyView } from "../../api";
+import type { Resource, ResourceGroup, ResourceOccupancyView } from "../../api";
 import { climateModeIcon, climateSummary } from "../ClimateControls";
-import { OperationEventList, ShopOperationHistory } from "./OperationHistory";
+import { ShopOperationHistory } from "./OperationHistory";
 import { useI18n } from "../../i18n";
-import { billTime, groupByDate, shortDateLabel } from "../bill-time";
+import { billTime } from "../bill-time";
 import {
   segment,
   Modal,
@@ -35,7 +33,6 @@ import {
   button,
   buttonQuiet,
   primary,
-  useCopy,
   useMerchant,
 } from "./shared";
 import {
@@ -48,21 +45,11 @@ import {
 } from "./resource-capabilities";
 import { ResourceEditor } from "./ResourceEditor";
 import { ResourceGroupEditor, useBillablePlans, useResourceGroups } from "./ResourceGroups";
-import { ResourceActions, ResourceActionsModal } from "./ResourceActionsPanel";
-import {
-  applyBoardAnswer,
-  applyBoardFrame,
-  applyBoardState,
-  awaitingState,
-  framedDevices,
-  viewOf,
-  type BoardFrame,
-  type BoardState,
-  type BoardStates,
-  type BoardWatchers,
-} from "./board-state";
+import { ResourceQR } from "./resource/ResourceQR";
+import { useResourceBoard } from "./resource/use-resource-board";
+import { resourcePath } from "./resource/items";
+import type { BoardState } from "./board-state";
 import { HaWatchersPanel } from "./HaWatchers";
-import { useBoardLive } from "./use-board-live";
 import { useAuth } from "../AuthContext";
 import { stayLength, tileView, type Tone } from "./resource-tile";
 
@@ -82,12 +69,6 @@ const capabilityLabels: Record<CapabilityId, string> = {
   shop: "小卖铺",
 };
 
-/**
- * The device list is cached per shop so returning to the tab shows the last
- * known cards instead of a loading line. Every mount still refetches.
- */
-const machineCache = new Map<string, Resource[]>();
-
 export function ResourcesPage() {
   const { shopId, shopCode, can } = useMerchant();
   const canManage = can("resources.manage");
@@ -96,16 +77,16 @@ export function ResourcesPage() {
   const { user } = useAuth();
   const plans = useBillablePlans(shopCode);
   const { t } = useI18n();
-  const [devices, setDevices] = useState<Resource[] | null>(
-    () => machineCache.get(shopId) ?? null,
-  );
-  const [error, setError] = useState("");
-  // A resource being edited, or the group a new one is added to.
-  const [editing, setEditing] = useState<Resource | { groupId: string } | null>(null);
+  const {
+    devices, error, load, states, statesFailed, watchers, setWatchers, occupancy, powerOffAt,
+    refresh, refreshing, hasStateDevices, hasConnections,
+  } = useResourceBoard(shopId);
+  const navigate = useNavigate();
+  const open = (device: Resource, at?: string) => navigate(resourcePath(shopCode, device.id, at));
+  // The group a new resource is added to.
+  const [adding, setAdding] = useState<string | null>(null);
   const [groupEditing, setGroupEditing] = useState<ResourceGroup | "new" | null>(null);
   const [qr, setQR] = useState<Resource | null>(null);
-  const [acting, setActing] = useState<Resource | null>(null);
-  const [history, setHistory] = useState<Resource | null>(null);
   const [globalHistory, setGlobalHistory] = useState(false);
   const [editorLocked, setEditorLocked] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -114,126 +95,11 @@ export function ResourcesPage() {
   // The setup guide links here with `?add=1` to open the editor directly.
   useEffect(() => {
     if (params.get("add") !== "1") return;
-    if (canManage) setEditing({ groupId: "default" });
+    if (canManage) setAdding("default");
     const next = new URLSearchParams(params);
     next.delete("add");
     setParams(next, { replace: true });
   }, [params, setParams, canManage]);
-  const [states, setStates] = useState<BoardStates | null>(null);
-  // Who is watching Home Assistant, as the hub last said. Not part of any device's state.
-  const [watchers, setWatchers] = useState<BoardWatchers | null>(null);
-  const [statesFailed, setStatesFailed] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  /** When the hub last said each device's values; an HTTP answer to an older question loses to it. */
-  const pushedAt = useRef<Record<string, number>>({});
-  // Another shop's states are not this one's.
-  useEffect(() => {
-    setStates(null);
-    setWatchers(null);
-    setStatesFailed(false);
-    pushedAt.current = {};
-  }, [shopId]);
-  /**
-   * The state of the whole shop over HTTP, read by the backend as everywhere else. For the refresh
-   * button, and as the fallback while the hub's connection gives the board nothing.
-   */
-  const readStates = useCallback(async () => {
-    const askedAt = Date.now();
-    try {
-      const r = await api<{ states: BoardStates }>(`/api/v1/merchant/machines/states?shopId=${encodeURIComponent(shopId)}`);
-      setStates((previous) => applyBoardAnswer(previous, r.states, askedAt, pushedAt.current));
-      setStatesFailed(false);
-    } catch {
-      setStatesFailed(true);
-    }
-  }, [shopId]);
-  /** Who is on each resource now; read with the states and every half minute. */
-  const [occupancy, setOccupancy] = useState<Record<string, ResourceOccupancyView>>({});
-  /** When the idle rules will switch each device off, for devices counting down. */
-  const [powerOffAt, setPowerOffAt] = useState<Record<string, string>>({});
-  const readOccupancy = useCallback(async () => {
-    try {
-      const r = await api<{ resources: ResourceOccupancyView[]; powerOffAt?: Record<string, string> }>(
-        `/api/v1/merchant/machines/occupancy?shopId=${encodeURIComponent(shopId)}`,
-      );
-      setOccupancy(Object.fromEntries(r.resources.map((resource) => [resource.resourceId, resource])));
-      setPowerOffAt(r.powerOffAt ?? {});
-    } catch {
-      // The cards simply show no occupancy until the next read.
-    }
-  }, [shopId]);
-  useEffect(() => {
-    setOccupancy({});
-    setPowerOffAt({});
-    void readOccupancy();
-    const timer = setInterval(() => void readOccupancy(), 30_000);
-    return () => clearInterval(timer);
-  }, [readOccupancy]);
-  /** What an action's answer said of one device, unless the hub has said something newer since. */
-  const setDeviceState = useCallback(
-    (id: string, next: Partial<BoardState>, askedAt: number) => {
-      if ((pushedAt.current[id] ?? 0) > askedAt) return;
-      setStates((previous) => ({ ...(previous ?? {}), [id]: applyBoardState(previous?.[id], next) }));
-    },
-    [],
-  );
-  async function refresh() {
-    setRefreshing(true);
-    await Promise.all([readStates(), readOccupancy(), load().catch((e) => setError(e.message))]);
-    setRefreshing(false);
-  }
-  const load = useCallback(
-    () =>
-      Api.machines(shopId).then((r) => {
-        machineCache.set(shopId, r.machines);
-        setDevices(r.machines);
-      }),
-    [shopId],
-  );
-  useEffect(() => {
-    load().catch((e) => setError(e.message));
-  }, [load]);
-  const hasConnections = (devices ?? []).some(
-    (device) => isDirectConnect(device) || device.host || device.iot,
-  );
-  useEffect(() => {
-    if (!hasConnections) return;
-    const timer = setInterval(() => void load().catch(() => {}), 15_000);
-    return () => clearInterval(timer);
-  }, [hasConnections, load]);
-  const hasStateDevices = (devices ?? []).some((device) => {
-    const caps = resourceCapabilities(device);
-    return caps.power || caps.climate;
-  });
-  // The board shows what the hub sends: the whole shop when the connection opens and whenever which
-  // devices are live changes, what Home Assistant said of the devices nothing watches, every change
-  // of a live device, and what an action left a device in. Which of those a value was is the
-  // backend's business.
-  useBoardLive(
-    shopId,
-    hasStateDevices,
-    useCallback((frame: BoardFrame) => {
-      if (frame.type === "watchers") {
-        setWatchers(frame);
-        return;
-      }
-      const now = Date.now();
-      for (const id of framedDevices(frame)) pushedAt.current[id] = now;
-      setStates((previous) => applyBoardFrame(previous, frame));
-    }, []),
-  );
-  // If the hub gives the board no state (it cannot connect, or says nothing), read it over HTTP;
-  // likewise if a device's values never follow its label.
-  const unread = states === null;
-  const awaiting = !unread && (devices ?? []).some((device) => {
-    const caps = resourceCapabilities(device);
-    return (caps.power || caps.climate) && awaitingState(states[device.id] ?? null, caps);
-  });
-  useEffect(() => {
-    if (!hasStateDevices || (!unread && !awaiting)) return;
-    const timer = setTimeout(() => void readStates(), unread ? (statesFailed ? 15_000 : 3_000) : 20_000);
-    return () => clearTimeout(timer);
-  }, [hasStateDevices, unread, awaiting, statesFailed, readStates]);
   // Card cabinets still behind an external relay: the page suggests moving them to a direct connection.
   const relayed = useMemo(
     () => (devices ?? []).filter((device) => resourceCapabilities(device).hinata_io && !isDirectConnect(device)),
@@ -272,9 +138,6 @@ export function ResourcesPage() {
     void resourceGroups.reload();
     window.dispatchEvent(new Event("prism-shop-settings"));
   };
-  const activeActing = acting
-    ? (devices?.find((device) => device.id === acting.id) ?? acting)
-    : null;
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -342,7 +205,7 @@ export function ResourcesPage() {
           </p>
           <div className="flex flex-wrap gap-2">
             {relayed.map((device) => (
-              <button key={device.id} type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => setEditing(device)}>
+              <button key={device.id} type="button" className={`${button} !min-h-8 !px-3 !py-1 !text-xs`} onClick={() => open(device, "reader")}>
                 {device.name}
               </button>
             ))}
@@ -397,7 +260,7 @@ export function ResourcesPage() {
                         type="button"
                         data-tour={group.isDefault ? "resources-add-btn" : undefined}
                         className={`${button} !min-h-8 !px-3.5 !py-1 !text-xs`}
-                        onClick={() => setEditing({ groupId: group.id })}
+                        onClick={() => setAdding(group.id)}
                       >
                         <Plus size={14} aria-hidden="true" />
                         {t("添加资源")}
@@ -418,10 +281,11 @@ export function ResourcesPage() {
                         powerOffAt={powerOffAt[device.id]}
                         stateFailed={statesFailed && states === null}
                         playerHref={(playerId) => `/merchant/${segment(shopCode)}/dashboard?player=${segment(playerId)}`}
-                        onAct={() => setActing(device)}
+                        onAct={() => open(device)}
                         onQR={() => setQR(device)}
-                        onHistory={() => setHistory(device)}
-                        onEdit={() => setEditing(device)}
+                        onHistory={() => open(device, "records")}
+                        onEdit={() => open(device, "setup")}
+                        onConfigure={() => open(device, "add")}
                       />
                     ))}
                   </div>
@@ -436,29 +300,6 @@ export function ResourcesPage() {
             );
           })
       )}
-      {activeActing && (
-        <ResourceActionsModal
-          device={activeActing}
-          state={states?.[activeActing.id] ?? null}
-          onState={(next, askedAt) => setDeviceState(activeActing.id, next, askedAt)}
-          onChanged={() => void load()}
-          close={() => setActing(null)}
-        />
-      )}
-      {history && (
-        <Modal
-          title={`${history.name} · ${t("记录")}`}
-          close={() => setHistory(null)}
-          xl
-        >
-          <ResourceRecords
-            device={history}
-            shopId={shopId}
-            shopCode={shopCode}
-            playerHref={(playerId) => `/merchant/${segment(shopCode)}/dashboard?player=${segment(playerId)}`}
-          />
-        </Modal>
-      )}
       {globalHistory && (
         <Modal
           title="事件日志"
@@ -468,23 +309,21 @@ export function ResourcesPage() {
           <ShopOperationHistory shopId={shopId} shopCode={shopCode} devices={devices ?? []} />
         </Modal>
       )}
-      {editing && (
+      {adding && (
         <Modal
-          title={"id" in editing ? "编辑资源" : "添加资源"}
-          close={() => setEditing(null)}
+          title="添加资源"
+          close={() => setAdding(null)}
           dismissDisabled={editorLocked}
           lg
           resizable
           resizeStorageKey="resource-editor"
         >
           <ResourceEditor
-            key={"id" in editing ? editing.id : `new:${editing.groupId}`}
-            value={"id" in editing ? editing : undefined}
-            groupId={"id" in editing ? undefined : editing.groupId}
+            key={adding}
+            groupId={adding}
             onLockChange={setEditorLocked}
-            onStockChanged={reloadAll}
             done={() => {
-              setEditing(null);
+              setAdding(null);
               reloadAll();
             }}
           />
@@ -509,55 +348,6 @@ export function ResourcesPage() {
           <ResourceQR device={qr} />
         </Modal>
       )}
-    </div>
-  );
-}
-
-function ResourceQR({ device }: { device: Resource }) {
-  const { t } = useI18n();
-  const [copied, copy] = useCopy();
-  const code = useRef<HTMLDivElement>(null);
-  const url = `${window.location.origin}/t/${device.shopPublicId}/${device.publicId}`;
-  function print() {
-    const svg = code.current?.querySelector("svg")?.outerHTML;
-    const view = window.open("", "_blank", "width=480,height=640");
-    if (!svg || !view) return;
-    const name = document.createElement("h1");
-    name.textContent = device.name;
-    view.document.title = device.name;
-    view.document.body.innerHTML = `<main style="display:grid;justify-items:center;gap:16px;padding:32px;font-family:system-ui,sans-serif">${svg}${name.outerHTML}</main>`;
-    view.document.querySelector("svg")?.setAttribute("width", "320");
-    view.document.querySelector("svg")?.setAttribute("height", "320");
-    view.focus();
-    view.print();
-  }
-  return (
-    <div className="grid justify-items-center gap-5">
-      <div ref={code} className="bg-white p-4">
-        <QRCodeSVG value={url} size={224} level="M" />
-      </div>
-      <h3 className="text-lg font-semibold">{device.name}</h3>
-      <div className="flex flex-wrap justify-center gap-2">
-        <button type="button" className={primary} onClick={print}>
-          <Printer size={16} aria-hidden="true" />
-          {t("打印")}
-        </button>
-        <button type="button" className={button} onClick={() => copy(url)}>
-          {t(
-            copied === "copied"
-              ? "已复制"
-              : copied === "failed"
-                ? "复制失败"
-                : "复制链接 / 写入 NFC",
-          )}
-        </button>
-        <a className={button} href={url} target="_blank" rel="noreferrer">
-          {t("测试扫码入口")}
-        </a>
-      </div>
-      <p className="max-w-sm text-center text-xs leading-relaxed text-ink/55">
-        {t("NFC：用任意 NFC 写入工具把这个链接写进标签，记录类型选网址（NDEF URI）。iPhone 碰一下会直接打开 PRiSM Link（App Clip，免安装），其它手机用浏览器打开。")}
-      </p>
     </div>
   );
 }
@@ -668,6 +458,7 @@ function ResourceCard({
   onQR,
   onHistory,
   onEdit,
+  onConfigure,
 }: {
   device: Resource;
   canManage: boolean;
@@ -685,6 +476,8 @@ function ResourceCard({
   onQR: () => void;
   onHistory: () => void;
   onEdit: () => void;
+  /** Add the first capability of a resource that has none. */
+  onConfigure: () => void;
 }) {
   const { t } = useI18n();
   const { timeZone } = useMerchant();
@@ -826,7 +619,7 @@ function ResourceCard({
         </div>
       )}
       {!configured && canManage && (
-        <button type="button" className={`${primary} relative z-10 min-h-8 justify-self-start px-3 py-1 text-xs`} onClick={onEdit}>
+        <button type="button" className={`${primary} relative z-10 min-h-8 justify-self-start px-3 py-1 text-xs`} onClick={onConfigure}>
           {t("配置能力")}
         </button>
       )}
@@ -868,321 +661,3 @@ function ResourceCard({
   );
 }
 
-export { ResourceActions, ResourceActionsModal };
-
-const END_REASONS: Record<NonNullable<OccupancyHistoryEntry["endReason"]>, string> = {
-  timeout: "超时",
-  replaced: "被替换",
-  left: "离开",
-  billing_ended: "计费结束",
-};
-
-/** Who was on the resource, then what the platform asked of it and what it reported. */
-function ResourceRecords({
-  device,
-  shopId,
-  shopCode,
-  playerHref,
-}: {
-  device: Resource;
-  shopId: string;
-  shopCode: string;
-  playerHref: (playerId: string) => string;
-}) {
-  const [hideOccupancy, setHideOccupancy] = useState(false);
-  useEffect(() => {
-    setHideOccupancy(false);
-  }, [device.id]);
-  return (
-    <div
-      className={
-        hideOccupancy
-          ? "-m-5"
-          : "-m-5 grid divide-y divide-ink/10 md:grid-cols-[minmax(19rem,22rem)_minmax(0,1fr)] md:divide-x md:divide-y-0"
-      }
-    >
-      {!hideOccupancy && (
-        <OccupancyHistory
-          device={device}
-          playerHref={playerHref}
-          onEmptyChange={(empty) => {
-            if (empty && (device.capacity ?? 0) <= 0) setHideOccupancy(true);
-          }}
-        />
-      )}
-      <ResourceHistory device={device} shopId={shopId} shopCode={shopCode} />
-    </div>
-  );
-}
-
-const OCCUPANCY_BATCH_LIMIT = 20;
-
-/** Triggers incremental loading when a column scrolls close to its bottom sentinel. */
-function useScrollLazyLoad({
-  canLoadMore,
-  onLoadMore,
-}: {
-  canLoadMore: boolean;
-  onLoadMore: () => void;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  const onLoadMoreRef = useRef(onLoadMore);
-  onLoadMoreRef.current = onLoadMore;
-
-  useEffect(() => {
-    if (!canLoadMore || typeof IntersectionObserver === "undefined") return;
-    const sentinel = sentinelRef.current;
-    const root = containerRef.current;
-    if (!sentinel) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          onLoadMoreRef.current();
-        }
-      },
-      { root, rootMargin: "96px" },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [canLoadMore]);
-
-  const onScroll = useCallback(() => {
-    if (!canLoadMore) return;
-    const el = containerRef.current;
-    if (!el) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 96) {
-      onLoadMoreRef.current();
-    }
-  }, [canLoadMore]);
-
-  return { containerRef, sentinelRef, onScroll };
-}
-
-/** Scrollable pane shared by the left occupancy column and right operation history column. */
-function HistoryColumn({
-  title,
-  action,
-  canLoadMore,
-  onLoadMore,
-  loadingMore,
-  error,
-  children,
-}: {
-  title: string;
-  action?: ReactNode;
-  canLoadMore: boolean;
-  onLoadMore: () => void;
-  loadingMore: boolean;
-  error?: string;
-  children: ReactNode;
-}) {
-  const { t } = useI18n();
-  const { containerRef, sentinelRef, onScroll } = useScrollLazyLoad({ canLoadMore, onLoadMore });
-  return (
-    <section className="flex min-w-0 flex-col" aria-label={t(title)}>
-      <div className="flex min-h-12 items-center justify-between gap-2 border-b border-ink/[0.06] px-5 py-2.5">
-        <h3 className="text-sm font-semibold">{t(title)}</h3>
-        {action}
-      </div>
-      <div
-        ref={containerRef}
-        className="max-h-[65dvh] overflow-y-auto px-5 py-4"
-        onScroll={onScroll}
-      >
-        {children}
-        {loadingMore && <p className="py-2 text-center text-xs text-ink/45">{t("读取中…")}</p>}
-        {error && <p role="alert" className="py-2 text-center text-xs text-coral">{error}</p>}
-        <div ref={sentinelRef} aria-hidden="true" className="h-1" />
-      </div>
-    </section>
-  );
-}
-
-/** Who was on the resource and for how long, grouped by date with scroll lazy-loading. */
-function OccupancyHistory({
-  device,
-  playerHref,
-  onEmptyChange,
-}: {
-  device: Resource;
-  playerHref: (playerId: string) => string;
-  onEmptyChange?: (empty: boolean) => void;
-}) {
-  const { t } = useI18n();
-  const { timeZone } = useMerchant();
-  const [entries, setEntries] = useState<OccupancyHistoryEntry[] | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const deviceRef = useRef(device.id);
-  const inFlightRef = useRef(false);
-  const onEmptyRef = useRef(onEmptyChange);
-  deviceRef.current = device.id;
-  onEmptyRef.current = onEmptyChange;
-
-  useEffect(() => {
-    let current = true;
-    inFlightRef.current = false;
-    setEntries(null);
-    setHasMore(false);
-    setBusy(false);
-    setError("");
-    api<{ entries: OccupancyHistoryEntry[] }>(
-      `/api/v1/merchant/machines/${encodeURIComponent(device.id)}/occupancy?limit=${OCCUPANCY_BATCH_LIMIT}`,
-    )
-      .then((r) => {
-        if (!current) return;
-        setEntries(r.entries);
-        setHasMore(r.entries.length >= OCCUPANCY_BATCH_LIMIT);
-        onEmptyRef.current?.(r.entries.length === 0);
-      })
-      .catch((e) => {
-        if (!current) return;
-        setEntries([]);
-        setError(e instanceof Error ? e.message : t("读取失败"));
-        onEmptyRef.current?.(false);
-      });
-    return () => {
-      current = false;
-    };
-  }, [device.id, t]);
-
-  const loadMore = useCallback(async () => {
-    if (!hasMore || inFlightRef.current || !entries?.length) return;
-    const targetDeviceId = device.id;
-    const before = entries.at(-1)!.startedAt;
-    inFlightRef.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      const r = await api<{ entries: OccupancyHistoryEntry[] }>(
-        `/api/v1/merchant/machines/${encodeURIComponent(targetDeviceId)}/occupancy?limit=${OCCUPANCY_BATCH_LIMIT}&before=${encodeURIComponent(before)}`,
-      );
-      if (deviceRef.current !== targetDeviceId) return;
-      const seen = new Set(entries.map((entry) => entry.id));
-      const added = r.entries.filter((entry) => !seen.has(entry.id));
-      if (added.length) {
-        setEntries((previous) => {
-          const base = previous ?? entries;
-          const baseSeen = new Set(base.map((entry) => entry.id));
-          const merged = r.entries.filter((entry) => !baseSeen.has(entry.id));
-          return merged.length ? [...base, ...merged] : base;
-        });
-      }
-      setHasMore(r.entries.length >= OCCUPANCY_BATCH_LIMIT && added.length > 0);
-    } catch (e) {
-      if (deviceRef.current === targetDeviceId) {
-        setError(e instanceof Error ? e.message : t("读取失败"));
-      }
-    } finally {
-      inFlightRef.current = false;
-      if (deviceRef.current === targetDeviceId) {
-        setBusy(false);
-      }
-    }
-  }, [device.id, entries, hasMore, t]);
-
-  const todayDate = billTime(new Date().toISOString(), timeZone || undefined).date;
-  const groups = useMemo(
-    () => (entries ? groupByDate(entries, (entry) => entry.startedAt, timeZone || undefined) : []),
-    [entries, timeZone],
-  );
-
-  return (
-    <HistoryColumn
-      title="占用记录"
-      canLoadMore={hasMore && !busy && !error && Boolean(entries?.length)}
-      onLoadMore={() => void loadMore()}
-      loadingMore={Boolean(entries && busy)}
-      error={entries?.length ? error : ""}
-    >
-      {!entries ? (
-        <State error={error} />
-      ) : !entries.length ? (
-        <State empty />
-      ) : (
-        <div className="grid gap-3">
-          {groups.map((group) => (
-            <div key={group.localDate} className="grid gap-1.5">
-              <div className="px-1 text-xs font-medium text-ink/45">
-                {shortDateLabel(group.localDate, todayDate)}
-              </div>
-              <div className="bill-entry !mb-0 !p-0 divide-y divide-ink/[0.06] overflow-hidden">
-                {group.items.map((entry) => {
-                  const startClock = billTime(entry.startedAt, timeZone || undefined);
-                  const endClock = entry.endedAt ? billTime(entry.endedAt, timeZone || undefined) : null;
-                  const timeRange = !endClock
-                    ? `${startClock.time} – ${t("进行中")}`
-                    : endClock.date === startClock.date
-                      ? `${startClock.time} – ${endClock.time}`
-                      : `${startClock.time} – ${endClock.date.slice(5)} ${endClock.time}`;
-                  return (
-                    <div
-                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-sm"
-                      key={entry.id}
-                    >
-                      <Link
-                        className="inline-flex min-w-0 items-center font-medium text-ink underline-offset-2 hover:underline"
-                        to={playerHref(entry.playerId)}
-                      >
-                        <i
-                          aria-hidden="true"
-                          className="bill-plan-dot !mr-2"
-                          style={{
-                            background: entry.endedAt ? "rgb(var(--color-ink) / 0.35)" : "var(--color-mint)",
-                          }}
-                        />
-                        <span className="truncate">{entry.displayName ?? entry.playerId}</span>
-                      </Link>
-                      <span className="flex shrink-0 items-center gap-2 text-xs text-ink/55 tabular-nums">
-                        <span>{timeRange}</span>
-                        {entry.endReason && (
-                          <span className="rounded-full bg-ink/[0.05] px-2 py-0.5 text-[11px] font-medium text-ink/60">
-                            {t(END_REASONS[entry.endReason])}
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </HistoryColumn>
-  );
-}
-
-/** Read-only event log filtered to a single resource, reusing ShopOperationHistory. */
-function ResourceHistory({
-  device,
-  shopId,
-  shopCode,
-}: {
-  device: Resource;
-  shopId: string;
-  shopCode: string;
-}) {
-  const { t } = useI18n();
-  const { timeZone } = useMerchant();
-  return (
-    <section className="flex min-h-0 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-ink/10 px-5 py-3.5">
-        <h3 className="text-sm font-medium text-ink">{t("事件日志")}</h3>
-      </div>
-      <div className="max-h-[65vh] min-h-[16rem] overflow-y-auto px-5 py-4">
-        <ShopOperationHistory
-          shopId={shopId}
-          shopCode={shopCode}
-          devices={[]}
-          fixedResourceId={device.id}
-          grouped
-          timeZone={timeZone || undefined}
-          compact
-        />
-      </div>
-    </section>
-  );
-}

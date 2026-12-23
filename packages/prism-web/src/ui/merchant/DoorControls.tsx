@@ -1,17 +1,8 @@
 import { DoorManagement } from "./DoorManagement";
 import { useMerchant } from "./shared";
+import { Notice, PaneTitle, Row, SaveBar, Section, Switch, TaskResult, field, plainButton, primaryButton, quietButton } from "./resource/ui";
 import { useCallback, useEffect, useState } from "react";
-import {
-  Battery,
-  BatteryWarning,
-  ChevronDown,
-  KeyRound,
-  Lock,
-  RefreshCw,
-  ShieldCheck,
-  Unlock,
-  Wifi,
-} from "lucide-react";
+import { Battery, BatteryWarning, KeyRound, Lock, RefreshCw } from "lucide-react";
 import {
   Api,
   ApiError,
@@ -22,14 +13,7 @@ import {
   type TTLockRecordView,
 } from "../../api";
 import { useI18n } from "../../i18n";
-import {
-  button,
-  buttonQuiet,
-  date,
-  input,
-  staffMessage,
-  useCopy,
-} from "./shared";
+import { date, staffMessage, useCopy } from "./shared";
 
 const ALL_DAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 const WEEKDAY_LABELS: Readonly<Record<number, string>> = {
@@ -77,6 +61,12 @@ type DoorRecordsPage = {
   total: number;
 };
 
+export type DoorView = "lock" | "hours" | "credentials" | "records";
+
+/**
+ * A TTLock door, one view at a time. It stays mounted from one to the other, so what TTLock was
+ * asked for, and how long until it may be asked again, is kept.
+ */
 export function DoorControls({
   device,
   actionNames,
@@ -85,7 +75,19 @@ export function DoorControls({
   onSendAction,
   onSummaryChange,
   onChanged,
+  view,
+  brief = false,
+  actionError,
+  actionMessage,
+  onRecords,
 }: {
+  view: DoorView;
+  /** Just the lock and its buttons. */
+  brief?: boolean;
+  /** What the last action answered. */
+  actionError: string;
+  actionMessage: string;
+  onRecords: () => void;
   device: Resource;
   actionNames: string[];
   busy: string;
@@ -100,10 +102,13 @@ export function DoorControls({
   const { t } = useI18n();
   const { can } = useMerchant();
   const canManageDoor = can("resources.manage");
+  const canOperate = can("resources.operate");
   const [advancedPassage, setAdvancedPassage] = useState(false);
   const [copyState, copy] = useCopy();
 
   const [configured, setConfigured] = useState(true);
+  // Nothing else is asked of TTLock before it is known that the shop has an account there.
+  const [ready, setReady] = useState(false);
   const [summary, setSummary] = useState<DoorSummary | null>(device.door ?? null);
   const [gateways, setGateways] = useState<TTLockGateway[]>([]);
   const [cloudError, setCloudError] = useState("");
@@ -126,7 +131,6 @@ export function DoorControls({
   const [pmError, setPmError] = useState("");
 
   // Lazy-loaded records
-  const [recordsOpen, setRecordsOpen] = useState(false);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordsError, setRecordsError] = useState("");
   const [recordsPage, setRecordsPage] = useState<DoorRecordsPage | null>(null);
@@ -161,6 +165,7 @@ export function DoorControls({
       .then((res) => {
         if (!active) return;
         setConfigured(res.configured);
+        setReady(true);
         setGateways(res.gateways);
         setCloudError(res.cloudError ?? "");
         applySummary(res.summary);
@@ -231,6 +236,12 @@ export function DoorControls({
     }
   }
 
+  // Read from TTLock when they come into view, once per lock; refreshing is up to whoever looks.
+  const wantRecords = ready && configured && !brief && (view === "lock" || view === "records");
+  useEffect(() => {
+    if (wantRecords && !recordsPage && !recordsError && !recordsLoading) void loadRecords(1);
+  }, [wantRecords, recordsPage, recordsError, recordsLoading]);
+
   async function handleDoorAction(action: string) {
     setRefreshError("");
     const res = await onSendAction(action);
@@ -276,443 +287,177 @@ export function DoorControls({
   const hasTempPwd = actionNames.includes("door.open");
   const hasPassage = actionNames.includes("door.passage_mode");
 
-  const openStateLabel =
-    summary?.openState === "locked"
-      ? t("已上锁")
-      : summary?.openState === "unlocked"
-        ? t("未上锁（开启）")
-        : t("未知");
-
   const onlineGateways = gateways.filter((g) => g.isOnline);
-  const offlineGateways = gateways.filter((g) => !g.isOnline);
 
-  return (
-    <div className="grid gap-3.5">
-      {!configured && (
-        <p className="rounded-lg border border-coral/25 bg-coral/[0.06] px-3 py-2 text-xs text-coral">
-          {t("当前店铺尚未配置 TTLock 账号凭据，请在「设置 → 设备与连接」中完成配置。")}
-        </p>
+  const temporary = tempCode && (
+    <Notice tone="ok" action={<button type="button" className={plainButton} onClick={() => copy(tempCode)}>{t(copyState === "copied" ? "已复制" : "复制")}</button>}>
+      {t("3 分钟临时开门密码")} <span className="select-all font-mono text-lg font-semibold tracking-wider">{tempCode}</span>
+    </Notice>
+  );
+  const problem = !configured
+    ? t("店铺还没有连接 TTLock 账号，请在「设置 → 设备与连接」中连接。")
+    : noGateway
+      ? t("这把锁没有绑定网关，只能生成临时密码。")
+      : remoteDisabledByFeature
+        ? t("这把锁没有开启「远程开锁」，请在通通锁 App 的门锁设置里开启。")
+        : "";
+  const records = (limit?: number) => (
+    <>
+      {recordsError && <Notice tone="bad">{recordsError}</Notice>}
+      {!recordsPage && !recordsError && <p className="rw-note py-3">{t(configured ? "读取中…" : "没有记录")}</p>}
+      {recordsPage && !recordsPage.records.length && <p className="rw-note py-3">{t("近 7 天没有人开锁")}</p>}
+      {recordsPage?.records.slice(0, limit).map((one, index) => (
+        <div key={`${one.recordId ?? "row"}-${one.lockDate}-${index}`} className="rw-row !min-h-[46px]">
+          <div className="min-w-0 flex-1">
+            {one.username || t("未知")}
+            <span className="ml-2.5 text-[13px] text-[var(--admin-muted)]">{one.recordTypeLabel}</span>
+            {!one.success && <span className="ml-2.5 text-[13px] text-[var(--admin-fail)]">{t("失败")}</span>}
+          </div>
+          <span className="shrink-0 text-[13px] tabular-nums text-[var(--admin-muted)]">{date(one.lockAt)}</span>
+        </div>
+      ))}
+    </>
+  );
+
+  if (view === "records") return (
+    <>
+      <PaneTitle title={t("开锁记录")} action={
+        <button type="button" className={plainButton} disabled={recordsLoading || !configured} onClick={() => void loadRecords(recordsPage?.pageNo ?? 1)}>
+          <RefreshCw size={14} className={recordsLoading ? "animate-spin" : ""} aria-hidden="true" />{t("刷新")}
+        </button>
+      }>{recordsPage ? t("近 7 天，共 {count} 条", { count: recordsPage.total }) : t("近 7 天")}</PaneTitle>
+      <div className="mt-4">{records()}</div>
+      {recordsPage && recordsPage.pages > 1 && (
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <button type="button" className={plainButton} disabled={recordsLoading || recordsPage.pageNo <= 1} onClick={() => void loadRecords(recordsPage.pageNo - 1)}>{t("上一页")}</button>
+          <span className="text-[13px] tabular-nums text-[var(--admin-muted)]">{recordsPage.pageNo} / {recordsPage.pages}</span>
+          <button type="button" className={plainButton} disabled={recordsLoading || recordsPage.pageNo >= recordsPage.pages} onClick={() => void loadRecords(recordsPage.pageNo + 1)}>{t("下一页")}</button>
+        </div>
       )}
+    </>
+  );
 
-      {/* Primary Control Actions */}
-      <div className="flex flex-wrap gap-2">
-        {hasUnlock && (
-          <button
-            type="button"
-            className={`${button} min-h-10 flex-1 justify-center`}
-            disabled={disabled || !!busy || gatewayBlocked || remoteDisabledByFeature}
-            title={
-              noGateway
-                ? t("需要已绑定在线网关才能远程开锁")
-                : remoteDisabledByFeature
-                  ? t("请在通通锁 App 门锁设置中开启「远程开锁」")
-                  : undefined
-            }
-            onClick={() => void handleDoorAction("door.unlock")}
-          >
-            <Unlock size={15} aria-hidden="true" />
-            {t(busy === "door.unlock" ? "开锁中…" : "远程开锁")}
-          </button>
-        )}
-        {hasLock && (
-          <button
-            type="button"
-            className={`${button} min-h-10 flex-1 justify-center`}
-            disabled={disabled || !!busy || gatewayBlocked || remoteDisabledByFeature}
-            title={
-              noGateway
-                ? t("需要已绑定在线网关才能远程闭锁")
-                : remoteDisabledByFeature
-                  ? t("请在通通锁 App 门锁设置中开启「远程开锁」")
-                  : undefined
-            }
-            onClick={() => void handleDoorAction("door.lock")}
-          >
-            <Lock size={15} aria-hidden="true" />
-            {t(busy === "door.lock" ? "闭锁中…" : "远程闭锁")}
-          </button>
-        )}
-        {hasTempPwd && (
-          <button
-            type="button"
-            className={`${button} min-h-10 flex-1 justify-center`}
-            disabled={disabled || !!busy || !configured}
-            onClick={() => void handleDoorAction("door.open")}
-          >
-            <KeyRound size={15} aria-hidden="true" />
-            {t(busy === "door.open" ? "生成中…" : "临时密码")}
-          </button>
-        )}
+  if (view === "credentials") return (
+    <>
+      <PaneTitle title={t("密码与卡片")}>{t("长期密码、IC 卡、指纹和门锁自身的设置")}</PaneTitle>
+      <div className="mt-4">
+        <DoorManagement key={device.id} deviceId={device.id} disabled={disabled || !!busy} onChanged={(command) => {
+          if (command === "passage.set") setAdvancedPassage(true);
+          onChanged();
+          if (command === "passage.set" || command.startsWith("lock.") || command.startsWith("setting.")) void handleRefresh("cloud");
+        }} />
       </div>
+    </>
+  );
 
-      {tempCode && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-mint/25 bg-mint/[0.06] px-3 py-2 text-xs">
-          <div className="min-w-0">
-            <span className="text-ink/60">{t("3 分钟临时开门密码")}</span>{" "}
-            <span className="select-all font-mono text-sm font-semibold tracking-wider text-ink">
-              {tempCode}
-            </span>
-          </div>
-          <button
-            type="button"
-            className={`${buttonQuiet} min-h-7 px-2 text-xs`}
-            onClick={() => copy(tempCode)}
-          >
-            {t(copyState === "copied" ? "已复制" : "复制")}
-          </button>
-        </div>
-      )}
-
-      {(noGateway || remoteDisabledByFeature) && configured && (
-        <p className="text-xs text-ink/55">
-          {noGateway
-            ? t("该门锁未绑定网关，仅可生成临时密码；绑定 TTLock 网关后可使用远程开关、锁舌查询及常开模式。")
-            : t("检测到门锁特性未开启「远程开锁」，请在通通锁 App 门锁设置中开启后再试。")}
-        </p>
-      )}
-
-      {/* Status & Cooldown-Guarded Refresh Strip */}
-      <div className="grid gap-2 rounded-xl border border-ink/10 bg-ink/[0.02] p-3 text-xs">
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-ink/60">
-                {summary?.lowBattery ? (
-                  <BatteryWarning size={14} className="text-coral" aria-hidden="true" />
-                ) : (
-                  <Battery size={14} className="text-ink/50" aria-hidden="true" />
-                )}
-                <span>{t("门锁电量")}</span>
-              </div>
-              <div className="mt-0.5 flex items-center gap-1.5">
-                <span className={`font-semibold tabular-nums ${summary?.lowBattery ? "text-coral" : "text-ink"}`}>
-                  {summary?.electricQuantity !== null && summary?.electricQuantity !== undefined
-                    ? `${summary.electricQuantity}%`
-                    : t("未知")}
-                </span>
-                {summary?.lowBattery && (
-                  <span className="rounded-full bg-coral/10 px-1.5 py-0.5 text-[10px] font-medium text-coral">
-                    {t("低电量")}
-                  </span>
-                )}
-              </div>
-              {summary?.electricUpdatedAt && (
-                <div className="mt-0.5 text-[11px] text-ink/45 tabular-nums">
-                  {date(summary.electricUpdatedAt)}
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              className={`${button} min-h-8 shrink-0 px-2.5 text-xs`}
-              disabled={disabled || !!refreshing || !configured || batteryCooldown > 0}
-              onClick={() => void handleRefresh("battery")}
-            >
-              {refreshing === "battery"
-                ? t("读取中…")
-                : batteryCooldown > 0
-                  ? t("{seconds}s 后可测", { seconds: batteryCooldown })
-                  : t("实时读取电量")}
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-ink/60">
-                <ShieldCheck size={14} className="text-ink/50" aria-hidden="true" />
-                <span>{t("锁舌状态")}</span>
-              </div>
-              <div className="mt-0.5 font-semibold text-ink">{openStateLabel}</div>
-              {summary?.openStateUpdatedAt && (
-                <div className="mt-0.5 text-[11px] text-ink/45 tabular-nums">
-                  {date(summary.openStateUpdatedAt)}
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              className={`${button} min-h-8 shrink-0 px-2.5 text-xs`}
-              disabled={disabled || !!refreshing || gatewayBlocked || openStateCooldown > 0}
-              onClick={() => void handleRefresh("open_state")}
-            >
-              {refreshing === "open_state"
-                ? t("查询中…")
-                : openStateCooldown > 0
-                  ? t("{seconds}s 后可查", { seconds: openStateCooldown })
-                  : t("查询锁舌状态")}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink/[0.08] pt-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-ink/60">
-            <Wifi size={13} className="shrink-0" aria-hidden="true" />
-            <span>
-              {summary?.hasGateway === true
-                ? t("已绑定网关")
-                : summary?.hasGateway === false
-                  ? t("未绑定网关")
-                  : t("网关未知")}
-            </span>
-            {gateways.length > 0 && (
-              <span className="truncate text-[11px] text-ink/50">
-                {onlineGateways.length > 0
-                  ? `${onlineGateways.map((g) => g.gatewayName || g.gatewayMac).join("、")} (${t("在线")})`
-                  : `${offlineGateways.map((g) => g.gatewayName || g.gatewayMac).join("、")} (${t("离线")})`}
-              </span>
-            )}
-            {(summary?.modelNum || summary?.firmwareRevision) && (
-              <span className="font-mono text-[11px] text-ink/45">
-                {[summary.modelNum, summary.firmwareRevision].filter(Boolean).join(" · ")}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            className={`${buttonQuiet} min-h-7 shrink-0 px-2 text-xs`}
-            disabled={disabled || !!refreshing || !configured}
-            onClick={() => void handleRefresh("cloud")}
-          >
-            <RefreshCw size={12} className={refreshing === "cloud" ? "animate-spin" : ""} aria-hidden="true" />
-            {t(refreshing === "cloud" ? "同步中…" : "同步云端详情")}
-          </button>
-        </div>
-
-        {(cloudError || refreshError) && (
-          <p role="alert" className="text-xs text-coral">
-            {refreshError || cloudError}
-          </p>
-        )}
-      </div>
-
-      {/* Passage Mode Configuration */}
-      {hasPassage && !advancedPassage && !summary?.passageMode?.advanced && (
-        <div className="grid gap-2.5 rounded-xl border border-ink/10 p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <label className="flex cursor-pointer items-center gap-2.5 font-medium text-ink">
-              <input
-                type="checkbox"
-                role="switch"
-                className="admin-switch"
-                checked={pmEnabled}
-                disabled={disabled || !!busy || gatewayBlocked || passageDisabledByFeature}
-                onChange={(e) => {
-                  setPmEnabled(e.target.checked);
-                  setPmError("");
-                }}
-              />
-              <span>{t("常开模式")}</span>
-            </label>
-            <button
-              type="button"
-              className={`${button} min-h-8 px-3 text-xs`}
-              disabled={disabled || !!busy || gatewayBlocked || passageDisabledByFeature}
-              onClick={() => void savePassageMode()}
-            >
-              {t(busy === "door.passage_mode" ? "保存中…" : "保存常开设置")}
-            </button>
-          </div>
-          {passageDisabledByFeature && (
-            <p className="text-[11px] text-ink/50">{t("当前门锁固件未声明支持常开模式。")}</p>
-          )}
-          {pmEnabled && !passageDisabledByFeature && (
-            <div className="grid gap-2.5 border-t border-ink/[0.08] pt-2.5">
-              <label className="flex cursor-pointer items-center gap-2.5 text-ink/80">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  className="admin-switch"
-                  checked={pmAllDay}
-                  disabled={disabled || !!busy}
-                  onChange={(e) => {
-                    setPmAllDay(e.target.checked);
-                    setPmError("");
-                  }}
-                />
-                <span>{t("全天常开")}</span>
-              </label>
-              {!pmAllDay && (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="grid gap-1 text-[11px] text-ink/60">
-                    {t("开始时间")}
-                    <input
-                      type="time"
-                      className={`${input} min-h-8 px-2 py-1 text-xs`}
-                      value={pmStart}
-                      disabled={disabled || !!busy}
-                      onChange={(e) => {
-                        setPmStart(e.target.value);
-                        setPmError("");
-                      }}
-                    />
-                  </label>
-                  <label className="grid gap-1 text-[11px] text-ink/60">
-                    {t("结束时间")}
-                    <input
-                      type="time"
-                      className={`${input} min-h-8 px-2 py-1 text-xs`}
-                      value={pmEnd}
-                      disabled={disabled || !!busy}
-                      onChange={(e) => {
-                        setPmEnd(e.target.value);
-                        setPmError("");
-                      }}
-                    />
-                  </label>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-1.5">
-                {ALL_DAYS.map((day) => {
-                  const selected = pmDays.includes(day);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      disabled={disabled || !!busy}
-                      onClick={() => {
-                        setPmDays((prev) =>
-                          prev.includes(day)
-                            ? prev.filter((d) => d !== day)
-                            : [...prev, day].sort((a, b) => a - b),
-                        );
-                      }}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                        selected
-                          ? "bg-mint text-white"
-                          : "bg-ink/[0.06] text-ink/65 hover:bg-ink/10"
-                      }`}
-                    >
-                      {t(WEEKDAY_LABELS[day] ?? String(day))}
-                    </button>
-                  );
-                })}
-              </div>
-              {pmError && <p className="text-xs text-coral">{pmError}</p>}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Lazy-Loaded Lock Open Records */}
-      <details
-        open={recordsOpen}
-        onToggle={(e) => {
-          const next = e.currentTarget.open;
-          setRecordsOpen(next);
-          if (next && recordsPage === null && !recordsLoading) {
-            void loadRecords(1);
-          }
-        }}
-        className="rounded-xl border border-ink/10 p-3 text-xs"
-      >
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium text-ink">
-          <span className="flex items-center gap-1.5">
-            <ChevronDown
-              size={14}
-              className={`transition-transform ${recordsOpen ? "rotate-180" : ""}`}
-              aria-hidden="true"
-            />
-            {t("近期开锁记录（近 7 天）")}
-          </span>
-          {recordsPage && (
-            <span className="text-[11px] font-normal tabular-nums text-ink/50">
-              {t("{count} 条", { count: recordsPage.total })}
-            </span>
-          )}
-        </summary>
-
-        <div className="mt-2.5 grid gap-2 border-t border-ink/[0.08] pt-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-ink/50">
-              {t("仅在展开或刷新时从 TTLock 云端读取，不展示键盘密码明文。")}
-            </span>
-            <button
-              type="button"
-              className={`${buttonQuiet} min-h-7 shrink-0 px-2 text-xs`}
-              disabled={recordsLoading || !configured}
-              onClick={() => void loadRecords(recordsPage?.pageNo ?? 1)}
-            >
-              <RefreshCw size={12} className={recordsLoading ? "animate-spin" : ""} aria-hidden="true" />
-              {t(recordsLoading ? "读取中…" : "刷新")}
-            </button>
-          </div>
-
-          {recordsError && <p className="text-xs text-coral">{recordsError}</p>}
-
-          {!recordsLoading && !recordsError && recordsPage && recordsPage.records.length === 0 && (
-            <p className="py-2 text-center text-ink/50">{t("近 7 天暂无开锁记录")}</p>
-          )}
-
-          {recordsPage && recordsPage.records.length > 0 && (
-            <ul className="divide-y divide-ink/[0.08]">
-              {recordsPage.records.map((rec, index) => (
-                <li
-                  key={`${rec.recordId ?? "row"}-${rec.lockDate}-${index}`}
-                  className="flex flex-wrap items-center justify-between gap-2 py-1.5"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium text-ink">{rec.recordTypeLabel}</span>
-                      {rec.username && (
-                        <span className="truncate text-ink/60">· {rec.username}</span>
-                      )}
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                          rec.success
-                            ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
-                            : "bg-coral/10 text-coral"
-                        }`}
-                      >
-                        {t(rec.success ? "成功" : "失败")}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-ink/45 tabular-nums">
-                      {date(rec.lockAt)}
-                    </div>
-                  </div>
-                  {rec.electricQuantity !== null && (
-                    <span className="shrink-0 tabular-nums text-[11px] text-ink/55">
-                      {rec.electricQuantity}%
-                    </span>
+  if (view === "hours") {
+    const advanced = advancedPassage || !!summary?.passageMode?.advanced;
+    const passageOff = disabled || !!busy || gatewayBlocked || passageDisabledByFeature || !hasPassage;
+    const stored = summary?.passageMode;
+    const draft = JSON.stringify([pmEnabled, ...(pmEnabled ? [pmAllDay, ...(pmAllDay ? [] : [pmStart, pmEnd]), pmDays] : [])]);
+    const now = JSON.stringify([stored?.enabled ?? false, ...(stored?.enabled ? [stored.isAllDay, ...(stored.isAllDay ? [] : [minutesToTime(stored.startMinutes, "09:00"), minutesToTime(stored.endMinutes, "22:00")]), stored.weekDays.length ? stored.weekDays : [...ALL_DAYS]] : [])]);
+    return (
+      <>
+        <PaneTitle title={t(advanced ? "常开时段" : stored?.enabled ? "已设置常开" : "常开已关闭")}>{t("在这些时间里，门一直开着，不用开锁。")}</PaneTitle>
+        <div className="mt-4">
+          {advanced ? (
+            <Notice>{t(canManageDoor ? "这把锁设置了多个常开时段或自动开锁，请在「密码与卡片」里查询和修改。" : "这把锁设置了多个常开时段或自动开锁。")}</Notice>
+          ) : (
+            <>
+              <Row label={t("常开")} note={passageDisabledByFeature ? t("这把锁不支持常开。") : gatewayBlocked ? problem : undefined}>
+                <Switch label={t("常开")} checked={pmEnabled} disabled={passageOff} onChange={(on) => { setPmEnabled(on); setPmError(""); }} />
+              </Row>
+              {pmEnabled && !passageDisabledByFeature && (
+                <>
+                  <Row label={t("全天")}>
+                    <Switch label={t("全天")} checked={pmAllDay} disabled={passageOff} onChange={(on) => { setPmAllDay(on); setPmError(""); }} />
+                  </Row>
+                  {!pmAllDay && (
+                    <Row label={t("时间")}>
+                      <input type="time" className={field} aria-label={t("开始时间")} value={pmStart} disabled={passageOff} onChange={(event) => { setPmStart(event.target.value); setPmError(""); }} />
+                      <span aria-hidden="true">–</span>
+                      <input type="time" className={field} aria-label={t("结束时间")} value={pmEnd} disabled={passageOff} onChange={(event) => { setPmEnd(event.target.value); setPmError(""); }} />
+                    </Row>
                   )}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {recordsPage && recordsPage.pages > 1 && (
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <button
-                type="button"
-                className={`${buttonQuiet} min-h-7 px-2 text-xs`}
-                disabled={recordsLoading || recordsPage.pageNo <= 1}
-                onClick={() => void loadRecords(recordsPage.pageNo - 1)}
-              >
-                {t("上一页")}
-              </button>
-              <span className="tabular-nums text-[11px] text-ink/50">
-                {recordsPage.pageNo} / {recordsPage.pages}
-              </span>
-              <button
-                type="button"
-                className={`${buttonQuiet} min-h-7 px-2 text-xs`}
-                disabled={recordsLoading || recordsPage.pageNo >= recordsPage.pages}
-                onClick={() => void loadRecords(recordsPage.pageNo + 1)}
-              >
-                {t("下一页")}
-              </button>
-            </div>
+                  <Row wide label={t("哪几天")}>
+                    <span className="flex flex-wrap gap-1.5">
+                      {ALL_DAYS.map((day) => (
+                        <button key={day} type="button" className="focus-ring rw-chip" aria-pressed={pmDays.includes(day)} disabled={passageOff}
+                          onClick={() => setPmDays((previous) => previous.includes(day) ? previous.filter((one) => one !== day) : [...previous, day].sort((a, b) => a - b))}>
+                          {t(WEEKDAY_LABELS[day]!)}
+                        </button>
+                      ))}
+                    </span>
+                  </Row>
+                </>
+              )}
+              <SaveBar shown={draft !== now} busy={busy === "door.passage_mode"} error={pmError || actionError} problem={passageOff && !busy ? t("现在不能修改") : pmEnabled && !pmDays.length ? t("请至少选择一天") : null}
+                onSave={() => void savePassageMode()} onReset={() => { setPmError(""); applySummary(summary); if (!summary?.passageMode) { setPmEnabled(false); } }} />
+            </>
           )}
         </div>
-      </details>
-      {(advancedPassage || summary?.passageMode?.advanced) && <p className="text-xs text-ink/55">{t("门锁已设置多个常开时段或自动开锁，请在更多远程功能中查询和修改。")}</p>}
-      {canManageDoor && (
-      <DoorManagement key={device.id} deviceId={device.id} disabled={disabled || !!busy} onChanged={(command) => {
-        if (command === "passage.set") setAdvancedPassage(true);
-        onChanged();
-        if (command === "passage.set" || command.startsWith("lock.") || command.startsWith("setting.")) void handleRefresh("cloud");
-      }} />
+      </>
+    );
+  }
+
+  const gatewayText = gateways.length
+    ? onlineGateways.length ? t("网关在线") : t("网关离线")
+    : summary?.hasGateway === true ? t("已绑定网关") : summary?.hasGateway === false ? t("没有网关") : "";
+  const battery = summary?.electricQuantity;
+  return (
+    <>
+      <PaneTitle title={summary?.openState === "locked" ? t("已上锁") : summary?.openState === "unlocked" ? t("没有上锁") : t("锁的状态未知")}>
+        <span className={`inline-flex items-center gap-1.5 ${summary?.lowBattery ? "text-[var(--admin-fail)]" : ""}`}>
+          {summary?.lowBattery ? <BatteryWarning size={17} aria-hidden="true" /> : <Battery size={17} aria-hidden="true" />}
+          {[battery !== null && battery !== undefined ? t("电量 {pct}%", { pct: battery }) : t("电量未知"), gatewayText].filter(Boolean).join("，")}
+        </span>
+      </PaneTitle>
+      {canOperate && (
+        <div className="rw-ops mt-5">
+          {hasUnlock && (
+            <button type="button" className={primaryButton} disabled={disabled || !!busy || gatewayBlocked || remoteDisabledByFeature} onClick={() => void handleDoorAction("door.unlock")}>
+              {t(busy === "door.unlock" ? "开锁中…" : "远程开锁")}
+            </button>
+          )}
+          {hasTempPwd && (
+            <button type="button" className={plainButton} disabled={disabled || !!busy || !configured} onClick={() => void handleDoorAction("door.open")}>
+              <KeyRound size={16} aria-hidden="true" />{t(busy === "door.open" ? "生成中…" : "3 分钟临时密码")}
+            </button>
+          )}
+          {hasLock && (
+            <button type="button" className={plainButton} disabled={disabled || !!busy || gatewayBlocked || remoteDisabledByFeature} onClick={() => void handleDoorAction("door.lock")}>
+              <Lock size={15} aria-hidden="true" />{t(busy === "door.lock" ? "闭锁中…" : "远程闭锁")}
+            </button>
+          )}
+        </div>
       )}
-    </div>
+      <div className="mt-3 grid gap-2.5">
+        {temporary}
+        {problem && <Notice>{problem}</Notice>}
+        <TaskResult error={actionError || refreshError || cloudError} message={tempCode ? "" : actionMessage} />
+      </div>
+      {!brief && (
+        <>
+          <Section title="最近开锁" action={<button type="button" className={quietButton} onClick={onRecords}>{t("全部记录")}</button>}>{records(5)}</Section>
+          <Section title="状态">
+            <Row label={t("锁舌")} note={summary?.openStateUpdatedAt ? t("{time} 读取", { time: date(summary.openStateUpdatedAt) }) : undefined}>
+              <button type="button" className={plainButton} disabled={disabled || !!refreshing || gatewayBlocked || openStateCooldown > 0} onClick={() => void handleRefresh("open_state")}>
+                {refreshing === "open_state" ? t("查询中…") : openStateCooldown > 0 ? t("{seconds} 秒后可查", { seconds: openStateCooldown }) : t("重新查询")}
+              </button>
+            </Row>
+            <Row label={t("电量")} note={summary?.electricUpdatedAt ? t("{time} 读取", { time: date(summary.electricUpdatedAt) }) : undefined}>
+              <button type="button" className={plainButton} disabled={disabled || !!refreshing || !configured || batteryCooldown > 0} onClick={() => void handleRefresh("battery")}>
+                {refreshing === "battery" ? t("读取中…") : batteryCooldown > 0 ? t("{seconds} 秒后可查", { seconds: batteryCooldown }) : t("重新查询")}
+              </button>
+            </Row>
+            <Row label={t("门锁信息")} note={[summary?.modelNum, summary?.firmwareRevision, ...gateways.map((one) => `${one.gatewayName || one.gatewayMac}（${t(one.isOnline ? "在线" : "离线")}）`)].filter(Boolean).join("，") || undefined}>
+              <button type="button" className={plainButton} disabled={disabled || !!refreshing || !configured} onClick={() => void handleRefresh("cloud")}>
+                <RefreshCw size={14} className={refreshing === "cloud" ? "animate-spin" : ""} aria-hidden="true" />{t("同步")}
+              </button>
+            </Row>
+          </Section>
+        </>
+      )}
+    </>
   );
 }

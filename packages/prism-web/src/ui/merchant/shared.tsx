@@ -161,7 +161,7 @@ export function Field({
 }) {
   const { t } = useI18n();
   return (
-    <label className="grid min-w-0 gap-1.5 text-[12.5px] font-medium text-[var(--admin-text-2,rgb(var(--color-ink)/0.8))]">
+    <label className="admin-field grid min-w-0 gap-1.5 text-[12.5px] font-medium text-[var(--admin-text-2,rgb(var(--color-ink)/0.8))]">
       {t(label)}
       {unit ? (
         <span className="relative block [&>input]:pr-16">
@@ -515,11 +515,14 @@ export function ActionForm({
   sticky = false,
   noValidate = false,
   submitDisabled = false,
+  hideSubmit = false,
 }: {
   children: ReactNode;
   submit: (form: FormData) => Promise<unknown>;
   label?: string;
   done: () => void;
+  /** Leaves the button out while there is nothing to save. */
+  hideSubmit?: boolean;
   /** Disable submit when the form has nothing valid to send. */
   submitDisabled?: boolean;
   /**
@@ -574,7 +577,7 @@ export function ActionForm({
             {error}
           </p>
         )}
-        <div
+        {!hideSubmit && <div
           className={
             sticky
               ? "sticky bottom-0 -mx-6 -mb-6 mt-2 border-t border-[var(--admin-outline-soft,rgb(var(--color-ink)/0.1))] bg-panel px-6 py-4"
@@ -589,7 +592,7 @@ export function ActionForm({
             </p>
           )}
           <button className={`${primary} justify-self-start`} disabled={submitDisabled}>{t(busy ? "处理中…" : label)}</button>
-        </div>
+        </div>}
       </fieldset>
     </form>
   );

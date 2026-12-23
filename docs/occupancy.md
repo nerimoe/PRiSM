@@ -84,7 +84,7 @@ HINATA IO 的判断：
 
 - 占用本身没有到期时间；
 - 和所有资源一样，开机、延迟关机只重置关机等待时间，不产生占用；
-- 资源编辑页的「占用时长」显示为「不适用」，下方写明原因。
+- 资源页「名称、计费与占用」里的「占用时长」显示为「不适用」，下方写明原因。
 
 这条规则由能力是否提供 `held()` 决定，不针对麻将单独判断；以后的游戏服务器登录登出也会照此处理。
 
@@ -152,7 +152,7 @@ HINATA IO 的判断：
 | `POST /api/v1/shops/:shopCode/integration/players/by-identity/presence` | 一位玩家：`{inShop, plans, occupying}` |
 | `GET /api/v1/shops/:shopCode/staff/live-players` | 额外带 `roster`，网页「在店」页的「按位置分组」使用它 |
 | `GET /api/v1/merchant/machines/occupancy?shopId=` | 每个可占用资源当前的占用者、人数和容量；资源页的卡片显示这些，点玩家名打开他在「在店」页的详情和账单（`/merchant/:shop/live?player=`）。另带 `powerOffAt`：正在闲置倒计时的设备何时自动关机，卡片上显示为「HH:MM 自动关机（N 分钟后）」，见 [集成与设备](integrations-and-machines.md#闲置自动关机) |
-| `GET /api/v1/merchant/machines/:id/occupancy` | 一个资源的占用记录，最新的在前，可带 `limit`、`before`；资源卡片「操作记录」弹窗（`xl` 宽版双栏）左侧显示占用记录、右侧显示设备操作记录，各带独立滚动区域并按本地日期分组，滚动接近底部时自动按 `before` 懒加载更早记录 |
+| `GET /api/v1/merchant/machines/:id/occupancy` | 一个资源的占用记录，最新的在前，可带 `limit`、`before`；资源页「记录」左侧显示占用记录、右侧显示设备操作记录，各带独立滚动区域并按本地日期分组，滚动接近底部时自动按 `before` 懒加载更早记录 |
 
 Bot 的 `list` 直接按 `roster` 输出，`list <资源或方案>` 只列这一项。
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -33,14 +33,13 @@ import {
 } from "../../api";
 import { useI18n } from "../../i18n";
 import { HostInstallWizard } from "./HostInstallWizard";
-import { HostKioskPanel } from "./HostKioskPanel";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
-type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal" | "kiosk";
+export type HostView = "windows" | "files" | "downloads" | "terminal";
 
 type TencentCaptchaResult = {
   ret: number;
@@ -115,25 +114,36 @@ function formatBytes(bytes: number): string {
 
 
 /**
- * Remote host operations for a resource bound to a PRiSM Launcher node:
- * structured into a persistent status/update bar and three focused tabs
- * (Control & Screen, Files, and PowerShell).
+ * What the PRiSM Launcher does on a machine, one view at a time: Windows itself (connection,
+ * installing, updating, keys, screen, restarting, tasks), its files, downloads and PowerShell.
+ * It stays mounted while other items of the page are open, so an edited file, a command's output
+ * or a running download is still there on coming back.
  */
+const VIEW_TITLES: Record<HostView, string> = { windows: "Windows", files: "文件", downloads: "下载到机台", terminal: "命令行" };
+
 export function HostControls({
   device,
   disabled,
   onChanged,
-  embedded = false,
+  view,
+  onView,
+  install,
+  footer,
 }: {
   device: Resource;
   disabled: boolean;
   onChanged?: () => void;
-  /** True when mounted edge-to-edge inside the multi-pane ResourceActionsModal. */
-  embedded?: boolean;
+  /** Null while something else of the page is shown. */
+  view: HostView | null;
+  onView: (view: HostView) => void;
+  /** Opens the installer flow; a new object opens it again. */
+  install: { step: "choose" | "kiosk" } | null;
+  /** Shown under the Windows view. */
+  footer?: ReactNode;
 }) {
   const { t } = useI18n();
   const { isOwner } = useMerchant();
-  const [tab, setTab] = useState<HostTab>("control");
+  const tab = view;
   const [maintenanceEntry, setMaintenanceEntry] = useState<HTMLSpanElement | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
   /** The installer flow, which takes the place of the tabs while it is open. */
@@ -245,6 +255,9 @@ export function HostControls({
   useEffect(() => {
     if (neverInstalled) setInstalling((open) => open ?? { step: "choose", kiosk: null });
   }, [neverInstalled]);
+  useEffect(() => {
+    if (install) setInstalling({ step: install.step, kiosk: true });
+  }, [install]);
   const refreshStatus = useCallback(() => {
     void loadStatus();
     onChanged?.();
@@ -382,7 +395,7 @@ export function HostControls({
   function openArchiveExtract(filePath: string) {
     setPendingExtractPath(filePath);
     setFilesMounted(true);
-    setTab("files");
+    onView("files");
   }
 
   function openManualUpdatePath(filePath: string) {
@@ -596,24 +609,13 @@ export function HostControls({
         ? Math.min(100, Math.round(((dlTask.completedFiles + dlTask.skippedFiles) / dlTask.totalFiles) * 100))
         : 0;
 
-  const padX = embedded ? "px-5" : "px-4";
-  const bodyPad = embedded ? "p-5 pt-3.5" : "p-4 pt-3.5";
 
   return (
-    <div
-      className={
-        embedded
-          ? "flex min-h-0 min-w-0 flex-1 flex-col"
-          : "flex min-w-0 flex-col rounded-xl border border-ink/10 bg-panel"
-      }
-    >
-      {/* Persistent top status + utility bar */}
-      <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.08] py-3 ${padX}`}>
+    <div className={view ? `rw-host is-${view} flex min-w-0 flex-col gap-4` : "hidden"}>
+      <h2 className="rw-title">{t(VIEW_TITLES[view ?? "windows"])}</h2>
+      {offline && view !== "windows" && <p className="rw-sub !mt-0">{t("机台离线，连上后才能使用。")}</p>}
+      <div className={view === "windows" ? "flex flex-wrap items-center justify-between gap-2" : "hidden"}>
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink">
-            <Monitor size={15} className="text-ink/50" aria-hidden="true" />
-            {t("PRiSM Launcher")}
-          </span>
           {/* The installer flow says for itself where the machine is. */}
           {!installing && (<>
           <span
@@ -675,8 +677,8 @@ export function HostControls({
         </div>
       </div>
 
-      {installing && (
-        <div className={bodyPad}>
+      {installing && view === "windows" && (
+        <div>
           <HostInstallWizard
             key={installing.step}
             machineId={device.id}
@@ -690,19 +692,19 @@ export function HostControls({
           />
         </div>
       )}
-      {!installing && offline && !service?.online && (
-        <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.08] bg-ink/[0.02] py-2.5 text-xs text-ink/65 ${padX}`}>
+      {view === "windows" && !installing && offline && !service?.online && (
+        <div className="rw-notice">
           <span>{t("请确认机台已开机联网。换了机器或重装过系统时，需要重新安装。")}</span>
           <button type="button" className={`${button} min-h-8 text-xs`} disabled={disabled} onClick={() => setInstalling({ step: "choose", kiosk: service ? true : null })}>
             {t("安装到机台")}
           </button>
         </div>
       )}
-      <div className={installing ? "hidden" : "contents"}>
+      <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
       {/* Collapsible update source & manual installation drawer */}
-      {updateOpen && (
-        <div className={`grid gap-3 border-b border-ink/[0.08] bg-ink/[0.02] py-3 ${padX}`}>
+      {updateOpen && view === "windows" && (
+        <div className="grid gap-3">
           <div className="grid gap-3 lg:grid-cols-2">
             <section className="grid content-start gap-2 rounded-xl border border-ink/10 bg-panel p-3">
               <span className="text-xs font-medium text-ink/75">{t("更新下载源")}</span>
@@ -835,113 +837,13 @@ export function HostControls({
         </div>
       )}
 
-      {/* Sub-tab switcher */}
-      <div className={`pt-3 ${padX}`}>
-        <div
-          className="admin-segmented inline-flex flex-wrap items-center"
-          role="tablist"
-          aria-label={t("启动器功能")}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "control"}
-            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-            onClick={() => setTab("control")}
-          >
-            <Gamepad2 size={14} aria-hidden="true" />
-            {t("控制与画面")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "files"}
-            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-            onClick={() => setTab("files")}
-          >
-            <Folder size={14} aria-hidden="true" />
-            {t("文件管理")}
-            {(fileIndicator.dirty || arcActive || arcAwaitingConfirm) && (
-              <span
-                className={`size-1.5 rounded-full ${
-                  arcAwaitingConfirm ? "animate-pulse bg-amber-500" : arcActive ? "animate-pulse bg-sky-500" : "bg-amber-500"
-                }`}
-                aria-label={t(arcAwaitingConfirm ? "待确认放置" : arcActive ? "解包中" : "未保存")}
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "downloads"}
-            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-            onClick={() => setTab("downloads")}
-          >
-            <CloudDownload size={14} aria-hidden="true" />
-            {t("远程下载")}
-            {dlTask && (
-              <span
-                className={`size-1.5 rounded-full ${
-                  dlTask.status === "captcha_required"
-                    ? "animate-pulse bg-amber-500"
-                    : dlTask.status === "downloading"
-                      ? "bg-sky-500"
-                      : dlTask.status === "completed"
-                        ? "bg-mint"
-                        : "bg-coral"
-                }`}
-                aria-hidden="true"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "terminal"}
-            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-            onClick={() => setTab("terminal")}
-          >
-            <Terminal size={14} aria-hidden="true" />
-            {t("PowerShell")}
-            {psResult && (
-              <span
-                className={`size-1.5 rounded-full ${psResult.exitCode === 0 ? "bg-mint" : "bg-coral"}`}
-                aria-hidden="true"
-              />
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "tasks"}
-            className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-            onClick={() => setTab("tasks")}
-          >
-            <ListTodo size={14} aria-hidden="true" />
-            {t("任务中心")}
-          </button>
-          {isOwner && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "kiosk"}
-              className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
-              onClick={() => setTab("kiosk")}
-            >
-              <ShieldCheck size={14} aria-hidden="true" />
-              {t("Kiosk")}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} embedded={embedded} machineId={device.id} visible={tab === "tasks"} disabled={disabled || offline}
-        onDownload={() => { setTab("downloads"); void loadStatus(); }}
-        onArchive={() => { setTab("files"); void loadStatus(); }} />
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline}
+        onDownload={() => { onView("downloads"); void loadStatus(); }}
+        onArchive={() => { onView("files"); void loadStatus(); }} />
 
       {/* Persistent feedback strip */}
       {(error || message) && (
-        <div className={`pt-2.5 ${padX}`}>
+        <div className="order-first">
           {error ? (
             <p role="alert" className="rounded-lg border border-coral/25 bg-coral/[0.06] px-3 py-1.5 text-xs text-coral">
               {error}
@@ -954,32 +856,9 @@ export function HostControls({
         </div>
       )}
 
-      {/* Tab 1: Control & Screen */}
-      {tab === "control" && (
-        <div className={`grid gap-3.5 ${bodyPad}`}>
-          {programs.length > 0 && (
-            <section className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3.5">
-              <span className="text-xs font-medium text-ink/65">{t("切换游戏 / 程序")}</span>
-              <div className="flex flex-wrap gap-2">
-                {programs.map((prog) => {
-                  const active = status?.program === prog.name;
-                  return (
-                    <button
-                      key={prog.name}
-                      type="button"
-                      className={`${active ? primary : button} min-h-9 px-3 text-xs`}
-                      disabled={disabled || offline || !!busy}
-                      onClick={() => void run(`switch:${prog.name}`, { action: "switch", name: prog.name })}
-                    >
-                      <Play size={13} aria-hidden="true" />
-                      {prog.title || prog.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
+      {/* Windows: keys, text, the screen and power */}
+      {tab === "windows" && (
+        <div className="grid gap-3.5">
           <div className="grid gap-3 sm:grid-cols-2">
             <section className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3.5">
               <span className="text-xs font-medium text-ink/65">{t("临时按键")}</span>
@@ -1186,10 +1065,10 @@ export function HostControls({
         </div>
       )}
 
-      {/* Tab 2: File Management (MT-Manager-style dual-pane; kept mounted across tab switches) */}
+      {/* File Management (MT-Manager-style dual-pane; kept mounted across view changes) */}
       {filesMounted && (
         <div
-          className={tab === "files" ? `${bodyPad} flex min-h-0 flex-1 flex-col` : "hidden"}
+          className={tab === "files" ? "flex min-h-[36rem] flex-1 flex-col" : "hidden"}
           aria-hidden={tab !== "files"}
         >
           <HostFileManager
@@ -1215,9 +1094,9 @@ export function HostControls({
         </div>
       )}
 
-      {/* Tab 3: Remote Download (QQ Flash Transfer + HTTPS direct links) */}
+      {/* Remote Download (QQ Flash Transfer + HTTPS direct links) */}
       {tab === "downloads" && (
-        <div className={`grid gap-3 ${bodyPad}`}>
+        <div className="grid gap-3">
           <p className="text-xs text-ink/55">{t("支持 QQ 闪传分享链接与 HTTPS 直链")}</p>
           <textarea
             rows={2}
@@ -1635,16 +1514,9 @@ export function HostControls({
         </div>
       )}
 
-      {/* Works while the Launcher is offline: the background service has its own connection. */}
-      {tab === "kiosk" && isOwner && (
-        <div className={bodyPad}>
-          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} onInstall={(step) => setInstalling({ step, kiosk: true })} onServiceChanged={() => void loadStatus()} />
-        </div>
-      )}
-
-      {/* Tab 4: PowerShell Terminal */}
+      {/* PowerShell Terminal */}
       {tab === "terminal" && (
-        <div className={`grid gap-3 ${bodyPad}`}>
+        <div className="grid gap-3">
           {isOwner && service?.online && (
             <select
               className={`${input} min-h-8 text-xs`}
@@ -1772,6 +1644,7 @@ export function HostControls({
           )}
         </div>
       )}
+      {view === "windows" && <div className="rw-host-footer">{footer}</div>}
       </div>
     </div>
   );

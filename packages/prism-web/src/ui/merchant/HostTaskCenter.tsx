@@ -17,8 +17,8 @@ function bytes(value: number) {
   return `${Math.round(value / 1024)} KB`;
 }
 
-export function HostTaskCenter({ machineId, visible, disabled, embedded = false, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
-  machineId: string; visible: boolean; disabled: boolean; embedded?: boolean; entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void; onArchive?: () => void;
+export function HostTaskCenter({ machineId, visible, disabled, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
+  machineId: string; visible: boolean; disabled: boolean; entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void; onArchive?: () => void;
 }) {
   const { t } = useI18n();
   const samples = useRef(new Map<string, { bytes: number; at: number }>());
@@ -101,7 +101,7 @@ export function HostTaskCenter({ machineId, visible, disabled, embedded = false,
       <Wrench size={13} aria-hidden="true" />{t("进入维护")}
     </button>, entryTarget,
   ) : null;
-  return <>{entry}{(maintenance || visible || error) && <div className={`host-task-center ${embedded ? "px-5" : "px-4"} py-3`}>
+  return <>{entry}{(maintenance || visible || error) && <div className={`host-task-center ${maintenance ? "is-maintaining" : ""}`}>
     {maintenance && <div className={`flex flex-wrap items-center gap-3 rounded-lg px-3 py-2.5 ${maintenance ? "bg-amber-500/[0.07]" : "bg-ink/[0.025]"}`}>
       <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${maintenance ? "text-amber-600 dark:text-amber-400" : "text-ink/45"}`}>
         {maintenance ? <Wrench size={17} aria-hidden="true" /> : <ShieldCheck size={17} aria-hidden="true" />}
