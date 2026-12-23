@@ -11,9 +11,10 @@ import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 import type { HostConfig } from "./capabilities/catalog.js";
 import { playerIdentityGroupIds, groupIdsInPrograms } from "./identity-groups.js";
 import { resolveNodeChannel } from "./nodes.js";
-import { hostConfigOf, type Resource } from "./resource.js";
+import { playing } from "./playing.js";
+import { can, hostConfigOf, type Resource } from "./resource.js";
 
-export type Game = { name: string; title: string; controls: GameControls };
+export type Game = { name: string; title: string; controls: GameControls; /** Whether it takes a coin through the platform. */ coin: boolean };
 
 export type GameState = {
   /** The launcher can be asked to do things now: connected and not in maintenance. */
@@ -28,10 +29,11 @@ export type GameState = {
   others: Game[];
 };
 
-const gameOf = (program: LauncherProgram): Game => ({
+const gameOf = (device: Resource, program: LauncherProgram): Game => ({
   name: program.name,
   title: program.title || program.name,
   controls: program.controls ?? "cabinet",
+  coin: can(playing(device, program.name), "coin"),
 });
 
 const mayStart = (program: LauncherProgram, groups: ReadonlySet<string>) => {
@@ -82,8 +84,8 @@ export async function readGames(input: {
   return {
     ready,
     program,
-    running: listed ? gameOf(listed) : null,
+    running: listed ? gameOf(device, listed) : null,
     runningStartable: !!listed && mayStart(listed, groups),
-    others: ready ? host.programs.filter((one) => one.name !== program && mayStart(one, groups)).map(gameOf) : [],
+    others: ready ? host.programs.filter((one) => one.name !== program && mayStart(one, groups)).map((one) => gameOf(device, one)) : [],
   };
 }

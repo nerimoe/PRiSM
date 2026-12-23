@@ -310,7 +310,7 @@ await client.requestScanByIdentity(
 | `hinata_io` | `transport`（`external`/`embedded`）、`nodeId`（指向 `shop_nodes`）、`channel` | `url`、`password`（仅外部中继） | `aime.scan` | `card.state`、`card.consumed`、`led.set`（不存）；平台从机台账本推出的 `cabinet.coin`、`cabinet.credit`、`cabinet.consumed`、`cabinet.reset` | `link`，平台权威；`cabinet`（最近一次机台账本），外部权威 |
 | `keys` | `buttons`（最多 16 个按钮：键盘 `mode: "keyboard"` 优先 Launcher 回落 HINATA IO，或 `mode: "gpio"` 指向店内任意 IoT 控制器引脚） | — | `key.press` | — | — |
 | `coin` | `keyId`（依赖 `keys` 能力中的按钮）、`cap`、`afterSwipe`、可选硬件回报 `feedbackNodeId` / `feedbackPin` / `feedbackEdge` / `feedbackDebounceMs` / `feedbackSignal` | — | `coin` | `cabinet.coin`、`cabinet.consumed`、`cabinet.activity`（硬件 GPIO 回报） | — |
-| `host` | `nodeId`（指向 `launcher` 节点）、`defaultProgram`、`programs`、可选 `allowedRoots` | — | `host.switch`、`host.key`、`host.text`、`host.screenshot`、`host.log.read`、`host.reboot`、`host.shutdown`、`host.fs.list`、`host.fs.read`、`host.fs.write`、`host.fs.mkdir`、`host.fs.rename`、`host.fs.copy`、`host.fs.delete`、`host.powershell` | — | `link`（平台权威）、`program`（外部权威） |
+| `host` | `nodeId`（指向 `launcher` 节点）、`defaultProgram`、`programs`（每个游戏可带自己的 `coin`，见「一台机台多个游戏」）、可选 `allowedRoots` | — | `host.switch`、`host.key`、`host.text`、`host.screenshot`、`host.log.read`、`host.reboot`、`host.shutdown`、`host.fs.list`、`host.fs.read`、`host.fs.write`、`host.fs.mkdir`、`host.fs.rename`、`host.fs.copy`、`host.fs.delete`、`host.powershell` | — | `link`（平台权威）、`program`（外部权威） |
 | `iot` | `nodeId`（指向 `iot` 节点）、`haWatch`、`ble`（`enabled`、`beaconId`、`txPower`、`rssiThreshold`） | — | — | — | `link`（平台权威） |
 | `door` | `lockId` | — | `door.open` | — | — |
 | `table` | `pricingConfigIds`（最多一个方案）、`startWhen`（资源本身另有 `capacity`） | — | —（上下桌走桌游流程） | — | — |
@@ -473,6 +473,13 @@ TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_conn
 - 推出的事件记为 `hinata_io` 的 `signal`，日志附带 `previousCredit` / `credit` 和 `previousTotalCoin` / `totalCoin`，表示两次采样的读数；同一间隔有多件事时共用这对读数，不代表逐笔瞬时余额。原有投币、扣币、清零事件继续同名播报（没有 `player`：账本说不出是谁投的）；新增 `cabinet.credit` 只用于操作记录，不单独算作游玩活动。账本本身存为设备状态 `cabinet`，不记事件。
 - 令牌直连的 IO（不是端到端加密）发 hello 后，平台接着发 `io.setLiveConfig cabinetMonitor=1`，不用改机器上的配置文件。IO 只记在内存里，每次连接平台都再发一次；旧版 IO 不认识这个方法，游戏没有 `sysfile.dat` 时 IO 不会开始读，这两种都只回一个错误，平台不处理。
 - 后台「操作」面板的 HINATA IO 一栏显示 `GET /api/v1/merchant/machines/:id/cabinet` 的账本；「刷新机台状态」调 `POST …/cabinet/refresh`，平台向 IO 发 JSON-RPC `cabinet.getSnapshot`（5 秒超时），回答按普通快照处理并返回。这是平台第一个发给 IO 的 RPC，`MachineRelay` 按请求 `id` 匹配回答。
+
+**一台机台多个游戏**（`packages/server/src/resources/playing.ts`）：装了启动器的机台会切换游戏，投币规则和账本都属于正在运行的那个游戏。
+
+- **投币规则**：启动器的每个游戏（`host.programs[].coin`）可以单独设 `keyId`、`cap`、`afterSwipe`；不设就沿用机台的 `coin` 能力，`keyId` 为 `null` 表示这个游戏不能投币。`atPlay` 按启动器上报的当前游戏把规则套到资源上，扫码页、Bot、店员投币、自动投币和看板都用它。启动器问不到时，以在线 IO 所属的游戏为准。保存时按机台同样的规则整理：按键必须存在，`cap` 只对直连 IO 有效，`afterSwipe` 需要按键和上限。
+- **账本**：一条 IO 连接属于一个游戏进程。连接后第一次读账本时向启动器问清是哪个游戏，记在连接上；`MachineRelay` 按游戏分别保存上一份账本，只和同一个游戏的比较，切换游戏不会产生投币或清账事件。启动器暂时答不上来时，只在同一条连接内比较，知道是哪个游戏后再并入，不会重复记账。事件带游戏名（`payload.game`），设备状态 `cabinet` 带 `game`。
+- **上限判断**：账本属于别的游戏，或不知道属于谁时，当作读不到，按投币冷却处理。
+- 只有一个游戏或没有启动器的机台不受影响，也不多查一次启动器。
 
 **投币上限**（`coin.cap`，直连机台的设置，「投币」里的「机台投币上限」）：平台投币前读设备状态 `cabinet`，机台里的币 ≥ 上限就拒绝（`COIN_CABINET_FULL`，「达到机台投币上限」），防止先存很多币再结账。放行的投币占用一个 2 秒的设备锁，让下一次投币判断时账本已经反映了这一次，期间的投币按冷却拒绝。没设上限、IO 没上报账本或链路不在线时，按原来的投币冷却处理。扫码页投币、刷卡后自动投币、Bot 和店员的投币都走这一处（`coinGate`）。
 

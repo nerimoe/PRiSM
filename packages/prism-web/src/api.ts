@@ -198,6 +198,8 @@ export type Resource = {
   coinAfterSwipe: boolean;
   /** Most credits a platform coin may leave on the cabinet (direct connection); null for no limit. */
   coinCap?: number | null;
+  /** The limit of the game that runs now. */
+  coinNowCap?: number | null;
   /** What a direct IO last reported: version, reader count, credits on the cabinet. Null for any other device. */
   io?: { version: string | null; readers: number | null; credit: number | null } | null;
   hasHinata: boolean;
@@ -348,6 +350,8 @@ export type ResourceButton =
 /** The cabinet's card and coin, or typing. */
 export type GameControls = "cabinet" | "text";
 export type GameAccess = { mode: "none" } | { mode: "everyone" } | { mode: "groups"; groupIds: string[] };
+export type GameCoin = { keyId: string | null; cap: number | null; afterSwipe: boolean };
+
 export type HostProgram = {
   /** How the platform and the launcher refer to the program. Never typed or shown. */
   name: string;
@@ -358,6 +362,8 @@ export type HostProgram = {
   controls?: GameControls;
   /** Absent is `none`. */
   access?: GameAccess;
+  /** This game's own coin; absent follows the machine's. A null key takes none. */
+  coin?: GameCoin;
   /** Game data pack directories for smart unpack. */
   dataDirs?: string[];
 };

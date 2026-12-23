@@ -74,7 +74,7 @@ export function tileView(
             : false;
   const credit = device.io?.credit;
   const coins = direct && typeof credit === "number"
-    ? { value: credit, cap: device.coinCap ?? null, old: device.relayOnline !== true || powered === false }
+    ? { value: credit, cap: (device.coinNowCap !== undefined ? device.coinNowCap : device.coinCap) ?? null, old: device.relayOnline !== true || powered === false }
     : null;
   const door = !caps.door
     ? null

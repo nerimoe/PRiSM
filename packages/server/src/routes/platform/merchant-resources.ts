@@ -35,6 +35,7 @@ import {
   resourceHasLink,
   type Resource,
 } from "../../resources/resource.js";
+import { playing, settledGameCoins } from "../../resources/playing.js";
 import {
   agentNodeId,
   allocateBeaconId,
@@ -339,7 +340,7 @@ async function liveNodeStatuses(
 }
 
 /** What a direct IO last reported, kept short for the board. Null for an IO that never reported it. */
-export type IoSummary = { version: string | null; readers: number | null; credit: number | null };
+export type IoSummary = { version: string | null; readers: number | null; credit: number | null; game?: string | null };
 
 async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<string, IoSummary>> {
   const summaries = new Map<string, IoSummary>();
@@ -366,6 +367,7 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
     if (row.key === "cabinet" && value && typeof value === "object") {
       const credit = (value as { players?: Array<{ credit?: unknown }> }).players?.[0]?.credit;
       if (typeof credit === "number") summary.credit = credit;
+      summary.game = (value as { game?: string | null }).game ?? null;
     }
   }
   return summaries;
@@ -399,6 +401,11 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
     const liveIo = statuses.hinata.get(device.id);
     const liveHost = statuses.host.get(device.id);
     const liveIot = statuses.iot.get(device.id);
+    const program = liveHost?.online ? liveHost.program : null;
+    const programs = hostConfigOf(device)?.programs ?? [];
+    // What can be done now, and the coin limit that holds, are the running game's.
+    const now = playing(device, programs.length === 1 ? programs[0]!.name : program);
+    const ioNow = io.get(device.id) ?? null;
     const binding = bindings.get(device.id);
     const doorCfg = doorConfigOf(device);
     const rawDoorSummary = doorCfg ? doorSummaries.get(device.id) : undefined;
@@ -407,6 +414,9 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
       : null;
     return {
       ...presented,
+      actions: availableActions(now),
+      coinEnabled: can(now, "coin"),
+      coinNowCap: coinConfigOf(now)?.cap ?? null,
       door,
       resourceGroupId: binding?.groupId ?? DEFAULT_RESOURCE_GROUP_ID,
       pricingConfigOverrideId: binding?.overrideId ?? null,
@@ -421,7 +431,11 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
       iotVersion: liveIot?.version ?? null,
       iotModel: liveIot?.model ?? null,
       botOnline: null as boolean | null,
-      io: io.get(device.id) ?? null,
+      // Credits another game holds are not on the screen now.
+      io: ioNow && {
+        version: ioNow.version, readers: ioNow.readers,
+        credit: ioNow.game && now.playing && ioNow.game !== now.playing ? null : ioNow.credit,
+      },
     };
   }));
 }
@@ -615,7 +629,10 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
   if (!nextHost.success) jsonError(422, "默认程序必须存在于程序列表中且程序名必须唯一", "INVALID_HOST_CONFIG");
   if (!await programGroupsExist(c.env.DB, shopId, nextHost.data.programs)) jsonError(422, "所选身份组不存在", "IDENTITY_GROUP_NOT_FOUND");
   const stored = await storedCapabilities(c.env.DB, shopId, device.id);
-  stored.set("host", { config: nextHost.data, secrets: {}, credentialHash: null });
+  const nextConfig = settledGameCoins(
+    nextHost.data, stored.get("keys")?.config as KeysConfig | undefined, stored.get("hinata_io")?.config as HinataConfig | undefined,
+  );
+  stored.set("host", { config: nextConfig, secrets: {}, credentialHash: null });
   await commitConfig({
     db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "resource.updated", name: device.name, resourceId: device.id,
     effects: await capabilityEffects(c.env.DB, { shopId, deviceId: device.id, resourceName: device.name, next: stored }),
@@ -627,7 +644,7 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
   }
   // The scanned page shows what the launcher's games offer.
   pagesChangedAfter(c, shopId, { device: device.id }, "shop");
-  return c.json({ ok: true, config: nextHost.data });
+  return c.json({ ok: true, config: nextConfig });
 });
 
 merchantResourceRouter.get("/machines/:id/host/download", async (c) => {
@@ -1627,6 +1644,11 @@ async function nextCapabilities(
   } else {
     next.delete("coin");
   }
+
+  const hostNext = next.get("host");
+  if (hostNext) next.set("host", { ...hostNext, config: settledGameCoins(
+    hostNext.config as HostConfig, next.get("keys")?.config as KeysConfig | undefined, next.get("hinata_io")?.config as HinataConfig | undefined,
+  ) });
 
   // --- Validate all referenced IoT nodes & GPIO pin conflicts across `keys` and `coin` ---
   const pinsByNode = new Map<string, number[]>();

@@ -230,7 +230,8 @@ const cabinetParams: Readonly<Record<string, AnnouncementParam>> = {
 
 const cabinetLogDetails = (payload: Record<string, unknown>, extra: string[] = []): string[] => {
   const details = [...extra];
-  const { credit, previousCredit } = payload;
+  const { credit, previousCredit, game } = payload;
+  if (typeof game === "string" && game) details.push(`游戏：${game}`);
   if (typeof credit === "number") {
     details.push(
       typeof previousCredit === "number"

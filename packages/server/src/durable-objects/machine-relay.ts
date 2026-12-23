@@ -7,7 +7,8 @@ import { hinataIo } from "../resources/capabilities/catalog.js";
 import { createRuntimeBus } from "../resources/capabilities/runtime.js";
 import type { AwaitSpec, Awaited } from "../resources/capabilities/bus.js";
 import { cabinetChanges, coinGate, coinLimit, isCabinetBooks, type CabinetBooks } from "../resources/capabilities/cabinet.js";
-import { can, coinConfigOf, hinataConfigOf, loadResource, programLabel } from "../resources/resource.js";
+import { hasSeveralGames, playing, runningGame } from "../resources/playing.js";
+import { can, coinConfigOf, hinataConfigOf, hostConfigOf, loadResource, programLabel } from "../resources/resource.js";
 import { cardRead, pagesChanged, shopHub } from "./shop-hub-client.js";
 import { createCardStore, reportedCard, withoutCardNumber } from "../resources/cards.js";
 import { bindReaderCard, type CardCapture, type CardCaptureResult } from "../resources/card-capture.js";
@@ -51,6 +52,8 @@ const CHANNEL_KEY = "channel";
 const CAPTURE_KEY = "card-capture";
 /** The last readable cabinet books, compared with the next ones. */
 const CABINET_KEY = "cabinet-books";
+/** Books read before it was known whose they are, with the connection they came through. */
+const LOOSE_CABINET_KEY = "cabinet-books?";
 /** The credit last judged against the limit, so a repeated beat costs nothing. */
 const CABINET_JUDGED_KEY = "cabinet-judged";
 /** Whether the cabinet was last at its limit, so pages hear only when that flips. */
@@ -119,6 +122,11 @@ type Attachment = ClientCapabilities & {
   model?: string | null;
   program?: string | null;
   maintenance?: boolean;
+  /**
+   * The game whose IO this is, for as long as it is connected: an IO lives in one
+   * game's process. Null on a machine without several games; absent while not known.
+   */
+  game?: string | null;
 };
 
 const NODE_CALL_TIMEOUT_MS = 35_000;
@@ -319,7 +327,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     }
     const cabinet = parseCabinetSnapshot(answer.result);
     if (!cabinet) return { ok: false, error: "机台不支持读取币数，或未开启 cabinetMonitor" };
-    await this.cabinet(cabinet);
+    await this.cabinet(cabinet, answer.ws);
     return { ok: true, cabinet };
   }
 
@@ -424,7 +432,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     const channel = await this.channel();
     if (!channel?.machineId || channelKind(channel) !== "hinata_io") return;
     try {
-      const device = await loadResource(this.env.DB, channel.shopId, channel.machineId);
+      const device = await this.deviceAtPlay(channel.shopId, channel.machineId);
       const full = !!device && (await coinLimit(this.env.DB, channel.shopId, device)) === "full";
       // Never judged counts as not full: the button starts on, so there is nothing to tell.
       if (((await this.ctx.storage.get(COIN_FULL_KEY)) ?? false) === full) return;
@@ -782,7 +790,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       if (pending) {
         clearTimeout(pending.timer);
         this.rpcs.delete(inbound.id);
-        pending.settle(inbound.error ? { id: inbound.id, error: inbound.error } : { id: inbound.id, result: inbound.result });
+        pending.settle(inbound.error ? { id: inbound.id, error: inbound.error, ws } : { id: inbound.id, result: inbound.result, ws });
       }
       return;
     }
@@ -1038,13 +1046,13 @@ export class MachineRelay extends BaseDurableObject<Env> {
             .catch((error) => log.error(`could not pass machine ${key}'s Home Assistant report to the shop hub`, { shopId: channel.shopId, machineId: key, error }));
         }
       }
-      if (inbound.cabinet) await this.cabinet(inbound.cabinet);
+      if (inbound.cabinet) await this.cabinet(inbound.cabinet, ws);
       if (inbound.readers) await this.readers(inbound.readers);
       return;
     }
 
     if (inbound.kind === "cabinet") {
-      await this.cabinet(inbound.snapshot);
+      await this.cabinet(inbound.snapshot, ws);
       return;
     }
 
@@ -1132,7 +1140,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
    * an IO that does not report them, or a cabinet with no limit, gets none.
    */
   private async coinAfterCard(channel: Channel & { machineId: string }, playerId: string, cardOperation: string | null) {
-    const device = await loadResource(this.env.DB, channel.shopId, channel.machineId);
+    const device = await this.deviceAtPlay(channel.shopId, channel.machineId);
     if (!device || !coinConfigOf(device)?.afterSwipe || !can(device, "coin")) return;
     const operationId = crypto.randomUUID();
     if (await coinGate(this.env.DB, channel.shopId, device, operationId) !== "ok") return;
@@ -1151,31 +1159,86 @@ export class MachineRelay extends BaseDurableObject<Env> {
    * (what the coin limit reads); what changed between two is recorded and told
    * (`cabinet.ts`). A read that failed is stored too, so the board can say so,
    * but is never compared: the next good read is compared with the last good one.
+   *
+   * Every game keeps its own books, so each is compared with its own last read:
+   * going from one game to another is neither coins put in nor books cleared.
    */
-  private async cabinet(snapshot: CabinetSnapshot) {
-    const before = await this.ctx.storage.get<CabinetBooks>(CABINET_KEY);
-    if (isCabinetBooks(snapshot)) await this.ctx.storage.put<CabinetBooks>(CABINET_KEY, snapshot);
+  private async cabinet(snapshot: CabinetSnapshot, ws: WebSocket) {
+    const game = await this.gameOf(ws);
+    const before = await this.lastBooks(game, ws, isCabinetBooks(snapshot) ? snapshot : null);
     const changes = isCabinetBooks(snapshot) && before ? cabinetChanges(before, snapshot) : [];
     await this.record("cabinet", async (bus, channel) => {
       const device = { id: channel.machineId };
-      const { revision: _revision, readAtMs: _read, ...value } = snapshot;
+      const { revision: _revision, readAtMs: _read, ...read } = snapshot;
+      const value = game === null ? read : { ...read, game: game ?? null };
       // The read itself is not news; only what changed between reads is.
       await bus.reportMany([{ device, capability: "hinata_io", key: "cabinet", value, quiet: true }]);
       if (!before || !isCabinetBooks(snapshot) || !changes.length) return;
+      const title = game ? programLabel(await loadResource(this.env.DB, channel.shopId, channel.machineId), game) : null;
       for (const change of changes) {
         await bus.signal({ device, capability: "hinata_io", name: change.type, payload: {
           ...change.detail,
+          ...(title ? { game: title } : {}),
           previousCredit: before.players[0]!.credit,
           previousTotalCoin: before.bookkeeping.totalCoin,
           totalCoin: snapshot.bookkeeping.totalCoin,
         } });
       }
     });
-    const judged = isCabinetBooks(snapshot) ? snapshot.players[0]?.credit ?? null : "unreadable";
+    const judged = `${game ?? ""}:${isCabinetBooks(snapshot) ? snapshot.players[0]?.credit ?? null : "unreadable"}`;
     if ((await this.ctx.storage.get(CABINET_JUDGED_KEY)) !== judged) {
       await this.ctx.storage.put(CABINET_JUDGED_KEY, judged);
       await this.judgeCoinLimit();
     }
+  }
+
+  /**
+   * The game whose process holds this IO: what the launcher runs when first asked.
+   * Null where the machine has no several games to tell apart; undefined while the
+   * launcher cannot say, which is asked again at the next read.
+   */
+  private async gameOf(ws: WebSocket): Promise<string | null | undefined> {
+    const known = (ws.deserializeAttachment() as Attachment | null)?.game;
+    if (known !== undefined) return known;
+    const channel = await this.channel();
+    if (!channel?.machineId) return null;
+    try {
+      const device = await loadResource(this.env.DB, channel.shopId, channel.machineId);
+      if (!device) return undefined;
+      const game = hasSeveralGames(device) ? await runningGame(this.env.DB, this.env, device) ?? undefined : null;
+      if (game !== undefined) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), game } satisfies Attachment);
+      return game;
+    } catch (error) {
+      log.error(`could not tell which game machine ${channel.machineId}'s IO runs in`, { shopId: channel.shopId, machineId: channel.machineId, error });
+      return undefined;
+    }
+  }
+
+  /** The resource as the game of the IO connected last makes it. */
+  private async deviceAtPlay(shopId: string, machineId: string) {
+    const device = await loadResource(this.env.DB, shopId, machineId);
+    if (!device) return null;
+    const ws = this.liveAgents().at(-1);
+    if (!hasSeveralGames(device)) return playing(device, hostConfigOf(device)?.programs[0]?.name ?? null);
+    return playing(device, ws ? await this.gameOf(ws) ?? null : null);
+  }
+
+  /** The last good read of the same game's books, replaced by `next`. */
+  private async lastBooks(game: string | null | undefined, ws: WebSocket, next: CabinetBooks | null): Promise<CabinetBooks | undefined> {
+    const session = (ws.deserializeAttachment() as Attachment | null)?.session ?? "";
+    const loose = await this.ctx.storage.get<{ session: string; books: CabinetBooks }>(LOOSE_CABINET_KEY);
+    const mine = loose?.session === session ? loose.books : undefined;
+    // Not known whose: only reads of one connection can be compared.
+    if (game === undefined) {
+      if (next) await this.ctx.storage.put(LOOSE_CABINET_KEY, { session, books: next });
+      return mine;
+    }
+    const key = game === null ? CABINET_KEY : `${CABINET_KEY}:${game}`;
+    // What this connection read before its game was known has been told already.
+    const before = mine ?? await this.ctx.storage.get<CabinetBooks>(key);
+    if (next) await this.ctx.storage.put<CabinetBooks>(key, next);
+    if (mine) await this.ctx.storage.delete(LOOSE_CABINET_KEY);
+    return before;
   }
 
   private ioVersion(version: string) {

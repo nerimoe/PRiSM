@@ -49,6 +49,8 @@ export type Resource = {
   /** How long someone counts as on it after the last sign of them. */
   occupancyMinutes: number;
   capabilities: ReadonlyMap<CapabilityId, BoundCapability>;
+  /** Set on a resource taken as its running game makes it (`playing.ts`): the game, or null when unknown. */
+  playing?: string | null;
 };
 
 type ResourceRow = {

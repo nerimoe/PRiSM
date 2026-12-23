@@ -5150,5 +5150,7 @@
   "在机台上用管理员账号打开 PowerShell，粘贴执行：": "On the machine, open PowerShell with an administrator account, then paste and run:",
   "会自动下载并安装，弹出权限确认时点「是」。过程中会让你设置维护口令，用于以后远程执行系统命令，可以直接按回车跳过。": "It downloads and installs everything. Choose Yes when Windows asks for permission. You will be asked for a maintenance passphrase, used later to run system commands remotely. Press Enter to skip it.",
   "会自动下载并安装，弹出权限确认时点「是」。装完后重新登录机台，启动器就会运行。": "It downloads and installs everything. Choose Yes when Windows asks for permission. Sign in to the machine again afterwards and the launcher starts.",
-  "请尽快执行：以前安装的启动器断开后，将不能再连接平台。游戏列表等设置保存在平台上，装好后会自动恢复。": "Run it soon: once the launcher installed earlier disconnects, it can no longer reach the platform. The game list and other settings are kept on the platform and come back after installing."
+  "请尽快执行：以前安装的启动器断开后，将不能再连接平台。游戏列表等设置保存在平台上，装好后会自动恢复。": "Run it soon: once the launcher installed earlier disconnects, it can no longer reach the platform. The game list and other settings are kept on the platform and come back after installing.",
+  "跟随机台设置": "Same as the machine",
+  "不能投币": "No coins"
 }

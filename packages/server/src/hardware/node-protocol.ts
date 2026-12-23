@@ -146,6 +146,15 @@ export const gameAccessSchema = z.discriminatedUnion("mode", [
 ]);
 export type GameAccess = z.infer<typeof gameAccessSchema>;
 
+/** A game's coin. `keyId` is one of the resource's `keys`; null is a game that takes none. */
+export const gameCoinSchema = z.object({
+  keyId: z.string().min(1).max(40).nullable(),
+  /** The most credits a coin through the platform may leave in this game; null for no limit. */
+  cap: z.number().int().min(1).max(99).nullable().default(null),
+  /** A coin for the player whose card the game just took. */
+  afterSwipe: z.boolean().default(false),
+});
+
 export const launcherProgramSchema = z.object({
   /** How the platform and the launcher refer to the program. Nobody is shown it. */
   name: programNameSchema,
@@ -156,6 +165,8 @@ export const launcherProgramSchema = z.object({
   controls: gameControlsSchema.optional(),
   /** Absent is `none`. */
   access: gameAccessSchema.optional(),
+  /** How this game takes a coin. Absent is the machine's own coin settings. */
+  coin: gameCoinSchema.optional(),
   /** Game data pack directories (each holds folders with DataConfig.xml or data.conf). */
   dataDirs: z.array(launcherRootSchema).max(16).optional(),
 });

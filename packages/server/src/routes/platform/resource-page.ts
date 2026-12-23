@@ -21,8 +21,9 @@ import { coinLimit, ioConnected } from "../../resources/capabilities/cabinet.js"
 import { readDeviceState } from "../../resources/capabilities/device-state.js";
 import type { Page } from "@prism/page-protocol";
 import { pageCode, renderPage } from "../../resources/page.js";
-import { hinataConfigOf, loadResource, publicCapabilities } from "../../resources/resource.js";
+import { can, hinataConfigOf, loadResource, publicCapabilities } from "../../resources/resource.js";
 import { activePlayerId, playerLauncherOf, readGames } from "../../resources/games.js";
+import { atPlay } from "../../resources/playing.js";
 import { isLocationCheckRequired, parseShopLocationSettings, resolveEffectiveLocationPolicy } from "../../resources/location.js";
 import { listShopBeacons } from "../../resources/nodes.js";
 import { tableState } from "./table.js";
@@ -46,13 +47,16 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
   return withReadScope(async () => {
     const shopId = machine.shop_id;
     const device = await loadResource(c.env.DB, shopId, machine.id);
-    const capabilities = device ? publicCapabilities(device) : NO_CAPABILITIES;
+    let capabilities = device ? publicCapabilities(device) : NO_CAPABILITIES;
     const io = device ? hinataConfigOf(device) : null;
     const user = optionalUser(c);
     const launcher = playerLauncherOf(device);
     const needsPlayer = !!user && (Object.values(capabilities).some(Boolean) || !!machine.billed || !!launcher);
     const gated = needsPlayer ? await readGate(c, machine, device) : null;
     const ready = gated?.gate === "ready";
+    // What a coin is depends on the game that runs; nobody is shown one before they are in.
+    const running = ready && device ? await atPlay(c.env.DB, c.env, device) : device;
+    if (running) capabilities = { ...capabilities, coin: can(running, "coin") };
     const state = ready && device && (capabilities.power || capabilities.climate)
       ? await readDeviceState({ db: c.env.DB, env: c.env, shopId }, device)
       : null;
@@ -66,7 +70,7 @@ export function readPage(c: C, machine: ScannedResource): Promise<Page> {
         ? activePlayerId(c.env.DB, shopId, user.id).then((playerId) =>
             readGames({ db: c.env.DB, env: c.env, shopId, device, host: launcher, playerId }))
         : null,
-      coinButton ? coinLimit(c.env.DB, shopId, device) : null,
+      coinButton ? coinLimit(c.env.DB, shopId, running!) : null,
       ready && device && capabilities.table ? tableState(c, machine, undefined, device) : null,
       user
         ? c.env.DB.prepare(

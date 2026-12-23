@@ -39,6 +39,7 @@ export const capabilityShapes = {
       each: {
         name: show, path: show, title: show, controls: show,
         access: { log: "show", fields: { mode: show, groupIds: show } },
+        coin: { log: "show", fields: { keyId: show, cap: show, afterSwipe: show } },
         dataDirs: show,
       },
     },

@@ -20,6 +20,7 @@ import { claimCoin } from "../../resources/capabilities/cabinet.js";
 import { logger } from "../../log.js";
 import { programNameSchema } from "../../hardware/node-protocol.js";
 import { activePlayerId, playerLauncherOf, readGames } from "../../resources/games.js";
+import { atPlay } from "../../resources/playing.js";
 import { accountPlayerId } from "../../resources/account-profiles.js";
 
 const log = logger("devices");
@@ -219,7 +220,8 @@ async function performResourceAction(
   const game = isGameAction(body.action);
   // Staff control the launcher through its own commands.
   if (game && staff) jsonError(400, "请用启动器操作", "DEVICE_ACTION_UNSUPPORTED");
-  const device = await loadResource(c.env.DB, shop.id, machine.id);
+  const stored = await loadResource(c.env.DB, shop.id, machine.id);
+  const device = stored && action === "coin" ? await atPlay(c.env.DB, c.env, stored) : stored;
   if (!device || !can(device, action))
     jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");
   // The launcher's commands are staff's. A player's game action carries one out only

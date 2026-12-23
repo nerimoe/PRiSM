@@ -34,7 +34,7 @@ export function typingBlocks(input: PageInput, t: Translate): PageBlock[] {
 
 const abilities = (game: Game, input: PageInput, t: Translate) => (game.controls === "text"
   ? [t("文字输入")]
-  : [input.capabilities.card ? t("刷卡") : null, input.capabilities.coin ? t("投币") : null]
+  : [input.capabilities.card ? t("刷卡") : null, game.coin ? t("投币") : null]
 ).filter(Boolean).join(" · ");
 
 /**
