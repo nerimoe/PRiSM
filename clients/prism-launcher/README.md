@@ -79,7 +79,7 @@ Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连�
 3. 选择普通机台或 kiosk 机台（后者只有店铺负责人可以安装），把生成的**一行命令**粘贴到机台的 PowerShell 中执行（需要管理员账号，未提权时会弹出权限确认）。kiosk 机台会在这时询问维护口令，留空则不开放 SYSTEM 命令。
 4. 网页在机台连接后自动继续。普通机台重新登录后完成；kiosk 机台选择登录账号、确认允许的程序，点「写入并重启机台」，重启后 Launcher 与 Agent 都重新连接即完成。重启后配置被自动撤销时，流程退回设置这一步并说明原因。
 
-命令形如 `$PrismLauncher='…'; $PrismAgent='…'; irm https://<平台>/node/setup.ps1 | iex`：平台的脚本下载 `prism-setup.exe`（由平台中转，机台无需直连 GitHub）并带参数运行。令牌只在变量里，不出现在网址中；命令只显示一次。以前签发过 Launcher 令牌的机台默认沿用原令牌，正在运行的 Launcher 不受影响；机台重装过系统时选择「没有，或已经重装过系统」重新签发。不能联网下载时，可从 Release 取得 `prism-setup.exe` 拷到机台双击运行，它会逐项询问。
+命令形如 `$PrismLauncher='…'; $PrismAgent='…'; irm https://<平台>/node/setup.ps1 | iex`：平台的脚本下载 `prism-setup.exe`（由平台中转，机台无需直连 GitHub）并带参数运行。令牌只在变量里，不出现在网址中；命令只显示一次。每次安装都签发新令牌，不管机台以前装在哪里；旧的 Launcher 断开后不能再连接平台，因此生成命令后应尽快执行。不能联网下载时，可从 Release 取得 `prism-setup.exe` 拷到机台双击运行，它会逐项询问。
 
 已有的 `launcher.json` 会自动沿用（依次查找安装目录、正在运行的 Launcher 所在目录，或用 `--import <路径>` 指定），旧目录不会被删除。Agent 的平台地址只取自命令行、管理员输入或已有的 `agent.json`，不采用 kiosk 账号可能改过的文件。
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, Lock, Monitor } from "lucide-react";
-import { Api, type HostInstall, type HostProgram, type HostStatus, type KioskAccount, type KioskState } from "../../api";
+import { Api, type HostInstall, type HostProgram, type KioskAccount, type KioskState } from "../../api";
 import { useI18n } from "../../i18n";
 import { CopyButton } from "./CopyButton";
 import { missingPrograms } from "./kiosk-programs";
@@ -16,12 +16,11 @@ const POLL_MS = 3000;
  * The Launcher and the kiosk background service are installed together; which of
  * them does what is not something the person installing has to know.
  */
-export function HostInstallWizard({ machineId, machineName, hasLauncherToken, status, programs, start, disabled, onClose, onChanged }: {
+export function HostInstallWizard({ machineId, machineName, hasLauncherToken, programs, start, disabled, onClose, onChanged }: {
   machineId: string;
   machineName: string;
-  /** Someone issued this machine's Launcher a token before, so it may be installed already. */
+  /** Installed before, so issuing a command cuts the earlier install off. */
   hasLauncherToken: boolean;
-  status: HostStatus | null;
   programs: readonly HostProgram[];
   start: { step: "choose" | "kiosk"; kiosk: boolean | null };
   disabled: boolean;
@@ -33,8 +32,6 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
   const { isOwner } = useMerchant();
   const [step, setStep] = useState<InstallStep>(start.step);
   const [kiosk, setKiosk] = useState<boolean | null>(start.step === "kiosk" ? true : start.kiosk);
-  /** Whether the machine still has its Launcher configuration; asked only when that is not certain. */
-  const [keep, setKeep] = useState<boolean | null>(!hasLauncherToken ? false : status?.online ? true : null);
   const [install, setInstall] = useState<HostInstall | null>(null);
   const [state, setState] = useState<KioskState | null>(null);
   const [accounts, setAccounts] = useState<KioskAccount[]>([]);
@@ -128,7 +125,7 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
 
   const issue = () => attempt(async () => {
     await remember();
-    setInstall(await Api.hostInstall(machineId, { kiosk: kiosk === true, reissueLauncher: hasLauncherToken && keep === false }));
+    setInstall(await Api.hostInstall(machineId, { kiosk: kiosk === true }));
     setStep("run");
   });
 
@@ -211,14 +208,7 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
             {option(false, Monitor, "普通机台", "Windows 桌面照常使用。登录后自动运行启动器。")}
             {option(true, Lock, "kiosk 机台", "玩家只能使用允许的程序，插上键盘鼠标也打不开别的。允许哪些程序在网页上管理。", !isOwner)}
           </div>
-          {hasLauncherToken && kiosk !== null && !status?.online && (
-            <fieldset className="grid gap-2 text-sm">
-              <legend className="mb-1 text-xs text-ink/60">{t("这台机器以前装过启动器吗？")}</legend>
-              <label className="flex items-center gap-2"><input type="radio" name="keep" checked={keep === true} onChange={() => setKeep(true)} />{t("装过，沿用原来的设置")}</label>
-              <label className="flex items-center gap-2"><input type="radio" name="keep" checked={keep === false} onChange={() => setKeep(false)} />{t("没有，或已经重装过系统")}</label>
-            </fieldset>
-          )}
-          <button type="button" className={`${primary} justify-self-start`} disabled={disabled || busy || kiosk === null || keep === null} onClick={() => void issue()}>
+          <button type="button" className={`${primary} justify-self-start`} disabled={disabled || busy || kiosk === null} onClick={() => void issue()}>
             {t("生成安装命令")}
           </button>
         </>
@@ -236,6 +226,11 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
               ? "会自动下载并安装，弹出权限确认时点「是」。过程中会让你设置维护口令，用于以后远程执行系统命令，可以直接按回车跳过。"
               : "会自动下载并安装，弹出权限确认时点「是」。装完后重新登录机台，启动器就会运行。")}</p>
           </div>
+          {hasLauncherToken && (
+            <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs leading-relaxed">
+              {t("请尽快执行：以前安装的启动器断开后，将不能再连接平台。游戏列表等设置保存在平台上，装好后会自动恢复。")}
+            </p>
+          )}
           {waiting("等待机台连接，装好后会自动进入下一步")}
           <button type="button" className={`${buttonQuiet} min-h-8 justify-self-start text-xs`} onClick={() => setStep("choose")}>{t("返回上一步")}</button>
         </>

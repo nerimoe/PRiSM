@@ -437,7 +437,7 @@ export type HostPowerShellResult = {
   stderrTruncated?: boolean;
 };
 
-export type HostInstall = { wsUrl: string; launcherToken: string | null; agentToken: string | null };
+export type HostInstall = { wsUrl: string; launcherToken: string; agentToken: string | null };
 
 export type AgentStatus = { provisioned: boolean; online: boolean; version: string | null };
 
@@ -1279,8 +1279,8 @@ export const Api = {
     ),
   agentStatus: (machineId: string) =>
     api<AgentStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`),
-  /** Everything the installer needs, once. A Launcher that keeps its token gets null. */
-  hostInstall: (machineId: string, input: { kiosk: boolean; reissueLauncher: boolean }) =>
+  /** Everything the installer needs, once. Replaces the tokens of an earlier install. */
+  hostInstall: (machineId: string, input: { kiosk: boolean }) =>
     api<HostInstall>(
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/install`,
       { method: "POST", body: JSON.stringify(input) },
