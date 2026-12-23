@@ -682,7 +682,6 @@ export function HostControls({
             machineId={device.id}
             machineName={device.name}
             hasLauncherToken={!!device.hasHostToken}
-            status={status}
             programs={programs}
             start={installing}
             disabled={disabled}

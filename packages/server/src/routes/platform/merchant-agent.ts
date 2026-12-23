@@ -54,25 +54,24 @@ merchantAgentRouter.get("/machines/:id/agent", async (c) => {
 /**
  * What the installer needs to set this machine up, as one command.
  *
- * A Launcher that already has a token keeps it, so the machine stays usable until the
- * installer runs; `reissueLauncher` is for a machine that has lost its configuration.
+ * Every install gets new tokens: whether the machine still has its old ones, and where,
+ * cannot be known from here. A Launcher that is connected stays so until it reconnects.
  */
 merchantAgentRouter.post("/machines/:id/install", async (c) => {
-  const parsed = z.object({ kiosk: z.boolean(), reissueLauncher: z.boolean().default(false) })
-    .safeParse(await c.req.json().catch(() => null));
+  const parsed = z.object({ kiosk: z.boolean() }).safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) jsonError(422, "安装参数无效", "INVALID_INSTALL");
-  const { kiosk, reissueLauncher } = parsed.data;
+  const { kiosk } = parsed.data;
   const { user, shopId, device, host } = await hostOf(c, kiosk);
   const launcher = await getNode(c.env.DB, shopId, host.nodeId);
-  const launcherToken = !launcher?.hasToken || reissueLauncher ? mintNodeToken("launcher") : null;
+  const launcherToken = mintNodeToken("launcher");
   const agentToken = kiosk ? mintNodeToken("agent") : null;
   await commitConfig({
     db: c.env.DB, env: c.env, shopId, editor: user, event: "resource.updated", name: device.name, resourceId: device.id,
     effects: [
-      launcherToken ? await launcherNodeSyncEffect(c.env.DB, {
+      await launcherNodeSyncEffect(c.env.DB, {
         shopId, machineName: device.name, machineEnabled: true, nodeId: host.nodeId,
         channel: launcher?.channel ?? mintNodeChannel("launcher"), credentialHash: await hashNodeToken(launcherToken),
-      }) : null,
+      }),
       agentToken ? await agentNodeEffect(c.env.DB, {
         shopId, machineId: device.id, machineName: device.name, credentialHash: await hashNodeToken(agentToken),
       }) : null,

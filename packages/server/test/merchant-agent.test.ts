@@ -107,7 +107,7 @@ function fixture() {
 const agentOf = ({ body }: { body: any }) => ({ token: body.agentToken as string, wsUrl: body.wsUrl as string });
 
 describe("installing a machine", () => {
-  it("gives a new machine both tokens in one answer and keeps the Launcher's afterwards", async () => {
+  it("gives a machine new tokens in one answer every time", async () => {
     const f = fixture();
     const install = async (body: unknown) => (await f.request("POST", "/machines/pc-1/install", body)).body;
     const connect = async (token: string) => {
@@ -119,12 +119,11 @@ describe("installing a machine", () => {
     const first = await install({ kiosk: true });
     expect([await connect(first.launcherToken), await connect(first.agentToken)]).toEqual(["launcher", "agent"]);
 
+    // Installing again replaces both; an ordinary machine needs only the Launcher's.
     const again = await install({ kiosk: true });
-    expect(again.launcherToken).toBeNull();
-    expect(await connect(first.launcherToken)).toBe("launcher");
-    const lost = await install({ kiosk: false, reissueLauncher: true });
-    expect(lost.agentToken).toBeNull();
-    expect([await connect(first.launcherToken), await connect(lost.launcherToken)]).toEqual(["rejected", "launcher"]);
+    expect([await connect(first.launcherToken), await connect(first.agentToken)]).toEqual(["rejected", "rejected"]);
+    expect([await connect(again.launcherToken), await connect(again.agentToken)]).toEqual(["launcher", "agent"]);
+    expect((await install({ kiosk: false })).agentToken).toBeNull();
 
     f.as("mgr-1");
     expect((await f.request("POST", "/machines/pc-1/install", { kiosk: false })).status).toBe(201);
