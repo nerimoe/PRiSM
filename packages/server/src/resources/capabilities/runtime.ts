@@ -19,6 +19,7 @@ import { TTLockApiError, type TTLockClient, type TTLockPassageModeConfig } from 
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import { createDeviceBus, type ActionRunner, type PerformInput, type PerformResult, type RunOutcome } from "./bus.js";
 import { ioCanPress, type ResourceButton } from "./catalog.js";
+import { atPlay } from "../playing.js";
 import { coinKeyOf, doorConfigOf, hinataConfigOf, hostConfigOf, programLabel, keysConfigOf, readSecret } from "../resource.js";
 import { isRecord } from "../../hardware/aimeio-relay.js";
 import { agentNodeId, resolveNodeChannel } from "../nodes.js";
@@ -248,7 +249,7 @@ const countOf = (payload: Record<string, unknown>) => typeof payload.count === "
 /** A coin, triggered through the button selected by this resource's `coin` capability. */
 function coinRunner(runtime: DeviceRuntime): ActionRunner {
   return async ({ device, operationId, payload }) => {
-    const button = coinKeyOf(device);
+    const button = coinKeyOf(await atPlay(runtime.db, runtime.env, device));
     if (!button) return { outcome: "failed", message: "投币按键不存在" };
     return pressButton(runtime, device, operationId, button, countOf(payload));
   };

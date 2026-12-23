@@ -1,20 +1,25 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Check, ChevronDown, FolderOpen, Plus, Trash2, X } from "lucide-react";
-import type { GameAccess, GameControls, HostProgram } from "../../api";
+import type { GameAccess, GameCoin, GameControls, HostProgram } from "../../api";
 import { useI18n } from "../../i18n";
 import type { IdentityGroup } from "./IdentityGroups";
 import { Field, button, buttonQuiet, input, useMerchant, useResource } from "./shared";
 
 const CONTROLS: Array<[GameControls, string]> = [["cabinet", "刷卡投币"], ["text", "文字输入"]];
+const COIN: Array<["machine" | "own", string]> = [["machine", "跟随机台设置"], ["own", "单独设置"]];
 const ACCESS: Array<[GameAccess["mode"], string]> = [["none", "不开放"], ["everyone", "所有玩家"], ["groups", "指定身份组"]];
 
 /**
  * The launcher's program list. Each reads as one line until opened: a shop has
  * many games and changes one at a time.
  */
-export function GamePrograms({ programs, onChange, onRemoved }: {
+/** What a game's own coin can be made of: the machine's named keys, and whether its credits can be read. */
+export type CoinSources = { keys: { id: string; name: string }[]; direct: boolean };
+
+export function GamePrograms({ programs, coins, onChange, onRemoved }: {
   programs: HostProgram[];
+  coins: CoinSources;
   onChange: (next: HostProgram[]) => void;
   /** The default program refers to one by its identifier. */
   onRemoved: (name: string) => void;
@@ -45,6 +50,7 @@ export function GamePrograms({ programs, onChange, onRemoved }: {
                 <Editor
                   program={program}
                   groups={groups}
+                  coins={coins}
                   onChange={(next) => onChange(programs.map((one, at) => (at === index ? next : one)))}
                   onRemove={() => {
                     onRemoved(program.name);
@@ -57,6 +63,38 @@ export function GamePrograms({ programs, onChange, onRemoved }: {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+/** Same rules as the machine's coin: the limit and the automatic coin need an IO that reports the credits. */
+function OwnCoin({ coin, coins, onChange }: { coin: GameCoin; coins: CoinSources; onChange: (next: GameCoin) => void }) {
+  const { t } = useI18n();
+  const limited = coins.direct && !!coin.keyId;
+  return (
+    <div className="grid gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="投币按键">
+          <select className={input} value={coin.keyId ?? ""} onChange={(event) => onChange({ ...coin, keyId: event.target.value || null })}>
+            <option value="">{t("不能投币")}</option>
+            {coins.keys.map((key) => <option key={key.id} value={key.id}>{key.name}</option>)}
+          </select>
+        </Field>
+        <Field label="机台投币上限">
+          <input className={input} type="number" min="1" max="99" placeholder={t("不限制")} disabled={!limited}
+            value={limited ? coin.cap ?? "" : ""}
+            onChange={(event) => {
+              const cap = Math.trunc(Number(event.target.value));
+              onChange({ ...coin, cap: cap >= 1 && cap <= 99 ? cap : null });
+            }} />
+        </Field>
+      </div>
+      <label className="flex items-center justify-between gap-3 text-sm">
+        <span>{t("自动投币：游戏取走玩家的卡后自动投一枚币")}</span>
+        <input type="checkbox" role="switch" className="admin-switch" disabled={!limited || coin.cap === null}
+          checked={limited && coin.cap !== null && coin.afterSwipe}
+          onChange={(event) => onChange({ ...coin, afterSwipe: event.target.checked })} />
+      </label>
     </div>
   );
 }
@@ -94,8 +132,8 @@ function Summary({ program, groups, open, toggle }: {
   );
 }
 
-function Editor({ program, groups, onChange, onRemove }: {
-  program: HostProgram; groups: IdentityGroup[] | undefined; onChange: (next: HostProgram) => void; onRemove: () => void;
+function Editor({ program, groups, coins, onChange, onRemove }: {
+  program: HostProgram; groups: IdentityGroup[] | undefined; coins: CoinSources; onChange: (next: HostProgram) => void; onRemove: () => void;
 }) {
   const { t } = useI18n();
   const { shopCode } = useMerchant();
@@ -189,6 +227,14 @@ function Editor({ program, groups, onChange, onRemove }: {
       <Choice label="运行时玩家页面">
         <Segments options={CONTROLS} value={controls} onChange={(next) => onChange({ ...program, controls: next })} />
       </Choice>
+
+      {controls === "cabinet" && coins.keys.length > 0 && (
+        <Choice label="投币">
+          <Segments options={COIN} value={program.coin ? "own" : "machine"}
+            onChange={(mode) => onChange({ ...program, coin: mode === "own" ? { keyId: coins.keys[0]!.id, cap: null, afterSwipe: false } : undefined })} />
+          {program.coin && <OwnCoin coin={program.coin} coins={coins} onChange={(coin) => onChange({ ...program, coin })} />}
+        </Choice>
+      )}
 
       <button type="button" className={`${buttonQuiet} -ml-2 min-h-9 justify-self-start px-2 text-xs !text-coral`} onClick={onRemove}>
         <Trash2 size={14} aria-hidden="true" />

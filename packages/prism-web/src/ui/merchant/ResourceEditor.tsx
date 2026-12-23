@@ -1523,6 +1523,10 @@ export function ResourceEditor({
             <div className="bill-entry !mb-0 grid gap-3">
               <GamePrograms
                 programs={hostPrograms}
+                coins={{
+                  keys: caps.keys ? buttons.filter((one) => one.name.trim()).map(({ id, name }) => ({ id, name })) : [],
+                  direct: caps.hinata_io && embedded,
+                }}
                 onChange={setHostPrograms}
                 onRemoved={(name) => {
                   if (hostDefaultProgram === name) setHostDefaultProgram("");
