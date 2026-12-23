@@ -18,12 +18,12 @@ type LauncherManifest = {
   signature?: string;
 };
 
-function defaultCache(): Cache | null {
+export function defaultCache(): Cache | null {
   const storage = (globalThis as { caches?: CfCacheStorage }).caches;
   return storage?.default ?? null;
 }
 
-function putInCache(c: Context<AppBindings>, key: Request, response: Response): void {
+export function putInCache(c: Context<AppBindings>, key: Request, response: Response): void {
   const cache = defaultCache();
   if (!cache) return;
   const task = cache.put(key, response).catch(() => undefined);
@@ -52,6 +52,11 @@ function applyMirrorPrefix(githubUrl: string, prefixRaw?: string): string {
   if (githubUrl.startsWith(prefix)) return githubUrl;
   const sep = prefix.endsWith("/") || prefix.endsWith("?") || prefix.endsWith("=") ? "" : "/";
   return `${prefix}${sep}${githubUrl}`;
+}
+
+/** A file of one of the Launcher's releases, through the mirror when one is set. */
+export function releaseAssetUrl(env: Env, tag: string, file: string): string {
+  return applyMirrorPrefix(`https://github.com/${resolveRepo(env)}/releases/download/${tag}/${file}`, env.LAUNCHER_UPDATE_MIRROR_PREFIX);
 }
 
 function publicOrigin(c: Context<AppBindings>): string {
@@ -94,7 +99,7 @@ function parseManifest(raw: unknown): LauncherManifest | null {
   };
 }
 
-function copyBinaryHeaders(source: Headers, status: number): Headers {
+export function copyBinaryHeaders(source: Headers, status: number): Headers {
   const headers = new Headers();
   headers.set("Content-Type", "application/octet-stream");
   headers.set("Accept-Ranges", "bytes");
@@ -110,7 +115,7 @@ function copyBinaryHeaders(source: Headers, status: number): Headers {
   return headers;
 }
 
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 /**
  * Authenticated edge-node update relay for PRiSM Launcher.

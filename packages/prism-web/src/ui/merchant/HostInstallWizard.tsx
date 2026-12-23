@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Download, LoaderCircle, Lock, Monitor } from "lucide-react";
+import { Check, LoaderCircle, Lock, Monitor } from "lucide-react";
 import { Api, type HostInstall, type HostProgram, type HostStatus, type KioskAccount, type KioskState } from "../../api";
 import { useI18n } from "../../i18n";
 import { CopyButton } from "./CopyButton";
 import { missingPrograms } from "./kiosk-programs";
-import { SETUP_URL, setupCommand } from "./setup-command";
+import { setupCommand } from "./setup-command";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 
 export type InstallStep = "choose" | "run" | "kiosk" | "restart" | "done";
@@ -226,22 +226,16 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, st
 
       {step === "run" && (
         <>
-          <ol className="grid list-decimal gap-3 pl-5 text-sm">
-            <li>
-              {t("在机台上下载安装程序")}{" "}
-              <a className="focus-ring inline-flex items-center gap-1 underline" href={SETUP_URL}><Download size={13} aria-hidden="true" />prism-setup.exe</a>
-            </li>
-            <li className="min-w-0">
-              {t("在下载目录打开管理员 PowerShell，执行：")}
-              <div className="mt-2 grid gap-1.5 rounded-lg bg-ink/5 p-3">
-                <code className="break-all text-xs">{command}</code>
-                <span className="justify-self-end"><CopyButton value={command} label="复制命令" /></span>
-              </div>
-              <span className="mt-1.5 block text-xs text-ink/60">{t(kiosk
-                ? "过程中会让你设置维护口令，用于以后远程执行系统命令，可以直接按回车跳过。"
-                : "装完后重新登录机台，启动器就会运行。")}</span>
-            </li>
-          </ol>
+          <div className="grid gap-2">
+            <p className="text-sm">{t("在机台上用管理员账号打开 PowerShell，粘贴执行：")}</p>
+            <div className="grid gap-1.5 rounded-lg bg-ink/5 p-3">
+              <code className="break-all text-xs">{command}</code>
+              <span className="justify-self-end"><CopyButton value={command} label="复制命令" /></span>
+            </div>
+            <p className="text-xs leading-relaxed text-ink/60">{t(kiosk
+              ? "会自动下载并安装，弹出权限确认时点「是」。过程中会让你设置维护口令，用于以后远程执行系统命令，可以直接按回车跳过。"
+              : "会自动下载并安装，弹出权限确认时点「是」。装完后重新登录机台，启动器就会运行。")}</p>
+          </div>
           {waiting("等待机台连接，装好后会自动进入下一步")}
           <button type="button" className={`${buttonQuiet} min-h-8 justify-self-start text-xs`} onClick={() => setStep("choose")}>{t("返回上一步")}</button>
         </>

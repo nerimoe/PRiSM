@@ -243,7 +243,7 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 管理接口（`packages/server/src/routes/platform/merchant-agent.ts`）**只允许店铺负责人与平台管理员**，设备管理权限不包含它（安装普通机台除外）；通用节点接口不列出、不创建、不修改 `agent` 节点：
 
 - `GET /machines/:id/agent`：`{ provisioned, online, version }`。
-- `POST /machines/:id/install`：`{ kiosk, reissueLauncher? }`，返回一次性的 `{ wsUrl, launcherToken, agentToken }`，网页据此拼出一条安装命令。Launcher 已有令牌且未要求重新签发时 `launcherToken` 为 `null`，机台沿用原配置；`kiosk` 为 `false` 时 `agentToken` 为 `null`。`kiosk: false` 只需设备管理权限。
+- `POST /machines/:id/install`：`{ kiosk, reissueLauncher? }`，返回一次性的 `{ wsUrl, launcherToken, agentToken }`，网页据此拼出一行安装命令（`irm <平台>/node/setup.ps1 | iex`，令牌通过 `$PrismLauncher` / `$PrismAgent` 变量传入）。公开端点 `GET /node/setup.ps1` 返回不含密钥的安装脚本，`GET /node/setup/prism-setup.exe` 中转 `launcher-updates` Release 中的安装程序（沿用 `LAUNCHER_UPDATE_REPO` 与 `LAUNCHER_UPDATE_MIRROR_PREFIX`）。Launcher 已有令牌且未要求重新签发时 `launcherToken` 为 `null`，机台沿用原配置；`kiosk` 为 `false` 时 `agentToken` 为 `null`。`kiosk: false` 只需设备管理权限。
 - `DELETE /machines/:id/agent`：删除节点并使令牌失效。
 - `POST /machines/:id/agent/commands`：经 DeviceBus 审计后转发，成功返回 `{ ok: true, result }`。
 

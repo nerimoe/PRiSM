@@ -1,15 +1,10 @@
 import type { HostInstall } from "../../api";
 
-/** The installer for the newest Launcher release. */
-export const SETUP_URL = "https://github.com/nerimoe/PRiSM/releases/download/launcher-updates/prism-setup.exe";
-
-/** The one command that sets a machine up. Without a Launcher token the installer keeps the configuration it finds. */
+/**
+ * The one line that sets a machine up: the platform's script downloads the installer and starts it.
+ * Both variables are always set, so one left over from an earlier paste is never used.
+ */
 export function setupCommand({ wsUrl, launcherToken, agentToken }: HostInstall): string {
-  return [
-    ".\\prism-setup.exe",
-    agentToken ? "--kiosk" : "--normal",
-    `--url "${wsUrl}"`,
-    ...(launcherToken ? [`--launcher-token "${launcherToken}"`] : []),
-    ...(agentToken ? [`--agent-token "${agentToken}"`] : []),
-  ].join(" ");
+  const script = wsUrl.replace(/^ws/i, "http").replace(/\/node\/ws$/, "/node/setup.ps1");
+  return `$PrismLauncher='${launcherToken ?? ""}'; $PrismAgent='${agentToken ?? ""}'; irm ${script} | iex`;
 }

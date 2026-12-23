@@ -5109,10 +5109,6 @@
   "装过，沿用原来的设置": "Yes, keep its settings",
   "没有，或已经重装过系统": "No, or Windows was reinstalled",
   "生成安装命令": "Get install command",
-  "在机台上下载安装程序": "On the machine, download the installer",
-  "在下载目录打开管理员 PowerShell，执行：": "Open an administrator PowerShell in the download folder and run:",
-  "过程中会让你设置维护口令，用于以后远程执行系统命令，可以直接按回车跳过。": "You will be asked for a maintenance passphrase, used later to run system commands remotely. Press Enter to skip it.",
-  "装完后重新登录机台，启动器就会运行。": "Sign in to the machine again afterwards and the launcher starts.",
   "等待机台连接，装好后会自动进入下一步": "Waiting for the machine. This continues by itself once it is installed",
   "返回上一步": "Back",
   "正在读取机台上的设置": "Reading the machine's settings",
@@ -5153,5 +5149,8 @@
   "机台上已有 kiosk 配置，但 Windows 没有提供它的内容，所以没法在这里增删程序。有当初的 XML 时，点下方「编辑完整 XML」粘贴进来即可接管。没有的话可以重新设置，会替换原来的配置。": "The machine already has a kiosk configuration, but Windows does not provide its content, so programs cannot be added or removed here. If you have the original XML, paste it under \"Edit full XML\" below to take over. Otherwise set it up again, which replaces the old configuration.",
   "机台上已有 kiosk 配置，但读不到它的内容。有当初的 XML 时，建议退出安装，到 Kiosk 页的「编辑完整 XML」粘贴进来，原来的设置就能保留。": "The machine already has a kiosk configuration, but its content cannot be read. If you have the original XML, exit setup and paste it under \"Edit full XML\" on the Kiosk tab to keep the old settings.",
   "重新生成并替换原来的配置。出问题时无法自动恢复。": "Generate a new one and replace the old configuration. It cannot be restored automatically if something goes wrong.",
-  "可以离开此页，不影响重启。": "You can leave this page."
+  "可以离开此页，不影响重启。": "You can leave this page.",
+  "在机台上用管理员账号打开 PowerShell，粘贴执行：": "On the machine, open PowerShell with an administrator account, then paste and run:",
+  "会自动下载并安装，弹出权限确认时点「是」。过程中会让你设置维护口令，用于以后远程执行系统命令，可以直接按回车跳过。": "It downloads and installs everything. Choose Yes when Windows asks for permission. You will be asked for a maintenance passphrase, used later to run system commands remotely. Press Enter to skip it.",
+  "会自动下载并安装，弹出权限确认时点「是」。装完后重新登录机台，启动器就会运行。": "It downloads and installs everything. Choose Yes when Windows asks for permission. Sign in to the machine again afterwards and the launcher starts."
 }
