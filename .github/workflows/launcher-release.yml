@@ -62,8 +62,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --release --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The installer carries the two programs just built.
+          $release = (Resolve-Path target/x86_64-pc-windows-msvc/release).Path
+          $env:PRISM_SETUP_LAUNCHER = "$release\prism-launcher.exe"
+          $env:PRISM_SETUP_AGENT = "$release\prism-agent.exe"
+          cargo test --locked --features setup --bin prism-setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --features setup --bin prism-setup --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force staging | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/prism-launcher.exe staging/prism-launcher.exe
+          Copy-Item "$release\prism-setup.exe" staging/prism-setup.exe
+          foreach ($name in 'prism-agent', 'prism-setup') {
+            $reported = & "$release\$name.exe" --version
+            if ($LASTEXITCODE -or $reported -ne "$name ${{ steps.meta.outputs.version }}") { throw "Unexpected version: $reported" }
+          }
           $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path staging/prism-launcher.exe).Path)
           $psi.ArgumentList.Add('--self-check')
           $psi.UseShellExecute = $false
@@ -143,3 +156,6 @@ jobs:
             gh release create launcher-updates --target "$COMMIT" --title "PRiSM Launcher update channel" --notes "Stable update manifest; download the executable from its versioned Launcher release." --prerelease --latest=false
           fi
           gh release upload launcher-updates published/launcher-update.json --clobber
+          # The console links to the installer here; it is not part of the update manifest.
+          gh release download "$tag" --pattern prism-setup.exe --dir published --clobber
+          gh release upload launcher-updates published/prism-setup.exe --clobber

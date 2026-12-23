@@ -393,6 +393,10 @@ export type HostStatus = {
   program: string | null;
   version: string | null;
   nodeId: string | null;
+  /** The kiosk background service: connected apart from the Launcher, and null where there is none. */
+  service?: { online: boolean; connection?: string | null } | null;
+  /** Changes whenever the Launcher connects again. */
+  connection?: string | null;
   config: {
     default: string | null;
     programs: HostProgram[];
@@ -432,6 +436,47 @@ export type HostPowerShellResult = {
   stdoutTruncated?: boolean;
   stderrTruncated?: boolean;
 };
+
+export type HostInstall = { wsUrl: string; launcherToken: string | null; agentToken: string | null };
+
+export type AgentStatus = { provisioned: boolean; online: boolean; version: string | null };
+
+export type KioskApp = { path: string; resolved: string; autoLaunch: boolean };
+
+export type KioskProfile = { id: string; kind: "allowed_apps" | "single_app"; apps: KioskApp[] };
+
+/** The Windows Assigned Access configuration as the machine's Agent reads it. */
+export type KioskState = {
+  configured: boolean;
+  /** The machine has a kiosk whose configuration Windows does not give back. */
+  hidden?: boolean;
+  revision: string;
+  xml: string;
+  profiles: KioskProfile[];
+  /** Applied, but the kiosk account has not signed in under it yet. */
+  pending: { appliedAt: number; watched: boolean } | null;
+  lastRollback: { at: number; reason: string } | null;
+  canRestore: boolean;
+  /** Where the installer put the Launcher. */
+  launcherPath: string;
+  /** The configuration starts a Launcher from another place. */
+  launcherMoved: boolean;
+};
+
+export type KioskAccount = { name: string; autoLogon: boolean };
+
+export type KioskBlocked = { path: string; count: number; lastAt: number };
+
+export type AgentCommandInput =
+  | { action: "exec"; script: string; passphrase: string; timeoutMs?: number }
+  | { action: "kiosk.get" }
+  | { action: "kiosk.edit"; revision: string; profileId?: string; add?: string[]; remove?: string[] }
+  | { action: "kiosk.replace"; revision: string; xml: string }
+  | { action: "kiosk.restore" }
+  | { action: "kiosk.blocked" }
+  | { action: "kiosk.accounts" }
+  | { action: "kiosk.relocate"; revision: string }
+  | { action: "kiosk.create"; revision: string; account: string | null; apps: string[]; overwrite?: boolean };
 
 export type HostDownloadInspectFile = {
   id: string;
@@ -1230,6 +1275,21 @@ export const Api = {
   hostCommand: (machineId: string, command: HostCommandInput) =>
     api<{ ok: boolean; result?: Record<string, unknown>; error?: string }>(
       `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/commands`,
+      { method: "POST", body: JSON.stringify(command) },
+    ),
+  agentStatus: (machineId: string) =>
+    api<AgentStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`),
+  /** Everything the installer needs, once. A Launcher that keeps its token gets null. */
+  hostInstall: (machineId: string, input: { kiosk: boolean; reissueLauncher: boolean }) =>
+    api<HostInstall>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/install`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  agentRemove: (machineId: string) =>
+    api<{ ok: true }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`, { method: "DELETE" }),
+  agentCommand: <T = Record<string, unknown>>(machineId: string, command: AgentCommandInput) =>
+    api<{ ok: true; result: T }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent/commands`,
       { method: "POST", body: JSON.stringify(command) },
     ),
   ttlockLocks: (shopId: string) =>

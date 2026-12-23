@@ -1271,6 +1271,13 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.archive.smartDiscard": { label: "放弃智能解包" },
   "host.archive.status": { label: "查询解包状态" },
   "host.archive.cancel": { label: "取消解包" },
+  "host.agent.exec": { label: "执行 SYSTEM 命令" },
+  "host.agent.kiosk.get": { label: "读取 kiosk 配置" },
+  "host.agent.kiosk.apply": { label: "修改 kiosk 配置" },
+  "host.agent.kiosk.restore": { label: "恢复 kiosk 配置" },
+  "host.agent.kiosk.blocked": { label: "读取程序拦截记录" },
+  "host.agent.kiosk.accounts": { label: "读取本机账号" },
+  "host.agent.kiosk.create": { label: "生成 kiosk 配置" },
   "checkout.archived": {
     label: "归档账单",
     logCategory: "checkout",

@@ -6,6 +6,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - **服务端按节点类型（`kind`）区分线协议适配器**（`packages/server/src/hardware/node-protocol.ts`）：
   - `hinata_io`：沿用既有动作/JSON-RPC 混合协议，保证现场已部署 IO 无需升级。
   - `launcher` 与 `iot`：统一使用纯 **JSON-RPC 2.0**，由服务端通过 `node.setConfig` 实时下发推导出的全部运行时配置。
+  - `agent`（PRiSM Agent）：与 Launcher 并列的 LocalSystem 服务，只装在 kiosk 机台，使用同一 JSON-RPC 2.0。见「PRiSM Agent」一节。
 - **业务能力与节点解耦**：机台资源在 `device_capabilities` 中通过 `nodeId` 绑定节点（支持 1:0、1:1、1:N），所有控制命令经 `DeviceBus`（`packages/server/src/resources/capabilities/runtime.ts`）执行并留痕。
 
 ---
@@ -58,7 +59,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - **统一资源页（`Resources.tsx` & `ResourceEditor.tsx`）**：所有设备平铺为资源，无独立硬件中心。
   - 「基本信息」包含「位置校验」（跟随店铺并显示当前继承状态 / 强制校验位置，可选限定特定 IoT 控制器与近/标准/远感应距离覆盖 / 不校验位置）。
   - 「添加能力」自动标出冲突项并禁用，添加「投币」时自动一并启用「机台按键」。
-  - `HINATA IO`、`启动器` 与 `IoT 控制器` 均在对应能力面板内联签发/轮换令牌，一次性展示配置片段；`IoT 控制器` 面板不暴露 HA 监听/蓝牙信标开关与底层射频参数，仅展示连接状态、自动分配的信标编号与全店 GPIO 引脚占用清单。
+  - `HINATA IO` 与 `IoT 控制器` 在对应能力面板内联签发/轮换令牌，一次性展示配置片段；`启动器` 通过操作面板的安装流程（`HostInstallWizard.tsx`）安装，能力面板的「手动部署」保留令牌签发与 `launcher.json`；`IoT 控制器` 面板不暴露 HA 监听/蓝牙信标开关与底层射频参数，仅展示连接状态、自动分配的信标编号与全店 GPIO 引脚占用清单。
 - **操作面板（`Resources.tsx` & `HostControls.tsx`）**：提供独立的「机台按键」分组（同时支持键盘与 GPIO 按键）与「启动器」分组（切游戏、临时按键、中文文字输入、实时截屏、二次确认重启/关机、受控文件管理与 PowerShell 终端）；`HaWatchers.tsx` 同步显示 IoT 控制器监听器。
 - **独立「设置 → 位置校验」（`LocationSettings.tsx`）**：聚合展示当前生效定位方式（在线蓝牙信标优先 / 无在线信标自动回退 GPS）、入场/离场/资源操作三个独立开关、蓝牙信标池在线状态与默认感应距离、GPS 地图与围栏半径（不展示时区）、以及已单独覆盖定位的资源列表（支持一键恢复跟随店铺）。
 
@@ -234,3 +235,34 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 维护状态行在有游戏运行时提供「停止当前游戏」。命令 `stop` / `host.stop` 经设备管理权限和审计，节点再次校验已进入维护后，终止 Launcher 管理的整棵游戏 Job 进程树并等待退出（最多 5 秒），不会影响其它程序。维护期间保持停止；可手动启动测试，结束维护后恢复最后成功启动的游戏守护。没有游戏时重复停止安全返回成功。状态轮询返回当前 `program`，停止后立即刷新顶栏。
 
 Launcher 心跳增加可选布尔字段 `maintenance`，启动/重连及维护操作完成后立即上报，之后随 60 秒心跳同步。平台记录独立状态变化事件 `host.maintenance.changed`（payload.to 为开关值），与操作请求/结果审计分开；D1 按资源状态去重，相同状态、重连与平台休眠恢复不重复发事件。首次正常状态只建基线，首次发现维护开启会记事件。旧 Launcher / 非 Launcher 节点不更新维护状态。Bot「主机与硬件」新增「机台进入维护」「机台结束维护」两项（默认未开启，可分别配置播报组及自定义模板）；这两项与后端系统维护公告不同。
+
+### PRiSM Agent（特权命令与 kiosk 配置）
+
+Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机台已绑定 Launcher（`host` 能力）；移除 `host` 能力或删除资源时一并删除。它不产生上线/离线事件，也不改写机台的 `host` 状态。令牌被拒（`401` / `403`）时 Agent 每 5 分钟重试，不会永久停止，机台停用后重新启用即可恢复。
+
+管理接口（`packages/server/src/routes/platform/merchant-agent.ts`）**只允许店铺负责人与平台管理员**，设备管理权限不包含它（安装普通机台除外）；通用节点接口不列出、不创建、不修改 `agent` 节点：
+
+- `GET /machines/:id/agent`：`{ provisioned, online, version }`。
+- `POST /machines/:id/install`：`{ kiosk, reissueLauncher? }`，返回一次性的 `{ wsUrl, launcherToken, agentToken }`，网页据此拼出一行安装命令（`irm <平台>/node/setup.ps1 | iex`，令牌通过 `$PrismLauncher` / `$PrismAgent` 变量传入）。公开端点 `GET /node/setup.ps1` 返回不含密钥的安装脚本，`GET /node/setup/prism-setup.exe` 中转 `launcher-updates` Release 中的安装程序（沿用 `LAUNCHER_UPDATE_REPO` 与 `LAUNCHER_UPDATE_MIRROR_PREFIX`）。Launcher 已有令牌且未要求重新签发时 `launcherToken` 为 `null`，机台沿用原配置；`kiosk` 为 `false` 时 `agentToken` 为 `null`。`kiosk: false` 只需设备管理权限。
+- `DELETE /machines/:id/agent`：删除节点并使令牌失效。
+- `POST /machines/:id/agent/commands`：经 DeviceBus 审计后转发，成功返回 `{ ok: true, result }`。
+
+| `action` | 节点方法 | 参数 | 结果 |
+| --- | --- | --- | --- |
+| `exec` | `agent.exec` | `{ script, passphrase, timeoutMs? }` | 同 `host.powershell` |
+| `kiosk.get` | `agent.kiosk.get` | 无 | `{ configured, hidden, revision, xml, profiles, pending, lastRollback, canRestore, launcherPath, launcherMoved }` |
+| `kiosk.edit` | `agent.kiosk.apply` | `{ revision, profileId?, add?, remove? }` | `{ changed, watched? }` |
+| `kiosk.replace` | `agent.kiosk.apply` | `{ revision, xml }` | `{ changed, watched? }` |
+| `kiosk.restore` | `agent.kiosk.restore` | 无 | `{ changed, watched? }` |
+| `kiosk.blocked` | `agent.kiosk.blocked` | 无 | `{ items: [{ path, count, lastAt }] }` |
+| `kiosk.accounts` | `agent.kiosk.accounts` | 无 | `{ items: [{ name, autoLogon }] }` |
+| `kiosk.relocate` | `agent.kiosk.apply` | `{ revision }`（下发时带 `relocateLauncher: true`） | `{ changed, watched? }` |
+| `kiosk.create` | `agent.kiosk.create` | `{ revision, account, apps?, overwrite? }`，`account` 为 `null` 时由 Windows 新建账号并自动登录 | `{ changed, watched? }` |
+
+平台连接时及主机配置变化时向 Agent 推送 `node.setConfig`：`{ allowedRoots?, updateSource? }`，取自机台的 `host` 能力。
+
+**指令分流**：主机命令 `reboot`、`update.check`、`update.apply` 在 Agent 在线时改发 `agent.reboot`、`agent.update.check`、`agent.update.apply`（参数与权限不变），否则发给 Launcher。其余主机命令始终由 Launcher 执行。由 Agent 负责更新的 Launcher 会拒绝更新指令。
+
+两者各自连接平台，在线状态互不代表，也不互相通信。`GET /machines/:id/host` 的 `online` 是 Launcher 的状态，`service` 为 `{ online, connection }` 或 `null`（未启用）是 Agent 的状态，设备管理权限即可读取；两处的 `connection` 标识当前连接，重新连接后改变，安装流程用它判断机台是否已装好或重启完成。网页平时只显示一个「机台在线」，只有一方掉线时才说明影响，并在任一在线时允许重启和更新。
+
+`hidden` 表示机台有生效的 kiosk 但读不到内容，此时 `kiosk.create` 必须带 `overwrite: true`。`revision` 是当前 XML 的 SHA-256，机台上的配置已变化时拒绝写入。`watched` 表示 Agent 会在 kiosk 账号下次登录后检查 Launcher，并在失败时自动回滚。审计记录保存 `exec` 的完整脚本，不保存口令、整份 XML 或命令输出。安装、迁移、维护口令与回滚规则见 [`clients/prism-launcher/README.md`](../clients/prism-launcher/README.md)。

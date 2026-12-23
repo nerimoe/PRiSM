@@ -60,7 +60,7 @@ export async function relayGateway(
 
   const tokenHash = await sha256Hex(token);
 
-  // Primary path: unified `shop_nodes` table (hinata_io, launcher, iot).
+  // Primary path: unified `shop_nodes` table (hinata_io, launcher, iot, agent).
   let node: ShopNodeAuthRow | null = null;
   try {
     node = await env.DB.prepare(
@@ -74,7 +74,7 @@ export async function relayGateway(
     // Allow unmigrated test databases that only created `device_capabilities`.
   }
 
-  if (node && (node.kind === "hinata_io" || node.kind === "launcher" || node.kind === "iot")) {
+  if (node && (node.kind === "hinata_io" || node.kind === "launcher" || node.kind === "iot" || node.kind === "agent")) {
     let machineId: string | undefined;
     if (node.kind === "hinata_io") {
       const bound = await findHinataMachineForNode(env.DB, node.shop_id, node.id, node.channel).catch(() => null);
@@ -94,6 +94,12 @@ export async function relayGateway(
         return { kind: "rejected", response: rejected("bound machine is disabled") };
       }
       machineId = bound?.deviceId;
+    } else if (node.kind === "agent") {
+      // No `machineId` for the relay: the resource's link and events belong to its Launcher.
+      const machine = await env.DB.prepare("SELECT 1 AS enabled FROM machines WHERE shop_id = ? AND ? = 'ag_' || id AND enabled = 1")
+        .bind(node.shop_id, node.id)
+        .first<{ enabled: number }>();
+      if (!machine) return { kind: "rejected", response: rejected("bound machine is missing or disabled") };
     }
     return {
       kind: "dispatch",
@@ -150,6 +156,8 @@ export type NodeLiveStatus = {
   model: string | null;
   program: string | null;
   e2ee: boolean;
+  /** Names this connection; another value means the node has connected again since. */
+  session?: string | null;
 };
 
 /**

@@ -208,6 +208,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       model: att?.model ?? null,
       program: att?.program ?? null,
       e2ee: live.some((ws) => this.socketE2ee(ws)),
+      session: att?.session ?? null,
     };
   }
 
@@ -361,6 +362,8 @@ export class MachineRelay extends BaseDurableObject<Env> {
     if (channel.machineId) return channel.machineId;
     if (!channel.nodeId) return null;
     const kind = channelKind(channel);
+    // The resource's link state and events are its Launcher's; an Agent only answers commands.
+    if (kind === "agent") return null;
     const bound =
       kind === "launcher"
         ? await findHostMachineForNode(this.env.DB, channel.shopId, channel.nodeId).catch(() => null)
@@ -445,7 +448,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     const machineId = request.headers.get("x-prism-relay-machine") ?? undefined;
     const nodeId = request.headers.get("x-prism-relay-node") ?? machineId;
     const rawKind = request.headers.get("x-prism-relay-kind");
-    const kind: NodeKind = rawKind === "launcher" || rawKind === "iot" ? rawKind : "hinata_io";
+    const kind: NodeKind = rawKind === "launcher" || rawKind === "iot" || rawKind === "agent" ? rawKind : "hinata_io";
     if (!shopId || !nodeId) {
       return new Response("Missing relay channel", { status: 400 });
     }
@@ -825,7 +828,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       }
       // After the maintenance state is written: the page reads it.
       if (programChanged || maintenanceChanged) await this.launcherPageChanged();
-      if (channel?.channel && previous.ha && inbound.heartbeat.ha !== undefined) {
+      if (channel?.channel && kind !== "agent" && previous.ha && inbound.heartbeat.ha !== undefined) {
         const key = watcherKeyOf(channel);
         const session = await this.ctx.storage.get<string>(HA_SESSION_KEY);
         if (!session || previous.session === session) {

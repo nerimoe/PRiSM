@@ -38,6 +38,7 @@ import {
 } from "../../api";
 import { shopApi, type Settings as ShopSettings } from "../BillingPages";
 import { useI18n } from "../../i18n";
+import { CopyButton } from "./CopyButton";
 import { ActionForm, Field, button, buttonDanger, buttonQuiet, input, primary, staffMessage, useMerchant, useResource } from "./shared";
 import { useBillablePlans, useResourceGroups } from "./ResourceGroups";
 import {
@@ -1516,23 +1517,8 @@ export function ResourceEditor({
       {pane === "host" && caps.host && (
         <CapabilityPane meta={capabilityMeta.host} problem={incomplete("host")}>
           <div className="grid gap-4">
-            <EdgeTokenPanel
-              live={live}
-              online={live?.hostOnline ?? null}
-              hasToken={!!live?.hasHostToken}
-              wsUrl={live?.hostWsUrl ?? null}
-              metaLine={[
-                live?.hostVersion ? `v${live.hostVersion}` : null,
-                live?.hostProgram
-                  ? t("当前：{name}", { name: hostPrograms.find((p) => p.name === live.hostProgram)?.title || live.hostProgram })
-                  : null,
-              ].filter(Boolean).join(" · ") || null}
-              intent="issue-host"
-              issueLabel="签发 Launcher 令牌"
-              rotateLabel="轮换 Launcher 令牌"
-              rotateConfirmLabel="确认轮换 Launcher 令牌"
-              rotateWarn="轮换后旧令牌立即失效，机台上的 prism-launcher 会断线，需要更新 launcher.json 后重启。"
-            />
+
+            <Hint>{t(live?.hasHostToken ? "机台状态、更新和重新安装在「操作」面板里。" : "保存后，在「操作」面板里安装到机台。")}</Hint>
 
             <div className="bill-entry !mb-0 grid gap-3">
               <GamePrograms
@@ -1598,6 +1584,30 @@ export function ResourceEditor({
               )}
               <Hint>{t("保存后自动下发到机台；默认通过平台中转 GitHub 发布源，无需在机台单独配置代理。")}</Hint>
             </div>
+
+            <details className="text-sm">
+              <summary className="focus-ring cursor-pointer text-ink/60">{t("手动部署")}</summary>
+              <div className="mt-3 grid gap-3">
+                <Hint>{t("不使用安装程序时，在这里签发令牌并自行放置 launcher.json。")}</Hint>
+              <EdgeTokenPanel
+                live={live}
+                online={live?.hostOnline ?? null}
+                hasToken={!!live?.hasHostToken}
+                wsUrl={live?.hostWsUrl ?? null}
+                metaLine={[
+                  live?.hostVersion ? `v${live.hostVersion}` : null,
+                  live?.hostProgram
+                    ? t("当前：{name}", { name: hostPrograms.find((p) => p.name === live.hostProgram)?.title || live.hostProgram })
+                    : null,
+                ].filter(Boolean).join(" · ") || null}
+                intent="issue-host"
+                issueLabel="签发 Launcher 令牌"
+                rotateLabel="轮换 Launcher 令牌"
+                rotateConfirmLabel="确认轮换 Launcher 令牌"
+                rotateWarn="轮换后旧令牌立即失效，机台上的 prism-launcher 会断线，需要更新 launcher.json 后重启。"
+              />
+              </div>
+            </details>
           </div>
         </CapabilityPane>
       )}
@@ -2139,28 +2149,6 @@ function DirectConnectPanel({
         </p>
       )}
     </div>
-  );
-}
-
-function CopyButton({ value, label }: { value: string; label: string }) {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      className={`${buttonQuiet} min-h-8 shrink-0 px-2.5 text-xs`}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        } catch {
-          // Clipboard access can be denied; the value stays selectable.
-        }
-      }}
-    >
-      {t(copied ? "已复制" : label)}
-    </button>
   );
 }
 

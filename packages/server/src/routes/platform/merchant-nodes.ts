@@ -101,13 +101,14 @@ merchantNodeRouter.get("/nodes", async (c) => {
     if (!parsed.success) jsonError(400, "无效的节点类型", "INVALID_NODE_KIND");
     kind = parsed.data;
   }
-  const nodes = await listNodes(c.env.DB, shopId, kind);
+  const nodes = (await listNodes(c.env.DB, shopId, kind)).filter((node) => node.kind !== "agent");
   return c.json({ nodes: await presentNodes(c, shopId, nodes) });
 });
 
 const createNodeSchema = z.object({
   shopId: z.string().min(1),
-  kind: nodeKindSchema,
+  // An Agent's credential receives SYSTEM commands: only the owner issues it (`merchant-agent.ts`).
+  kind: nodeKindSchema.exclude(["agent"]),
   name: z.string().trim().min(1).max(64),
   enabled: z.boolean().optional(),
   config: z.record(z.string(), z.unknown()).optional(),
@@ -165,7 +166,7 @@ merchantNodeRouter.patch("/nodes/:id", async (c) => {
   if (!(await canConfigureResource(c, user, shopId))) jsonError(403, "需要设备管理权限", "FORBIDDEN");
 
   const existing = await getNode(c.env.DB, shopId, nodeId);
-  if (!existing) jsonError(404, "没有找到这个节点", "NODE_NOT_FOUND");
+  if (!existing || existing.kind === "agent") jsonError(404, "没有找到这个节点", "NODE_NOT_FOUND");
 
   let nextConfig = existing.config;
   if (parsed.data.config !== undefined) {
@@ -225,7 +226,7 @@ merchantNodeRouter.delete("/nodes/:id", async (c) => {
   if (!(await canConfigureResource(c, user, shopId))) jsonError(403, "需要设备管理权限", "FORBIDDEN");
   const nodeId = c.req.param("id")!;
   const existing = await getNode(c.env.DB, shopId, nodeId);
-  if (!existing) jsonError(404, "没有找到这个节点", "NODE_NOT_FOUND");
+  if (!existing || existing.kind === "agent") jsonError(404, "没有找到这个节点", "NODE_NOT_FOUND");
   const bindings = (await bindingsByNode(c.env.DB, shopId)).get(nodeId) ?? [];
   if (bindings.length) {
     jsonError(409, `该节点仍被「${bindings[0]!.deviceName}」等资源绑定，请先解除绑定`, "NODE_IN_USE");

@@ -32,13 +32,15 @@ import {
   type Resource,
 } from "../../api";
 import { useI18n } from "../../i18n";
+import { HostInstallWizard } from "./HostInstallWizard";
+import { HostKioskPanel } from "./HostKioskPanel";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
-import { button, buttonQuiet, input, primary } from "./shared";
+import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
-type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal";
+type HostTab = "tasks" | "control" | "files" | "downloads" | "terminal" | "kiosk";
 
 type TencentCaptchaResult = {
   ret: number;
@@ -130,9 +132,12 @@ export function HostControls({
   embedded?: boolean;
 }) {
   const { t } = useI18n();
+  const { isOwner } = useMerchant();
   const [tab, setTab] = useState<HostTab>("control");
   const [maintenanceEntry, setMaintenanceEntry] = useState<HTMLSpanElement | null>(null);
   const [status, setStatus] = useState<HostStatus | null>(null);
+  /** The installer flow, which takes the place of the tabs while it is open. */
+  const [installing, setInstalling] = useState<{ step: "choose" | "kiosk"; kiosk: boolean | null } | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -157,6 +162,9 @@ export function HostControls({
   const [psCwd, setPsCwd] = useState("");
   const [psTimeoutMs, setPsTimeoutMs] = useState(15_000);
   const [psShell, setPsShell] = useState<"powershell" | "pwsh">("powershell");
+  /** Run as LocalSystem through the kiosk background service; owners only. */
+  const [psSystemChosen, setPsSystem] = useState(false);
+  const [psPassphrase, setPsPassphrase] = useState("");
   const [psResult, setPsResult] = useState<HostPowerShellResult | null>(null);
 
   // Remote download state (QQ Flash Transfer + direct HTTPS)
@@ -230,6 +238,27 @@ export function HostControls({
   const runningName = status?.program ? programs.find((prog) => prog.name === status.program)?.title || status.program : null;
   const online = status?.online;
   const offline = online === false;
+  const service = status?.service ?? null;
+  // Restarting and updating are done by whichever of the two is connected.
+  // A machine nobody has installed yet has nothing else to show.
+  const neverInstalled = offline && !device.hasHostToken && !service;
+  useEffect(() => {
+    if (neverInstalled) setInstalling((open) => open ?? { step: "choose", kiosk: null });
+  }, [neverInstalled]);
+  const refreshStatus = useCallback(() => {
+    void loadStatus();
+    onChanged?.();
+  }, [loadStatus, onChanged]);
+  const partial = !service || !status || status.online === service.online
+    ? null
+    : status.online
+      ? "kiosk 设置和更新暂时不可用"
+      : "启动器没有运行，仍可重启机台和修改 kiosk 设置";
+  const eitherOff = disabled || (offline && !service?.online);
+  const psSystem = psSystemChosen && isOwner && !!service?.online;
+  // SYSTEM commands do not go through the Launcher.
+  const psOff = disabled || (offline && !psSystem);
+  const psReady = !psSystem || !!psPassphrase;
 
   async function run(label: string, command: HostCommandInput): Promise<Record<string, unknown> | null> {
     if (busy) return null;
@@ -308,10 +337,25 @@ export function HostControls({
     }
   }
 
+  async function runAsSystem(script: string): Promise<Record<string, unknown> | null> {
+    if (busy) return null;
+    setBusy("powershell");
+    setError("");
+    setMessage("");
+    try {
+      return (await Api.agentCommand(device.id, { action: "exec", script, passphrase: psPassphrase, timeoutMs: psTimeoutMs })).result;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("指令执行失败"));
+      return null;
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function executePowerShell() {
     const script = psScript.trim();
-    if (!script) return;
-    const result = await run("powershell", {
+    if (!script || !psReady) return;
+    const result = psSystem ? await runAsSystem(script) : await run("powershell", {
       action: "powershell",
       script,
       ...(psCwd.trim() ? { cwd: psCwd.trim() } : {}),
@@ -570,32 +614,38 @@ export function HostControls({
             <Monitor size={15} className="text-ink/50" aria-hidden="true" />
             {t("PRiSM Launcher")}
           </span>
+          {/* The installer flow says for itself where the machine is. */}
+          {!installing && (<>
           <span
             className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
-              online === true
-                ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
-                : online === false
-                  ? "bg-coral/10 text-coral"
-                  : "bg-ink/[0.06] text-ink/55"
+              !status
+                ? "bg-ink/[0.06] text-ink/55"
+                : partial
+                    ? "bg-amber-500/10 text-[#8a5a00] dark:text-amber-400"
+                    : online
+                      ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
+                      : "bg-coral/10 text-coral"
             }`}
           >
-            {t(online === true ? "Launcher 在线" : online === false ? "Launcher 离线" : "状态读取中…")}
+            {t(!status ? "状态读取中…" : partial ? "部分在线" : online ? "机台在线" : "机台离线")}
           </span>
           {status?.version && (
             <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-ink/60">
               {`v${status.version}`}
             </span>
           )}
-          {runningName && (
+          {partial && <span className="text-ink/65">{t(partial)}</span>}
+          </>)}
+          {!installing && runningName && (
             <span className="truncate font-medium text-ink/75">{t("当前：{name}", { name: runningName })}</span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className={`flex shrink-0 items-center gap-1.5 ${installing ? "hidden" : ""}`}>
           <span ref={setMaintenanceEntry} className="inline-flex" />
           <button
             type="button"
             className={`${buttonQuiet} min-h-8 border border-ink/10 px-2.5 text-xs`}
-            disabled={disabled || offline || !!busy}
+            disabled={eitherOff || !!busy}
             onClick={() => void run("update.check", { action: "update.check" })}
           >
             <RefreshCw size={13} className={busy === "update.check" ? "animate-spin" : ""} aria-hidden="true" />
@@ -624,6 +674,32 @@ export function HostControls({
           </button>
         </div>
       </div>
+
+      {installing && (
+        <div className={bodyPad}>
+          <HostInstallWizard
+            key={installing.step}
+            machineId={device.id}
+            machineName={device.name}
+            hasLauncherToken={!!device.hasHostToken}
+            status={status}
+            programs={programs}
+            start={installing}
+            disabled={disabled}
+            onClose={neverInstalled ? undefined : () => { setInstalling(null); refreshStatus(); }}
+            onChanged={refreshStatus}
+          />
+        </div>
+      )}
+      {!installing && offline && !service?.online && (
+        <div className={`flex flex-wrap items-center justify-between gap-2 border-b border-ink/[0.08] bg-ink/[0.02] py-2.5 text-xs text-ink/65 ${padX}`}>
+          <span>{t("请确认机台已开机联网。换了机器或重装过系统时，需要重新安装。")}</span>
+          <button type="button" className={`${button} min-h-8 text-xs`} disabled={disabled} onClick={() => setInstalling({ step: "choose", kiosk: service ? true : null })}>
+            {t("安装到机台")}
+          </button>
+        </div>
+      )}
+      <div className={installing ? "hidden" : "contents"}>
 
       {/* Collapsible update source & manual installation drawer */}
       {updateOpen && (
@@ -702,7 +778,7 @@ export function HostControls({
                     className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
                     placeholder="https://.../prism-launcher.exe"
                     value={manualUrl}
-                    disabled={disabled || offline}
+                    disabled={eitherOff}
                     onChange={(e) => setManualUrl(e.target.value)}
                   />
                 ) : (
@@ -710,14 +786,14 @@ export function HostControls({
                     className={`${input} min-h-8 min-w-0 flex-1 font-mono text-xs`}
                     placeholder={t("填入本地 prism-launcher.exe 路径，如 D:\\Games\\prism-launcher.exe")}
                     value={manualPath}
-                    disabled={disabled || offline}
+                    disabled={eitherOff}
                     onChange={(e) => setManualPath(e.target.value)}
                   />
                 )}
                 <button
                   type="button"
                   className={`${primary} min-h-8 shrink-0 px-3 text-xs`}
-                  disabled={disabled || offline || !!busy}
+                  disabled={eitherOff || !!busy}
                   onClick={() => void applyManualUpdate()}
                 >
                   {busy === "update.apply"
@@ -736,14 +812,14 @@ export function HostControls({
                     className={`${input} min-h-7 font-mono text-[11px]`}
                     placeholder={t("可选：SHA-256（64 位十六进制）")}
                     value={manualSha256}
-                    disabled={disabled || offline}
+                    disabled={eitherOff}
                     onChange={(e) => setManualSha256(e.target.value)}
                   />
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
                     <input
                       type="checkbox"
                       checked={manualForce}
-                      disabled={disabled || offline}
+                      disabled={eitherOff}
                       onChange={(e) => setManualForce(e.target.checked)}
                     />
                     <span>{t("允许覆盖同版本或降级安装（强制）")}</span>
@@ -845,6 +921,18 @@ export function HostControls({
             <ListTodo size={14} aria-hidden="true" />
             {t("任务中心")}
           </button>
+          {isOwner && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "kiosk"}
+              className="focus-ring admin-seg-btn !px-3 !py-1.5 !text-xs"
+              onClick={() => setTab("kiosk")}
+            >
+              <ShieldCheck size={14} aria-hidden="true" />
+              {t("Kiosk")}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1060,7 +1148,7 @@ export function HostControls({
                 <button
                   type="button"
                   className={`${button} min-h-8 border-coral/25 bg-panel px-3 text-xs text-coral hover:bg-coral/5`}
-                  disabled={disabled || offline || !!busy}
+                  disabled={eitherOff || !!busy}
                   onClick={() => setConfirmPower("reboot")}
                 >
                   <RotateCcw size={13} aria-hidden="true" />
@@ -1548,30 +1636,62 @@ export function HostControls({
         </div>
       )}
 
+      {/* Works while the Launcher is offline: the background service has its own connection. */}
+      {tab === "kiosk" && isOwner && (
+        <div className={bodyPad}>
+          <HostKioskPanel machineId={device.id} programs={programs} disabled={disabled} onInstall={(step) => setInstalling({ step, kiosk: true })} onServiceChanged={() => void loadStatus()} />
+        </div>
+      )}
+
       {/* Tab 4: PowerShell Terminal */}
       {tab === "terminal" && (
         <div className={`grid gap-3 ${bodyPad}`}>
+          {isOwner && service?.online && (
+            <select
+              className={`${input} min-h-8 text-xs`}
+              aria-label={t("执行身份")}
+              value={psSystem ? "system" : "user"}
+              disabled={disabled || !!busy}
+              onChange={(e) => setPsSystem(e.target.value === "system")}
+            >
+              <option value="user">{t("以机台当前账号执行")}</option>
+              <option value="system">{t("以 SYSTEM 执行（完全控制机台）")}</option>
+            </select>
+          )}
           <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+            {psSystem ? (
+              <input
+                type="password"
+                autoComplete="off"
+                className={`${input} min-h-8 text-xs`}
+                placeholder={t("机台维护口令")}
+                aria-label={t("机台维护口令")}
+                value={psPassphrase}
+                disabled={psOff}
+                onChange={(e) => setPsPassphrase(e.target.value)}
+              />
+            ) : (<>
             <input
               className={`${input} min-h-8 font-mono text-xs`}
               placeholder={t("工作目录 cwd（可选，留空自动使用允许目录）")}
               value={psCwd}
-              disabled={disabled || offline}
+              disabled={psOff}
               onChange={(e) => setPsCwd(e.target.value)}
             />
             <select
               className={`${input} min-h-8 text-xs`}
               value={psShell}
-              disabled={disabled || offline}
+              disabled={psOff}
               onChange={(e) => setPsShell(e.target.value as "powershell" | "pwsh")}
             >
               <option value="powershell">powershell.exe</option>
               <option value="pwsh">pwsh</option>
             </select>
+            </>)}
             <select
               className={`${input} min-h-8 text-xs`}
               value={psTimeoutMs}
-              disabled={disabled || offline}
+              disabled={psOff}
               onChange={(e) => setPsTimeoutMs(Number(e.target.value))}
             >
               <option value={5000}>5s</option>
@@ -1586,17 +1706,17 @@ export function HostControls({
             className={`${input} w-full font-mono text-xs`}
             placeholder={t("输入 PowerShell 命令或脚本（Ctrl+Enter 执行）")}
             value={psScript}
-            disabled={disabled || offline}
+            disabled={psOff}
             onChange={(e) => setPsScript(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && psScript.trim()) {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && psScript.trim() && psReady) {
                 e.preventDefault();
                 void executePowerShell();
               }
             }}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-ink/45">{t("Ctrl+Enter 执行 · 超时自动终止进程树")}</span>
+            <span className="text-[11px] text-ink/45">{t(psSystem ? "完整脚本会写入操作记录，不要在里面写密码。" : "Ctrl+Enter 执行 · 超时自动终止进程树")}</span>
             <div className="flex items-center gap-2">
               {psResult && (
                 <button
@@ -1610,7 +1730,7 @@ export function HostControls({
               <button
                 type="button"
                 className={`${primary} min-h-8 px-3 text-xs`}
-                disabled={disabled || offline || !psScript.trim() || !!busy}
+                disabled={psOff || !psScript.trim() || !psReady || !!busy}
                 onClick={() => void executePowerShell()}
               >
                 <Play size={13} aria-hidden="true" />
@@ -1653,6 +1773,7 @@ export function HostControls({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

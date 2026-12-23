@@ -37,6 +37,9 @@ pub struct LocalConfig {
     pub token: String,
     #[serde(default, alias = "allowedRoots")]
     pub allowed_roots: Vec<String>,
+    /// Written by the installer on kiosk machines, where PRiSM Agent installs updates.
+    #[serde(default)]
+    pub managed_by_agent: bool,
 }
 
 fn default_auto_update() -> bool { true }

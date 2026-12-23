@@ -769,7 +769,7 @@ async function applyJob(
       expressions[cols.indexOf("channel")] =
         `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.channel=json_extract(payload_json,'$.channel'))
           OR EXISTS(SELECT 1 FROM device_capabilities x WHERE x.shop_id!=? AND json_extract(x.config_json,'$.channel')=json_extract(payload_json,'$.channel'))
-        THEN CASE json_extract(payload_json,'$.kind') WHEN 'launcher' THEN 'ln_' WHEN 'iot' THEN 'iot_' ELSE 'm_' END||lower(hex(randomblob(16)))
+        THEN CASE json_extract(payload_json,'$.kind') WHEN 'launcher' THEN 'ln_' WHEN 'iot' THEN 'iot_' WHEN 'agent' THEN 'ag_' ELSE 'm_' END||lower(hex(randomblob(16)))
         ELSE json_extract(payload_json,'$.channel') END`;
       expressions[cols.indexOf("credential_hash")] =
         `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))

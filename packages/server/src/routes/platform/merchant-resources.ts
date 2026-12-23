@@ -36,6 +36,7 @@ import {
   type Resource,
 } from "../../resources/resource.js";
 import {
+  agentNodeId,
   allocateBeaconId,
   bindingsByNode,
   getNode,
@@ -552,9 +553,16 @@ merchantResourceRouter.get("/machines/:id/host", async (c) => {
   if (!host) return c.json({ bound: false, online: false, program: null, nodeId: null, config: null });
   const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
   const relay = machineRelayNamespace(c.env);
-  const live = target && relay ? await relay.getByName(target.channel).nodeStatus().catch(() => null) : null;
+  const statusOf = (channel: string | undefined) =>
+    channel && relay ? relay.getByName(channel).nodeStatus().catch(() => null) : null;
+  const agent = await getNode(c.env.DB, shopId, agentNodeId(device.id));
+  const [live, service] = await Promise.all([statusOf(target?.channel), statusOf(agent?.channel)]);
   return c.json({
     bound: true,
+    // The kiosk background service, a connection of its own; null on a machine without one.
+    service: agent ? { online: service?.online ?? false, connection: service?.session ?? null } : null,
+    // A different value later means the Launcher has started again since.
+    connection: live?.session ?? null,
     online: live?.online ?? false,
     program: live?.program ?? null,
     version: live?.version ?? null,
@@ -613,6 +621,7 @@ merchantResourceRouter.put("/machines/:id/host/config", async (c) => {
     effects: await capabilityEffects(c.env.DB, { shopId, deviceId: device.id, resourceName: device.name, next: stored }),
   });
   await syncNodeConfig(c.env.DB, c.env, shopId, nodeId);
+  await syncNodeConfig(c.env.DB, c.env, shopId, agentNodeId(device.id));
   if (existing?.nodeId && existing.nodeId !== nodeId) {
     await syncNodeConfig(c.env.DB, c.env, shopId, existing.nodeId);
   }
@@ -1377,6 +1386,7 @@ async function nextCapabilities(
         syncNodes.add(hostBefore.nodeId);
       }
     }
+    nodeEffects.push(await nodeRemoval(c.env.DB, shopId, agentNodeId(machineId), "agent"));
     next.delete("host");
   } else if (body.host !== undefined || (body.rotateHostToken && hostBefore)) {
     const nodeId = body.host?.nodeId ?? hostBefore?.nodeId ?? `ln_${machineId}`;
@@ -1421,6 +1431,7 @@ async function nextCapabilities(
     }));
     if (hostBefore?.nodeId && hostBefore.nodeId !== nodeId) syncNodes.add(hostBefore.nodeId);
     syncNodes.add(nodeId);
+    syncNodes.add(agentNodeId(machineId));
     next.set("host", { config: parsedHost.data, secrets: {}, credentialHash: null });
   } else if (hostBefore) {
     const existingNode = await getNode(c.env.DB, shopId, hostBefore.nodeId).catch(() => null);
@@ -1843,6 +1854,7 @@ merchantResourceRouter.delete("/machines/:id", async (c) => {
       await nodeRemoval(c.env.DB, machine.shop_id, `io_${id}`, "hinata_io"),
       await nodeRemoval(c.env.DB, machine.shop_id, `ln_${id}`, "launcher"),
       await nodeRemoval(c.env.DB, machine.shop_id, `iot_${id}`, "iot"),
+      await nodeRemoval(c.env.DB, machine.shop_id, agentNodeId(id), "agent"),
       id in existingLoc.resources
         ? await locationSettingsEffect(c.env.DB, machine.shop_id, existingLoc, withResourceLocationOverride(existingLoc, id, null), machine.name)
         : null,
