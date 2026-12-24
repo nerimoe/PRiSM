@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Camera, CreditCard, Keyboard, Play, RotateCw, Square, Type, Wrench } from "lucide-react";
+import { Camera, CreditCard, Play, RotateCw, Square, Type, Wrench } from "lucide-react";
 import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { deviceActions } from "../resource-capabilities";
 import { stayLength, tileView } from "../resource-tile";
 import { ZoomPicture } from "../ZoomPicture";
-import { CoinDots, Confirm, TaskResult, field, plainButton, primaryButton, tileColor } from "./ui";
+import { CoinDots, Confirm, TaskResult, field, plainButton, primaryButton, quietButton, tileColor } from "./ui";
 import { useActions, type PaneContext } from "./use-actions";
 
 /** The coin a game takes: its own, or the machine's. */
@@ -57,7 +57,8 @@ export function MachinePlay({ context, game, occupancy }: {
   const off = !device.enabled || !canOperate || !!actions.busy;
   const hostOff = off || device.hostOnline !== true;
   const coin = coinOf(device, game);
-  const keys = (device.keys ?? []).filter((key) => key.id !== coin.keyId);
+  const keyed = names.includes("key.press") ? (device.keys ?? []).filter((key) => key.id !== coin.keyId) : [];
+  const typable = !!device.host && canManage;
   const other = game && program && !running ? device.host?.programs.find((one) => one.name === program) : null;
   const title = game ? (game.title ?? game.name) : device.name;
 
@@ -137,9 +138,21 @@ export function MachinePlay({ context, game, occupancy }: {
           </div>
         )}
         <div className="grid min-w-0 gap-3.5">
-          <div>
-            <h2 className="rw-title">{title}</h2>
-            <p className="rw-sub !text-[13px]">{status}</p>
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div className="min-w-0">
+              <h2 className="rw-title">{title}</h2>
+              <p className="rw-sub !text-[13px]">{status}</p>
+            </div>
+            {running && canManage && canOperate && (
+              <div className="flex flex-wrap gap-1">
+                <Confirm className={quietButton} disabled={hostOff} confirm="重开"
+                  label={<><RotateCw size={14} aria-hidden="true" />{t(actions.busy === "restart" ? "重开中…" : "重开")}</>}
+                  question={t("游戏会关掉再重新打开。")} onConfirm={() => void restart()} />
+                <Confirm className={quietButton} disabled={hostOff} confirm="停止"
+                  label={<><Square size={12} aria-hidden="true" />{t("停止")}</>}
+                  question={t("停止后不会自动重开，下次开机照常启动。")} onConfirm={() => void stop()} />
+              </div>
+            )}
           </div>
           {acting && view.coins && <CoinDots value={view.coins.value} cap={game ? coin.cap : view.coins.cap} old={view.coins.old} />}
           {canOperate && (
@@ -159,25 +172,20 @@ export function MachinePlay({ context, game, occupancy }: {
                   <CreditCard size={16} aria-hidden="true" />{t("刷卡")}
                 </button>
               )}
-              {acting && device.host && canManage && (
-                <button type="button" className={plainButton} aria-expanded={typing === "text"} disabled={hostOff} onClick={() => setTyping(typing === "text" ? null : "text")}>
-                  <Type size={16} aria-hidden="true" />{t("输入文字")}
-                </button>
-              )}
-              {acting && names.includes("key.press") && keys.map((key) => (
-                <button key={key.id} type="button" className={plainButton} disabled={off} onClick={() => void actions.send("key.press", { keyId: key.id }, `key:${key.id}`)}>
-                  <Keyboard size={16} aria-hidden="true" />{key.name}
+            </div>
+          )}
+          {canOperate && acting && (keyed.length > 0 || typable) && (
+            <div className="rw-keys" role="group" aria-label={t("按键")}>
+              <span className="rw-keys-name" aria-hidden="true">{t("按键")}</span>
+              {keyed.map((key) => (
+                <button key={key.id} type="button" className="focus-ring rw-key" disabled={off} onClick={() => void actions.send("key.press", { keyId: key.id }, `key:${key.id}`)}>
+                  {key.name}
                 </button>
               ))}
-              {running && canManage && (
-                <Confirm className={plainButton} disabled={hostOff} confirm="重开"
-                  label={<><RotateCw size={14} aria-hidden="true" />{t(actions.busy === "restart" ? "重开中…" : "重开")}</>}
-                  question={t("游戏会关掉再重新打开。")} onConfirm={() => void restart()} />
-              )}
-              {running && canManage && (
-                <Confirm className={plainButton} disabled={hostOff} confirm="停止"
-                  label={<><Square size={12} aria-hidden="true" />{t("停止")}</>}
-                  question={t("停止后不会自动重开，下次开机照常启动。")} onConfirm={() => void stop()} />
+              {typable && (
+                <button type="button" className="focus-ring rw-key" aria-expanded={typing === "text"} disabled={hostOff} onClick={() => setTyping(typing === "text" ? null : "text")}>
+                  <Type size={14} aria-hidden="true" />{t("输入文字")}
+                </button>
               )}
             </div>
           )}
