@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Camera, CreditCard, Keyboard, Play, Square, Type } from "lucide-react";
 import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
@@ -35,8 +35,15 @@ export function MachinePlay({ context, game, occupancy }: {
   const [text, setText] = useState("");
   // What was just started or stopped, until the machine says so itself.
   const [asked, setAsked] = useState<{ program: string | null; before: string | null | undefined } | null>(null);
-  /** Known to hold the Launcher's automatic start back, because it was stopped here or said so. */
+  /** The Launcher holds its automatic start back. It keeps doing so when the machine restarts, so it is asked. */
   const [paused, setPaused] = useState(false);
+  const asks = !!device.host && canManage && device.hostOnline === true;
+  useEffect(() => {
+    if (!asks) return;
+    let gone = false;
+    void Api.hostTasks(device.id).then((now) => { if (!gone) setPaused(!!now.maintenance); }).catch(() => {});
+    return () => { gone = true; };
+  }, [asks, device.id]);
   const reported = device.hostOnline === false ? null : device.hostProgram ?? null;
   const program = asked && asked.before === device.hostProgram ? asked.program : reported;
 
@@ -58,8 +65,10 @@ export function MachinePlay({ context, game, occupancy }: {
     if (!await actions.command({ action: "switch", name: game!.name }, t("正在启动{name}", { name: title }))) return;
     setAsked({ program: game!.name, before: device.hostProgram });
     void reload();
+    // Stopping paused the automatic start, so starting brings it back. Only now that this game
+    // runs: before, the Launcher would start its default game.
     const now = await Api.hostTasks(device.id).catch(() => null);
-    setPaused(!!now?.maintenance);
+    if (now ? now.maintenance : paused) await resume();
   }
   /** The Launcher starts a game again when it exits, unless it is told to pause; stopping one is only possible then. */
   async function stop() {
