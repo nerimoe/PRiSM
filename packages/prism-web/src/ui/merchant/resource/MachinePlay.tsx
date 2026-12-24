@@ -108,12 +108,12 @@ export function MachinePlay({ context, game, occupancy }: {
     <div className="grid gap-4">
       {paused && (
         <div role="status" className="maintenance-banner">
-          <Wrench size={22} aria-hidden="true" />
+          <span className="icon"><Wrench size={18} aria-hidden="true" /></span>
           <div className="min-w-0 flex-1">
             <strong>{t("维护模式已开启")}</strong>
             <p>{t("游戏退出后、开机后都不会自动启动。")}</p>
           </div>
-          <button type="button" className="focus-ring" disabled={hostOff} onClick={() => void resume()}>{t("结束维护")}</button>
+          <button type="button" className={plainButton} disabled={hostOff} onClick={() => void resume()}>{t("结束维护")}</button>
         </div>
       )}
       <div className={device.host && canManage ? "rw-play" : "grid gap-4"}>

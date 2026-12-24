@@ -103,17 +103,17 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
   ) : null;
   return <>{entry}{(maintenance || visible || error) && <div className={`host-task-center ${maintenance ? "is-maintaining" : ""}`}>
     {maintenance && <div role="status" className="maintenance-banner">
-      <Wrench size={22} aria-hidden="true" />
+      <span className="icon"><Wrench size={18} aria-hidden="true" /></span>
       <div className="min-w-0 flex-1">
         <strong>{t("维护模式已开启")}</strong>
         <p>{t("游戏退出后、开机后都不会自动启动。")}</p>
       </div>
-      {currentProgram && <button type="button" className="focus-ring is-quiet"
+      {currentProgram && <button type="button" className="focus-ring rw-btn"
         disabled={disabled || busy} title={programLabel(currentProgram)}
         onClick={() => void command({ action: "stop" })}>
         <Square size={12} aria-hidden="true" />{t("停止当前游戏")}
       </button>}
-      <button type="button" className="focus-ring" disabled={disabled || busy}
+      <button type="button" className="focus-ring rw-btn" disabled={disabled || busy}
         onClick={() => void command({ action: "maintenance.set", enabled: false })}>
         {t("结束维护")}
       </button>
