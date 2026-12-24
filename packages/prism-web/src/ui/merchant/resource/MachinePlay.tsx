@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Camera, CreditCard, Play, RotateCw, Square, Type, Wrench } from "lucide-react";
 import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
@@ -17,7 +17,7 @@ export const coinOf = (device: Resource, game: HostProgram | null) =>
   };
 
 /** The last picture taken of each machine's screen, kept while the page is open. */
-const screens = new Map<string, { src: string; at: string }>();
+const screens = new Map<string, { src: string; at: string; ratio?: number }>();
 
 /**
  * The machine as it is played: its screen, who is on it, its credits, and the buttons that act on
@@ -92,6 +92,7 @@ export function MachinePlay({ context, game, occupancy }: {
     const next = {
       src: `data:${typeof answer.mime === "string" ? answer.mime : "image/jpeg"};base64,${answer.data}`,
       at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      ratio: Number(answer.width) / Number(answer.height) || undefined,
     };
     screens.set(device.id, next);
     setScreen(next);
@@ -125,7 +126,7 @@ export function MachinePlay({ context, game, occupancy }: {
       )}
       <div className={device.host && canManage ? "rw-play" : "grid gap-4"}>
         {device.host && canManage && (
-          <div className="rw-stage" style={{ background: tileColor(game?.name ?? device.id) }}>
+          <div className="rw-stage" style={{ background: tileColor(game?.name ?? device.id), ...(screen?.ratio && acting && { "--ratio": screen.ratio }) } as CSSProperties}>
             {screen && acting
               ? <ZoomPicture src={screen.src} alt={t("{name} 截屏", { name: device.name })} className="block size-full" />
               : <span className="rw-stage-name" aria-hidden="true">{[...title.trim()][0]}</span>}
