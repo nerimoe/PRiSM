@@ -79,7 +79,7 @@ export function ClimatePane({ context, powerOffAt, onRemoved }: PaneProps & { po
       </PaneTitle>
       {canOperate && (
         <div className="mt-5">
-          <ClimateControls state={state?.climate ?? null} busy={actions.busy} disabled={!device.enabled} send={(action, extra) => void actions.send(action, extra)} powerClass={`${primaryButton} justify-self-start`} />
+          <ClimateControls state={state?.climate ?? null} busy={actions.busy} disabled={!device.enabled} send={(action, extra) => void actions.send(action, extra)} powerClass={`${primaryButton} justify-self-start max-md:!min-h-[52px] max-md:w-full`} />
         </div>
       )}
       <div className="mt-3"><TaskResult error={actions.error} message="" /></div>

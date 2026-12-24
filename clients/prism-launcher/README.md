@@ -53,7 +53,7 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 
 - **原生单文件 EXE**：`windows_subsystem = "windows"`，无黑框、无运行时依赖。
 - **离线缓存与安全切换**：首次连线拿到 `node.setConfig` 后启动默认程序并缓存至 `%LOCALAPPDATA%\PRiSM Launcher`，后续开机可离线冷启动；切换或停止游戏时先将前台焦点从待结束的旧游戏或任务栏移交桌面，再终止旧 Job 等待进程树退出；恢复新游戏前清理任务栏焦点、授予前台切换权限并在后台激活新游戏主窗口，避免 Windows 任务栏弹出或开始菜单残留键盘焦点框。
-- **路径隔离与进程树控制**：所有文件操作与 PowerShell `cwd` 均做规范化及符号链接逃逸校验，本地 `allowed_roots` 优先级高于远端下发配置；PowerShell 通过 `-EncodedCommand` 与受限管道在独立 Windows Job Object 中运行，单流输出上限 64 KiB，超时自动清理整棵子进程树。
+- **路径隔离与进程树控制**：所有文件操作与 PowerShell `cwd` 均做规范化及符号链接逃逸校验，本地 `allowed_roots` 优先级高于远端下发配置；PowerShell 通过 `-EncodedCommand` 与受限管道在独立 Windows Job Object 中运行，单流输出上限 64 KiB，超时自动清理整棵子进程树。默认不输出进度；PowerShell 写到错误流的 CLIXML 会还原成普通文字（`host_ops.rs` 的 `clixml_to_text`，0.3.14）。
 - **非阻塞命令执行**：按键、截屏、切游戏、文件操作与 PowerShell 均在后台阻塞线程池执行，不会阻塞 WebSocket 60 秒心跳；入站帧上限提升至 1 MiB 以安全承载 512 KiB 文件上传。
 - **令牌失效保护**：收到 `401/403` 停止重连并保持进程存活，避免关闭 Job Object 误杀正在运行的游戏。
 - **持久化日志与远程取回（0.3.9）**：日志写入 `%LOCALAPPDATA%\PRiSM Launcher\launcher.log`，逐行落盘，单文件满 512 KiB 轮转为 `launcher.log.1` / `.2`，重启与崩溃后保留。每次启动写一行 `===== PRiSM Launcher vX.Y.Z 启动 (pid N) =====` 分隔各次运行；任何线程 panic 都会先记一行 `PANIC 线程 … 于 文件:行:列: 消息` 再继续展开（GUI 子系统进程没有 stderr，此前崩溃不留痕迹）。主机命令 `{"action":"log.read"}`（`host.log.read`，设备管理权限与操作审计，日志正文不进审计）返回 `{path, content, size, truncated}`：`content` 是跨轮转文件拼接后最新的至多 512 KiB 文本（旧行在前，截断时丢弃开头不完整的一行），`size` 为全部日志字节数。机台操作页「任务中心」的「下载日志」按钮调用它并保存为 `.log` 文件，节点重新上线后即可取回上次运行（含崩溃前）的日志。

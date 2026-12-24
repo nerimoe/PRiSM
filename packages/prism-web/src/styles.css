@@ -2950,6 +2950,7 @@ button.credential-row:not(:disabled):active {
 .account-footer .session-action { width: 100%; }
 .maintenance-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 14px; border-radius: 14px; background: var(--admin-warn-bg); }
 .maintenance-banner > .icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #f0a400; color: #fff; }
+.maintenance-banner > .min-w-0 { flex: 1 1 13rem; }
 .maintenance-banner strong { display: block; font-size: 14.5px; font-weight: 600; }
 .maintenance-banner p { color: var(--admin-muted); font-size: 12.5px; }
 .maintenance-banner .rw-btn { background: var(--admin-card); }
@@ -3088,12 +3089,12 @@ button.credential-row:not(:disabled):active {
   line-height: 1.5;
 }
 .rw-nav { padding: 14px 12px 20px; border-right: 1px solid var(--admin-outline-soft); background: color-mix(in srgb, var(--admin-bg) 60%, var(--admin-card)); }
-.rw-nav-inner { position: sticky; top: 14px; max-height: calc(100dvh - 5rem); overflow-y: auto; }
+.rw-nav-inner { position: sticky; top: 14px; max-height: calc(100dvh - 3.75rem); overflow-y: auto; scrollbar-width: thin; }
 .rw-main { min-width: 0; padding: 28px 36px 40px; }
 .rw-main > * { max-width: 760px; }
-.rw-main > .is-full { max-width: none; }
-.rw-cap { padding: 16px 10px 5px; font-size: 12px; color: var(--admin-muted); }
-.rw-item { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 40px; padding: 5px 10px; border-radius: 10px; text-align: left; }
+
+.rw-cap { padding: 13px 10px 4px; font-size: 12px; color: var(--admin-muted); }
+.rw-item { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 36px; padding: 3px 10px; border-radius: 10px; text-align: left; }
 .rw-item:hover { background: var(--admin-surface-hi); }
 .rw-item[aria-current="page"] { background: var(--admin-nav-on); }
 .rw-item > svg { flex: none; margin: 0 6px; color: var(--admin-muted); }
@@ -3127,6 +3128,8 @@ button.credential-row:not(:disabled):active {
 .rw-input:disabled { opacity: .55; }
 .rw-input.is-long { width: 21rem; }
 .rw-input.is-path { width: 21rem; font-family: var(--admin-mono); font-size: 12.5px; }
+.rw-input.is-code { padding: 12px 14px; font-family: var(--admin-mono); font-size: 13px; line-height: 1.6; }
+.rw .admin-input.w-auto { width: auto; }
 .rw-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 11px 16px; border-radius: 12px; font-size: 13.5px; background: var(--admin-warn-bg); }
 .rw-notice.is-bad { background: var(--admin-fail-bg); color: var(--admin-fail); }
 .rw-notice.is-ok { background: var(--admin-ok-bg); }
@@ -3138,7 +3141,16 @@ button.credential-row:not(:disabled):active {
 .rw-stage > button > img { width: 100%; height: 100%; object-fit: contain; background: #0b0c10; }
 .rw-stage-name { font-size: 64px; font-weight: 700; opacity: .9; }
 .rw-stage-btn { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 8px; background: rgb(0 0 0 / .5); color: #fff; font-size: 12px; }
-.rw-play { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 24px; }
+.rw-play { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 24px; }
+/* A question at the button that asks it, over the page instead of between its parts. */
+.rw-confirm { position: relative; display: inline-flex; }
+.rw-confirm-card { position: absolute; z-index: 20; display: grid; gap: 10px; padding: 14px; border: 1px solid var(--admin-outline-soft); border-radius: 14px; background: var(--admin-card); box-shadow: 0 8px 28px rgb(0 0 0 / .16); font-size: 13.5px; line-height: 1.5; text-align: left; white-space: normal; }
+.rw-send { display: flex; gap: 8px; min-width: 0; }
+.rw-send > input { flex: 1 1 auto; }
+.rw-drawer { padding: 4px 0 14px; border-bottom: 1px solid var(--admin-outline-soft); }
+.rw-qr { display: flex; flex-wrap: wrap; align-items: center; gap: 28px; }
+.rw-qr > :first-child { border: 1px solid var(--admin-outline-soft); }
+.rw-qr > :last-child { flex: 1 1 18rem; min-width: 0; }
 .rw-ops { display: flex; flex-wrap: wrap; gap: 8px; }
 .rw-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .rw-keys-name { margin-right: 4px; font-size: 12px; color: var(--admin-muted); }
@@ -3148,30 +3160,82 @@ button.credential-row:not(:disabled):active {
 .rw-chip { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--admin-outline); border-radius: 999px; font-size: 13px; }
 .rw-chip[aria-pressed="true"] { border-color: transparent; background: var(--admin-nav-on); color: var(--admin-nav-on-fg); font-weight: 500; }
 .rw-savebar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding: 12px 0; border-top: 1px solid var(--admin-outline-soft); background: var(--admin-card); }
+.rw-row:has(+ .rw-savebar) { border-bottom: 0; }
+.rw-embed + .rw-savebar { margin-top: -17px; }
+.rw-note + form { margin-top: 10px; }
 .rw-seat { display: flex; align-items: center; gap: 10px; min-height: 66px; padding: 10px 8px 10px 14px; border: 1px solid var(--admin-outline); border-radius: 12px; }
 .rw-seat.is-free { border-style: dashed; color: var(--admin-muted); }
 
 /* The editor's sections inside this page: the same rows instead of tinted cards. */
-.rw-embed .bill-entry { margin: 0; padding: 0; border-radius: 0; background: none; gap: 0; }
-.rw-embed .bill-entry > .grid { gap: 0; }
-.rw-embed .bill-entry > .grid[class*="12rem"], .rw-embed .bill-entry > .grid.sm\:grid-cols-2, .rw-embed .bill-entry > .grid > .sm\:grid-cols-2 { gap: 0; grid-template-columns: minmax(0, 1fr); }
-.rw-embed .bill-entry > .grid + .grid.gap-2\.5 { gap: 10px; }
-.rw-embed :is(div, section).bg-panel.border { border-color: var(--admin-outline-soft) !important; border-radius: 12px; box-shadow: none !important; }
-.rw-embed .bill-entry > :is(.border, .admin-segmented) { margin: 8px 0; }
-.rw-embed :is(legend, .bill-entry > div > span.text-sm.font-medium) { font-size: 14px; font-weight: 400; }
-.rw-embed .admin-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 21rem); align-items: center; gap: 4px 16px; min-height: 56px; padding: 9px 0; border-bottom: 1px solid var(--admin-outline-soft); font-size: 14px; font-weight: 400; color: var(--admin-text); }
+.rw-embed :is(.grid, section.grid) { gap: 0; }
+.rw-embed .bill-entry { margin: 0; padding: 0; border-radius: 0; background: none; }
+.rw-embed :is(.sm\:grid-cols-2, .sm\:grid-cols-3, [class*="grid-cols-[12rem"]) { grid-template-columns: minmax(0, 1fr); }
+.rw-embed :is(.admin-field, .editor-row) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 21rem); align-items: center; gap: 4px 16px; min-height: 56px; padding: 9px 0; border-bottom: 1px solid var(--admin-outline-soft); font-size: 14px; font-weight: 400; color: var(--admin-text); }
+.rw-embed .editor-row > div > .grid { gap: 8px; }
+.rw-embed .editor-row > .grid { gap: 8px; }
+.rw-embed .editor-row > .admin-segmented { gap: 2px; }
+.rw-embed :is(.admin-field, .editor-row, legend, .bill-entry > div) span.text-sm.font-medium, .rw-embed legend { font-size: 14px; font-weight: 400; }
+/* A number needs no more room than its digits. */
+.rw-embed .admin-field:has(input[type="number"]) { grid-template-columns: minmax(0, 1fr) 9rem; }
 .rw-embed label.justify-between { min-height: 56px; padding: 9px 0; border-bottom: 1px solid var(--admin-outline-soft); border-radius: 0; background: none; font-size: 14px; font-weight: 400; }
-.rw-embed .admin-input { border-color: var(--admin-outline); background: var(--admin-card); }
-.rw-embed p:not(.rounded-xl) { padding: 6px 0; }
+.rw-embed label.justify-between:hover { background: none; }
+.rw-embed p.rounded-xl { margin: 12px 0; }
+.rw-embed p:not(.rounded-xl, .rounded-lg, .rounded-full) { margin: 0; padding: 8px 0; font-size: 12px; line-height: 1.6; color: var(--admin-muted); }
+.rw-embed .editor-row p { padding: 0; }
+/* What is said about a row belongs above the line that ends it. */
+.rw-embed :is(.admin-field, label.justify-between):has(+ p:not(.rounded-xl)) { border-bottom: 0; padding-bottom: 2px; }
+.rw-embed :is(.admin-field, label.justify-between) + p:not(.rounded-xl) { max-width: none; padding: 0 0 12px; border-bottom: 1px solid var(--admin-outline-soft); }
+.rw-embed .bill-entry > .grid:has(+ p) > .admin-field { border-bottom: 0; padding-bottom: 2px; }
+.rw-embed .bill-entry > .grid:has(> .admin-field) + p { padding: 0 0 12px; border-bottom: 1px solid var(--admin-outline-soft); }
+/* A block that is not a row: flat, one shade off the page. */
+.rw-embed :is(div, section).bg-panel.border:not(.editor-key) { gap: 10px; margin: 12px 0; border: 0; border-radius: 12px; background: var(--admin-bg); box-shadow: none !important; }
+.rw-embed :is(div, section).bg-panel.border p { padding: 0; }
+.rw-embed .bg-panel code { font-size: 12px; }
+.rw-embed .editor-key { padding: 9px 0; border-width: 0 0 1px; border-color: var(--admin-outline-soft); border-radius: 0; background: none; box-shadow: none !important; gap: 6px; }
+.rw-embed .editor-key .grid { gap: 8px; }
+.rw-embed fieldset.bill-entry { padding: 14px 0; border-bottom: 1px solid var(--admin-outline-soft); gap: 8px; }
+.rw-embed fieldset.bill-entry .grid { gap: 8px; }
+.rw-embed fieldset.bill-entry p { padding: 0; }
+.rw-embed fieldset.bill-entry label .grid { gap: 2px; }
+.rw-embed fieldset.bill-entry legend { float: left; margin: 0 0 8px; }
+.rw-embed fieldset.bill-entry legend + * { clear: both; }
+.rw-embed ul.grid { gap: 0; }
+.rw-embed ul.grid > li.rounded-2xl { padding: 12px 0; border-bottom: 1px solid var(--admin-outline-soft); border-radius: 0; background: none; }
+.rw-embed ul.grid > li.rounded-2xl:last-child { border-bottom: 0; }
+.rw-embed details { padding: 10px 0; }
+.rw-embed .rw-h3 { padding: 4px 0 6px; }
 
 /* The Launcher's views. */
-.rw-host.is-windows section.rounded-xl { padding: 13px 0; border-width: 0 0 1px; border-color: var(--admin-outline-soft) !important; border-radius: 0 !important; background: none; box-shadow: none !important; }
-.rw-host .host-task-center:not(.is-maintaining) { order: 2; margin-top: 14px; }
+.rw-host .rw-drawer section.rounded-xl { box-shadow: none !important; gap: 10px; padding: 14px; border: 0; border-radius: 12px; background: var(--admin-bg); }
+.rw-host .host-task-center { order: 2; margin-top: 14px; }
 .rw-host .rw-host-footer { order: 3; }
-.rw-host .admin-input, .rw-assets .admin-input { border-color: var(--admin-outline); background: var(--admin-card); }
+/* Buttons and fields that also live in dialogs take this page's shape here. */
+:is(.rw-embed, .rw-host, .rw-door) :is(.admin-btn-muted, .admin-btn-primary, .admin-btn-danger) { min-height: 36px !important; padding: 0 14px !important; border: 1px solid var(--admin-outline); border-radius: 10px; background: var(--admin-card); color: var(--admin-text); font-size: 13px !important; font-weight: 500; }
+:is(.rw-embed, .rw-host, .rw-door) :is(.admin-btn-muted, .admin-btn-danger):hover:not(:disabled) { background: var(--admin-surface-hi); }
+:is(.rw-embed, .rw-host, .rw-door) .admin-btn-primary { border-color: transparent; background: var(--admin-nav-on-fg); color: var(--admin-solid-fg); }
+:is(.rw-embed, .rw-host, .rw-door) .admin-btn-primary:hover:not(:disabled) { background: var(--admin-solid-hover); }
+:is(.rw-embed, .rw-host, .rw-door) .admin-btn-danger { color: var(--admin-fail); }
+:is(.rw-embed, .rw-host, .rw-door) button.rounded-full { border-radius: 10px; }
+.rw-embed .admin-input, .rw-host .admin-input, .rw-door .admin-input, .rw-assets .admin-input { border-color: var(--admin-outline); background: var(--admin-card); }
+
+@media (min-width: 1600px) {
+  .rw-main { padding: 32px 48px 48px; }
+  .rw-main > * { max-width: 900px; }
+}
+.rw-main > .is-full { max-width: none; }
+/* Beside the shop's own menu, or on a tablet, there is less room. */
+@media (min-width: 768px) and (max-width: 1199px) {
+  .rw { grid-template-columns: 14.5rem minmax(0, 1fr); }
+  .rw-main { padding: 24px 24px 36px; }
+  .rw-play { gap: 18px; }
+  .rw-stage { width: min(180px, 260px * var(--ratio)); }
+  .rw-stage-name { padding-bottom: 26px; font-size: 40px; line-height: 1; }
+  .rw-input.is-long, .rw-input.is-path { width: 16rem; }
+  .rw-embed :is(.admin-field, .editor-row) { grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); }
+}
 
 @media (max-width: 767px) {
-  .rw { display: block; min-height: 0; margin: 0 -16px -36px; border-width: 1px 0 0; border-radius: 0; }
+  .rw { display: block; min-height: calc(100dvh - 4rem); margin: 0 -16px -36px; border-width: 1px 0 0; border-radius: 0; }
   .rw-nav { padding: 4px 16px 32px; border: 0; background: none; }
   .rw-nav-inner { position: static; max-height: none; }
   .rw-nav .rw-item { min-height: 56px; padding: 7px 0; border-bottom: 1px solid var(--admin-outline-soft); border-radius: 0; font-size: 15px; }
@@ -3180,18 +3244,22 @@ button.credential-row:not(:disabled):active {
   .rw-nav .rw-line .rw-item { min-width: 0; flex: 1; border-bottom: 0; }
   .rw-cap { padding: 20px 0 2px; }
   .rw-main { padding: 14px 16px 32px; }
+  .rw-main.rw-home { padding-bottom: 6px; }
   .rw-title { font-size: 24px; }
   .rw-play { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .rw-stage { justify-self: center; width: min(100%, 420px * var(--ratio)); }
-  .rw-home .rw-ops { display: grid; grid-template-columns: 1fr 1fr; }
-  .rw-home .rw-ops > .rw-btn { min-height: 42px; }
-  .rw-home .rw-ops > .rw-btn-primary:first-child + .rw-btn:last-child { grid-column: 1 / -1; }
+  .rw-stage { --ratio: 2.2; justify-self: center; width: min(100%, 420px * var(--ratio)); }
+  .rw-ops { display: grid; grid-template-columns: 1fr 1fr; }
+  .rw-ops > .rw-btn { min-height: 42px; }
+  .rw-ops > .rw-btn-primary:first-child + .rw-btn:last-child { grid-column: 1 / -1; }
   .rw-keys-name { flex: 0 0 100%; }
   .rw-key { min-height: 40px; padding: 0 14px; font-size: 13.5px; }
-  .rw-home .rw-ops > .rw-btn-primary { grid-column: 1 / -1; min-height: 52px; border-radius: 12px; font-size: 16px; }
-  .rw-home .rw-ops > :not(.rw-btn) { grid-column: 1 / -1; }
+  .rw-ops > .rw-btn-primary { grid-column: 1 / -1; min-height: 52px; border-radius: 12px; font-size: 16px; }
+  .rw-ops > .rw-confirm > .rw-btn { width: 100%; min-height: 42px; }
   .rw-row:has(.rw-input.is-long, .rw-input.is-path) { display: block; }
   .rw-row:has(.rw-input.is-long, .rw-input.is-path) > .rw-control { max-width: none; margin-top: 8px; }
   .rw-input.is-long, .rw-input.is-path { width: 100%; }
-  .rw-embed .admin-field { grid-template-columns: minmax(0, 1fr); }
+  .rw-row:has(.rw-send) { display: block; }
+  .rw-row:has(.rw-send) > .rw-control { display: block; max-width: none; margin-top: 8px; }
+  .rw-qr { justify-content: center; }
+  .rw-embed :is(.admin-field, .editor-row) { grid-template-columns: minmax(0, 1fr); }
 }

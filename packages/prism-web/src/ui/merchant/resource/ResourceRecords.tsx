@@ -305,8 +305,8 @@ function ResourceHistory({
   const { timeZone } = useMerchant();
   return (
     <section className="flex min-h-0 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-ink/10 px-5 py-3.5">
-        <h3 className="text-sm font-medium text-ink">{t("事件日志")}</h3>
+      <div className="flex items-center justify-between gap-2 min-h-12 border-b border-ink/[0.06] px-5 py-2.5">
+        <h3 className="text-sm font-semibold">{t("事件日志")}</h3>
       </div>
       <div className="max-h-[65vh] min-h-[16rem] overflow-y-auto px-5 py-4">
         <ShopOperationHistory

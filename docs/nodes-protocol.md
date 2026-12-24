@@ -163,7 +163,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.fs.rename` | `{ "from": "...", "to": "...", "overwrite": false, "expires_at": ... }` | `{ "from": "...", "to": "..." }` |
 | Launcher | `host.fs.copy` | `{ "from": "...", "to": "...", "overwrite": false, "expires_at": ... }` | `{ "from": "...", "to": "..." }` |
 | Launcher | `host.fs.delete` | `{ "path": "...", "recursive": false, "expires_at": ... }` | `{ "path": "...", "deleted": true }` |
-| Launcher | `host.powershell` | `{ "script": "...", "cwd"?: "...", "timeoutMs": 15000, "shell": "powershell" \| "pwsh", "expires_at": ... }` | `{ "stdout": "...", "stderr": "...", "exitCode": 0, "timedOut": false, "durationMs": 42 }` |
+| Launcher | `host.powershell` | `{ "script": "...", "cwd"?: "...", "timeoutMs": 15000, "shell": "powershell" \| "pwsh", "expires_at": ... }` | `{ "stdout": "...", "stderr": "...", "exitCode": 0, "timedOut": false, "durationMs": 42 }`。`stderr` 是控制台里会看到的文字：Windows PowerShell 写到错误流的 CLIXML 由节点还原，进度信息丢弃（Launcher 与 Agent 0.3.14 起；更早的版本会原样返回 `#< CLIXML …`） |
 | Launcher | `host.download.inspect` | `{ "source": "...", "destDir": "D:\\Games", "expires_at": ... }` | `{ "kind": "qq_flash" \| "https", "title": "...", "destDir": "...", "files": [...] }` |
 | Launcher | `host.download.start` | `{ "source": "...", "destDir": "D:\\Games", "conflict": "skip" \| "overwrite", "fileIds"?: [...], "filename"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "downloading", ... } }` |
 | Launcher | `host.download.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |

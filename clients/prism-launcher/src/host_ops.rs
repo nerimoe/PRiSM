@@ -915,7 +915,7 @@ mod win_ps {
     ) -> Result<Value, String> {
         let exe = resolve_shell_exe(flavor)?;
         let wrapped = format!(
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n{script}"
+            "$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n{script}"
         );
         let utf16le: Vec<u8> = wrapped.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         let encoded = BASE64.encode(&utf16le);
@@ -1071,6 +1071,7 @@ mod win_ps {
 
         let (stdout, stdout_truncated) = out_reader.join().unwrap_or_default();
         let (stderr, stderr_truncated) = err_reader.join().unwrap_or_default();
+        let stderr = super::clixml_to_text(&stderr);
 
         Ok(json!({
             "stdout": stdout,
@@ -1082,6 +1083,62 @@ mod win_ps {
             "stderrTruncated": stderr_truncated,
         }))
     }
+}
+
+/// What a person would have read in the console.
+///
+/// Started with `-EncodedCommand` and a redirected standard error, PowerShell writes errors,
+/// warnings and progress there as CLIXML. The messages are kept and progress is dropped; what
+/// programs wrote themselves is left as it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn clixml_to_text(raw: &str) -> String {
+    const MARK: &str = "#< CLIXML";
+    if !raw.contains(MARK) {
+        return raw.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find("<Objs ") {
+        out.push_str(&rest[..at]);
+        // An output that was cut off has no end.
+        let end = rest[at..].find("</Objs>").map_or(rest.len(), |len| at + len);
+        let mut body = &rest[at..end];
+        while let Some(start) = body.find("<S S=\"") {
+            let Some(open) = body[start..].find('>') else { break };
+            let text = &body[start + open + 1..];
+            let len = text.find("</S>").unwrap_or(text.len());
+            out.push_str(&clixml_unescape(&text[..len]));
+            body = &text[len..];
+        }
+        rest = rest[end..].strip_prefix("</Objs>").unwrap_or("");
+    }
+    out.push_str(rest);
+    out.replace(&format!("{MARK}\r\n"), "").replace(&format!("{MARK}\n"), "").replace(MARK, "")
+}
+
+/// `_x000D_` stands for one UTF-16 unit; the rest are XML's own entities.
+fn clixml_unescape(text: &str) -> String {
+    let mut units: Vec<u16> = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let code = rest
+            .strip_prefix("_x")
+            .and_then(|tail| tail.get(..5))
+            .and_then(|tail| tail.strip_suffix('_'))
+            .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+        if let Some(unit) = code {
+            units.push(unit);
+            rest = &rest[7..];
+            continue;
+        }
+        let entity = [("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&apos;", '\''), ("&amp;", '&')]
+            .into_iter()
+            .find(|(name, _)| rest.starts_with(name));
+        let (len, shown) = entity.map_or((first.len_utf8(), first), |(name, shown)| (name.len(), shown));
+        units.extend_from_slice(shown.encode_utf16(&mut [0; 2]));
+        rest = &rest[len..];
+    }
+    String::from_utf16_lossy(&units)
 }
 
 pub fn run_powershell(
@@ -1589,6 +1646,37 @@ mod tests {
         assert!(paths_equal(&resolved, &canonicalize_checked(&local_dir).unwrap()));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clixml_errors_read_as_text_and_progress_is_dropped() {
+        let raw = concat!(
+            "#< CLIXML\r\nfrom a program\r\n",
+            r#"<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><MS><PR N="Record"><AV>正在准备首次使用模块。</AV></PR></MS></Obj>"#,
+            r#"<S S="Error">找不到 &lt;a&gt; &amp;amp; "b"_x000D__x000A_</S><S S="Warning">x_y _x1F600 _xD83D__xDE00_</S></Objs>"#,
+        );
+        assert_eq!(clixml_to_text(raw), "from a program\r\n找不到 <a> &amp; \"b\"\r\nx_y _x1F600 😀");
+        assert_eq!(clixml_to_text("#< CLIXML\r\n<Objs V=\"1\"><Obj S=\"progress\"></Obj></Objs>"), "");
+        // Cut off in the middle of a message.
+        assert_eq!(clixml_to_text("#< CLIXML\r\n<Objs V=\"1\"><S S=\"Error\">half"), "half");
+        assert_eq!(clixml_to_text("plain <Objs > text"), "plain <Objs > text");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_messages_come_back_readable() {
+        let root = temp_dir("ps-text");
+        let local = vec![root.to_string_lossy().into_owned()];
+        // The progress is forced on again, as a script may do.
+        let res = run_powershell(
+            "$ProgressPreference='Continue'; Write-Progress -Activity 'x' -Status '中'; Write-Output '好'; Write-Warning '小心'; Write-Error '坏了 <a>'",
+            None, 20_000, PowerShellFlavor::PowerShell, &local, &[], None,
+        ).unwrap();
+        let stderr = res["stderr"].as_str().unwrap();
+        assert!(res["stdout"].as_str().unwrap().contains('好'));
+        assert!(stderr.contains("坏了 <a>"), "{stderr}");
+        assert!(!stderr.contains("CLIXML") && !stderr.contains("Objs") && !stderr.contains("_x000"), "{stderr}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(windows)]
