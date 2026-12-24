@@ -1,11 +1,11 @@
-import { useState, type CSSProperties } from "react";
-import { Camera, CreditCard, Keyboard, Play, Square, Type } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
+import { Camera, CreditCard, Play, RotateCw, Square, Type, Wrench } from "lucide-react";
 import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { deviceActions } from "../resource-capabilities";
 import { stayLength, tileView } from "../resource-tile";
 import { ZoomPicture } from "../ZoomPicture";
-import { CoinDots, Confirm, Notice, TaskResult, field, plainButton, primaryButton, tileColor } from "./ui";
+import { CoinDots, Confirm, TaskResult, field, plainButton, primaryButton, quietButton, tileColor } from "./ui";
 import { useActions, type PaneContext } from "./use-actions";
 
 /** The coin a game takes: its own, or the machine's. */
@@ -35,8 +35,15 @@ export function MachinePlay({ context, game, occupancy }: {
   const [text, setText] = useState("");
   // What was just started or stopped, until the machine says so itself.
   const [asked, setAsked] = useState<{ program: string | null; before: string | null | undefined } | null>(null);
-  /** Known to hold the Launcher's automatic start back, because it was stopped here or said so. */
+  /** The Launcher holds its automatic start back. It keeps doing so when the machine restarts, so it is asked. */
   const [paused, setPaused] = useState(false);
+  const asks = !!device.host && canManage && device.hostOnline === true;
+  useEffect(() => {
+    if (!asks) return;
+    let gone = false;
+    void Api.hostTasks(device.id).then((now) => { if (!gone) setPaused(!!now.maintenance); }).catch(() => {});
+    return () => { gone = true; };
+  }, [asks, device.id]);
   const reported = device.hostOnline === false ? null : device.hostProgram ?? null;
   const program = asked && asked.before === device.hostProgram ? asked.program : reported;
 
@@ -50,7 +57,8 @@ export function MachinePlay({ context, game, occupancy }: {
   const off = !device.enabled || !canOperate || !!actions.busy;
   const hostOff = off || device.hostOnline !== true;
   const coin = coinOf(device, game);
-  const keys = (device.keys ?? []).filter((key) => key.id !== coin.keyId);
+  const keyed = names.includes("key.press") ? (device.keys ?? []).filter((key) => key.id !== coin.keyId) : [];
+  const typable = !!device.host && canManage;
   const other = game && program && !running ? device.host?.programs.find((one) => one.name === program) : null;
   const title = game ? (game.title ?? game.name) : device.name;
 
@@ -59,18 +67,24 @@ export function MachinePlay({ context, game, occupancy }: {
     setAsked({ program: game!.name, before: device.hostProgram });
     void reload();
     const now = await Api.hostTasks(device.id).catch(() => null);
-    setPaused(!!now?.maintenance);
+    if (now) setPaused(now.maintenance);
   }
-  /** The Launcher starts a game again when it exits, unless it is told to pause; stopping one is only possible then. */
+  /** Closes this game and nothing else: it stays closed, and the next boot is an ordinary one. */
   async function stop() {
-    if (!await actions.command({ action: "maintenance.set", enabled: true }, "", "stop")) return;
     if (!await actions.command({ action: "stop" }, t("已停止"))) return;
     setAsked({ program: null, before: device.hostProgram });
-    setPaused(true);
     void reload();
   }
+  /** The Launcher ends what runs before it opens a game, the same one too. */
+  async function restart() {
+    if (await actions.command({ action: "switch", name: game!.name }, t("正在重开{name}", { name: title }), "restart")) void reload();
+  }
   async function resume() {
-    if (await actions.command({ action: "maintenance.set", enabled: false }, t("已恢复自动启动"), "resume")) setPaused(false);
+    await actions.command({ action: "maintenance.set", enabled: false }, t("已结束维护"), "resume");
+    // Also after a failure: maintenance may have ended without the default game starting.
+    const now = await Api.hostTasks(device.id).catch(() => null);
+    if (now) setPaused(now.maintenance);
+    void reload();
   }
   async function takeScreen() {
     const answer = await actions.command({ action: "screenshot" }, "", "screenshot");
@@ -100,6 +114,16 @@ export function MachinePlay({ context, game, occupancy }: {
 
   return (
     <div className="grid gap-4">
+      {paused && (
+        <div role="status" className="maintenance-banner">
+          <span className="icon"><Wrench size={18} aria-hidden="true" /></span>
+          <div className="min-w-0 flex-1">
+            <strong>{t("维护模式已开启")}</strong>
+            <p>{t("游戏退出后、开机后都不会自动启动。")}</p>
+          </div>
+          <button type="button" className={plainButton} disabled={hostOff} onClick={() => void resume()}>{t("结束维护")}</button>
+        </div>
+      )}
       <div className={device.host && canManage ? "rw-play" : "grid gap-4"}>
         {device.host && canManage && (
           <div className="rw-stage" style={{ background: tileColor(game?.name ?? device.id), ...(screen?.ratio && acting && { "--ratio": screen.ratio }) } as CSSProperties}>
@@ -115,9 +139,21 @@ export function MachinePlay({ context, game, occupancy }: {
           </div>
         )}
         <div className="grid min-w-0 gap-3.5">
-          <div>
-            <h2 className="rw-title">{title}</h2>
-            <p className="rw-sub !text-[13px]">{status}</p>
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div className="min-w-0">
+              <h2 className="rw-title">{title}</h2>
+              <p className="rw-sub !text-[13px]">{status}</p>
+            </div>
+            {running && canManage && canOperate && (
+              <div className="flex flex-wrap gap-1">
+                <Confirm className={quietButton} disabled={hostOff} confirm="重开"
+                  label={<><RotateCw size={14} aria-hidden="true" />{t(actions.busy === "restart" ? "重开中…" : "重开")}</>}
+                  question={t("游戏会关掉再重新打开。")} onConfirm={() => void restart()} />
+                <Confirm className={quietButton} disabled={hostOff} confirm="停止"
+                  label={<><Square size={12} aria-hidden="true" />{t("停止")}</>}
+                  question={t("停止后不会自动重开，下次开机照常启动。")} onConfirm={() => void stop()} />
+              </div>
+            )}
           </div>
           {acting && view.coins && <CoinDots value={view.coins.value} cap={game ? coin.cap : view.coins.cap} old={view.coins.old} />}
           {canOperate && (
@@ -137,20 +173,20 @@ export function MachinePlay({ context, game, occupancy }: {
                   <CreditCard size={16} aria-hidden="true" />{t("刷卡")}
                 </button>
               )}
-              {acting && device.host && canManage && (
-                <button type="button" className={plainButton} aria-expanded={typing === "text"} disabled={hostOff} onClick={() => setTyping(typing === "text" ? null : "text")}>
-                  <Type size={16} aria-hidden="true" />{t("输入文字")}
-                </button>
-              )}
-              {acting && names.includes("key.press") && keys.map((key) => (
-                <button key={key.id} type="button" className={plainButton} disabled={off} onClick={() => void actions.send("key.press", { keyId: key.id }, `key:${key.id}`)}>
-                  <Keyboard size={16} aria-hidden="true" />{key.name}
+            </div>
+          )}
+          {canOperate && acting && (keyed.length > 0 || typable) && (
+            <div className="rw-keys" role="group" aria-label={t("按键")}>
+              <span className="rw-keys-name" aria-hidden="true">{t("按键")}</span>
+              {keyed.map((key) => (
+                <button key={key.id} type="button" className="focus-ring rw-key" disabled={off} onClick={() => void actions.send("key.press", { keyId: key.id }, `key:${key.id}`)}>
+                  {key.name}
                 </button>
               ))}
-              {running && canManage && (
-                <Confirm className={plainButton} disabled={hostOff} confirm="停止"
-                  label={<><Square size={12} aria-hidden="true" />{t("停止")}</>}
-                  question={t("停止后机台不会自动再启动游戏。")} onConfirm={() => void stop()} />
+              {typable && (
+                <button type="button" className="focus-ring rw-key" aria-expanded={typing === "text"} disabled={hostOff} onClick={() => setTyping(typing === "text" ? null : "text")}>
+                  <Type size={14} aria-hidden="true" />{t("输入文字")}
+                </button>
               )}
             </div>
           )}
@@ -168,11 +204,6 @@ export function MachinePlay({ context, game, occupancy }: {
           <input autoFocus className={`${field} flex-1`} maxLength={256} placeholder={t("输入要发送到当前窗口的文字")} aria-label={t("输入文字")} value={text} onChange={(event) => setText(event.target.value)} />
           <button type="submit" className={plainButton} disabled={hostOff || !text}>{t("发送")}</button>
         </form>
-      )}
-      {paused && (
-        <Notice action={<button type="button" className={plainButton} disabled={hostOff} onClick={() => void resume()}>{t("恢复自动启动")}</button>}>
-          {t("维护模式已开启：游戏退出后、开机后都不会自动启动。")}
-        </Notice>
       )}
       <TaskResult error={actions.error} message={actions.message} />
     </div>

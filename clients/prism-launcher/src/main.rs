@@ -186,8 +186,12 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
     match action {
         HostAction::MaintenanceSet { enabled } => {
             let mut guard = state.lock().map_err(|_| "内部状态锁定失败")?;
+            let ends = guard.maintenance.enabled && !enabled;
             guard.maintenance.set(enabled)?;
-            if !enabled && !guard.started {
+            // Back to business: what runs is looked after again, and an idle machine does what it
+            // does when it boots, whatever was tried or closed in the meantime.
+            if ends && guard.games.current().is_none() {
+                guard.games.stop()?;
                 if let Some(name) = guard.default_program.clone() {
                     let programs = guard.programs.clone();
                     guard.games.switch(&name, &programs)?;
@@ -210,9 +214,11 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
         HostAction::LogRead => log::read_tail(),
         HostAction::Stop => {
             let mut guard = state.lock().map_err(|_| "内部状态锁定失败")?;
-            if !guard.maintenance.enabled { return Err("请先进入维护模式".into()); }
+            // Only what runs now is closed: the next boot starts the default game as ever, while a
+            // configuration that arrives before then must not.
+            guard.started = true;
             guard.games.stop()?;
-            Ok(serde_json::json!({"program": null, "maintenance":true}))
+            Ok(serde_json::json!({"program": null, "maintenance":guard.maintenance.enabled}))
         }
         HostAction::Switch { name } => {
             let mut guard = state.lock().map_err(|_| "内部状态锁定失败".to_string())?;
@@ -935,7 +941,6 @@ mod maintenance_tests {
         let dir = std::env::temp_dir().join(format!("prism-maint-start-{}", std::process::id()));
         let state = LauncherState::new(dir.join("cache.json"), "wss://prism.test/node/ws".into(), vec![]);
         let shared = Arc::new(Mutex::new(state));
-        assert!(execute_action(&shared, HostAction::Stop).unwrap_err().contains("维护"));
         execute_action(&shared, HostAction::MaintenanceSet { enabled: true }).unwrap();
         let result = execute_action(&shared, HostAction::Stop).unwrap();
         assert_eq!(result["maintenance"], true);
@@ -946,11 +951,59 @@ mod maintenance_tests {
         let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![], update_source: None, io: None };
         // An attempted launch would fail. Applying config must succeed without launching.
         state.apply_config(&cfg, true).unwrap();
-        assert!(!state.started);
         let mut rebooted = LauncherState::new(dir.join("cache.json"), "wss://prism.test/node/ws".into(), vec![]);
         rebooted.apply_config(&cfg, false).unwrap();
         assert!(rebooted.maintenance.enabled);
         assert!(!rebooted.started);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stopping_closes_the_game_only_and_ending_maintenance_starts_the_default() {
+        let dir = std::env::temp_dir().join(format!("prism-stop-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = |name: &str| {
+            let path = dir.join(format!("{name}.cmd"));
+            fs::write(&path, "@ping.exe -n 30 127.0.0.1 >nul\r\n").unwrap();
+            protocol::ProgramEntry { name: name.into(), path: path.to_string_lossy().into_owned() }
+        };
+        let cfg = RuntimeConfig { default: Some("mai".into()), programs: vec![program("mai"), program("chu")], allowed_roots: vec![], update_source: None, io: None };
+        let boot = || {
+            let mut state = LauncherState::new(dir.join("cache.json"), "wss://prism.test/node/ws".into(), vec![]);
+            state.apply_config(&cfg, true).unwrap();
+            Arc::new(Mutex::new(state))
+        };
+        let running = |state: &Arc<Mutex<LauncherState>>| state.lock().unwrap().current_program();
+        let maintenance = |state: &_, enabled| execute_action(state, HostAction::MaintenanceSet { enabled }).unwrap();
+
+        let state = boot();
+        assert_eq!(running(&state).as_deref(), Some("mai"));
+        let result = execute_action(&state, HostAction::Stop).unwrap();
+        assert_eq!((result["maintenance"].as_bool(), running(&state)), (Some(false), None));
+        // Neither a pushed configuration nor maintenance that was never on brings it back.
+        state.lock().unwrap().apply_config(&cfg, true).unwrap();
+        maintenance(&state, false);
+        assert_eq!(running(&state), None);
+        // The next boot is an ordinary one.
+        drop(state);
+        let state = boot();
+        assert_eq!(running(&state).as_deref(), Some("mai"));
+
+        // What runs when maintenance ends goes on; an idle machine starts its default game.
+        maintenance(&state, true);
+        execute_action(&state, HostAction::Switch { name: "chu".into() }).unwrap();
+        maintenance(&state, false);
+        assert_eq!(running(&state).as_deref(), Some("chu"));
+        maintenance(&state, true);
+        execute_action(&state, HostAction::Stop).unwrap();
+        assert!(state.lock().unwrap().maintenance.enabled);
+        maintenance(&state, false);
+        assert_eq!(running(&state).as_deref(), Some("mai"));
+        drop(state);
+        for _ in 0..250 {
+            if fs::remove_dir_all(&dir).is_ok() { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

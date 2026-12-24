@@ -2948,6 +2948,11 @@ button.credential-row:not(:disabled):active {
 .page-upload-lightbox img { display: block; max-width: 100%; max-height: 92dvh; object-fit: contain; }
 .page-upload-lightbox button { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: #fff; background: #0008; }
 .account-footer .session-action { width: 100%; }
+.maintenance-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 14px; border-radius: 14px; background: var(--admin-warn-bg); }
+.maintenance-banner > .icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #f0a400; color: #fff; }
+.maintenance-banner strong { display: block; font-size: 14.5px; font-weight: 600; }
+.maintenance-banner p { color: var(--admin-muted); font-size: 12.5px; }
+.maintenance-banner .rw-btn { background: var(--admin-card); }
 .host-task-center { container-type: inline-size; container-name: launcher-tasks; }
 .host-task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: start; }
 @container launcher-tasks (min-width: 680px) {
@@ -3135,6 +3140,11 @@ button.credential-row:not(:disabled):active {
 .rw-stage-btn { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 8px; background: rgb(0 0 0 / .5); color: #fff; font-size: 12px; }
 .rw-play { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 24px; }
 .rw-ops { display: flex; flex-wrap: wrap; gap: 8px; }
+.rw-keys { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rw-keys-name { margin-right: 4px; font-size: 12px; color: var(--admin-muted); }
+.rw-key { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; padding: 0 11px; border-radius: 8px; background: var(--admin-surface-hi); color: var(--admin-text); font-size: 12.5px; transition: background-color .12s ease; }
+.rw-key:hover:not(:disabled), .rw-key[aria-expanded="true"] { background: var(--admin-surface-press); }
+.rw-key:disabled { opacity: .45; }
 .rw-chip { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--admin-outline); border-radius: 999px; font-size: 13px; }
 .rw-chip[aria-pressed="true"] { border-color: transparent; background: var(--admin-nav-on); color: var(--admin-nav-on-fg); font-weight: 500; }
 .rw-savebar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding: 12px 0; border-top: 1px solid var(--admin-outline-soft); background: var(--admin-card); }
@@ -3175,6 +3185,9 @@ button.credential-row:not(:disabled):active {
   .rw-stage { justify-self: center; width: min(100%, 420px * var(--ratio)); }
   .rw-home .rw-ops { display: grid; grid-template-columns: 1fr 1fr; }
   .rw-home .rw-ops > .rw-btn { min-height: 42px; }
+  .rw-home .rw-ops > .rw-btn-primary:first-child + .rw-btn:last-child { grid-column: 1 / -1; }
+  .rw-keys-name { flex: 0 0 100%; }
+  .rw-key { min-height: 40px; padding: 0 14px; font-size: 13.5px; }
   .rw-home .rw-ops > .rw-btn-primary { grid-column: 1 / -1; min-height: 52px; border-radius: 12px; font-size: 16px; }
   .rw-home .rw-ops > :not(.rw-btn) { grid-column: 1 / -1; }
   .rw-row:has(.rw-input.is-long, .rw-input.is-path) { display: block; }

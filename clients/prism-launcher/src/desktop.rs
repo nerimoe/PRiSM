@@ -876,8 +876,10 @@ mod win {
             }
         }
 
-        /// Stop the owned tree, retaining its name so supervision can resume after maintenance.
+        /// Stop the owned tree. Someone wanted it gone, so supervision has nothing to bring back,
+        /// even if the tree takes longer to end than this waits.
         pub fn stop(&mut self) -> Result<(), String> {
+            self.name = None;
             self.cancel_focus_watcher();
             if let Some(job) = self.job {
                 prepare_foreground_for_teardown(job);
@@ -1269,8 +1271,17 @@ mod tests {
         games.stop().unwrap();
         assert_eq!(games.current(), None);
         games.stop().unwrap(); // Stopping an already-stopped tree is idempotent.
+        // What was stopped stays stopped, unlike what ended by itself.
         assert_eq!(games.maintain(now + Duration::from_secs(100), &programs).unwrap(), None);
-        assert_eq!(games.maintain(now + Duration::from_secs(102), &programs).unwrap(), Some("other".into()));
+        assert_eq!(games.maintain(now + Duration::from_secs(200), &programs).unwrap(), None);
+        // Started again, it is looked after again. Starting what already runs opens it anew.
+        games.switch("other", &programs).unwrap();
+        let first = win::job_process_ids(games.job_handle().unwrap()).unwrap();
+        games.switch("other", &programs).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(games.current(), Some("other".into()));
+        let second = win::job_process_ids(games.job_handle().unwrap()).unwrap();
+        assert!(!first.is_empty() && first.iter().all(|pid| !second.contains(pid)));
         // Removing configuration must not restore the previous game.
         programs.clear();
         assert_eq!(games.maintain(now + Duration::from_secs(200), &programs).unwrap(), None);
