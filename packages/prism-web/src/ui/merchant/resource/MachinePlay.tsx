@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Camera, CreditCard, Keyboard, Play, Square, Type, Wrench } from "lucide-react";
+import { Camera, CreditCard, Keyboard, Play, RotateCw, Square, Type, Wrench } from "lucide-react";
 import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { deviceActions } from "../resource-capabilities";
@@ -68,16 +68,22 @@ export function MachinePlay({ context, game, occupancy }: {
     const now = await Api.hostTasks(device.id).catch(() => null);
     if (now) setPaused(now.maintenance);
   }
-  /** The Launcher starts a game again when it exits, unless it is told to pause; stopping one is only possible then. */
+  /** Closes this game and nothing else: it stays closed, and the next boot is an ordinary one. */
   async function stop() {
-    if (!await actions.command({ action: "maintenance.set", enabled: true }, "", "stop")) return;
     if (!await actions.command({ action: "stop" }, t("已停止"))) return;
     setAsked({ program: null, before: device.hostProgram });
-    setPaused(true);
     void reload();
   }
+  /** The Launcher ends what runs before it opens a game, the same one too. */
+  async function restart() {
+    if (await actions.command({ action: "switch", name: game!.name }, t("正在重开{name}", { name: title }), "restart")) void reload();
+  }
   async function resume() {
-    if (await actions.command({ action: "maintenance.set", enabled: false }, t("已恢复自动启动"), "resume")) setPaused(false);
+    await actions.command({ action: "maintenance.set", enabled: false }, t("已结束维护"), "resume");
+    // Also after a failure: maintenance may have ended without the default game starting.
+    const now = await Api.hostTasks(device.id).catch(() => null);
+    if (now) setPaused(now.maintenance);
+    void reload();
   }
   async function takeScreen() {
     const answer = await actions.command({ action: "screenshot" }, "", "screenshot");
@@ -164,9 +170,14 @@ export function MachinePlay({ context, game, occupancy }: {
                 </button>
               ))}
               {running && canManage && (
+                <Confirm className={plainButton} disabled={hostOff} confirm="重开"
+                  label={<><RotateCw size={14} aria-hidden="true" />{t(actions.busy === "restart" ? "重开中…" : "重开")}</>}
+                  question={t("游戏会关掉再重新打开。")} onConfirm={() => void restart()} />
+              )}
+              {running && canManage && (
                 <Confirm className={plainButton} disabled={hostOff} confirm="停止"
                   label={<><Square size={12} aria-hidden="true" />{t("停止")}</>}
-                  question={t("停止后机台不会自动再启动游戏。")} onConfirm={() => void stop()} />
+                  question={t("停止后不会自动重开，下次开机照常启动。")} onConfirm={() => void stop()} />
               )}
             </div>
           )}
