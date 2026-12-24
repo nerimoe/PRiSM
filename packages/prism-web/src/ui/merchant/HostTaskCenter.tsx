@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronDown, Download, FileText, ListTodo, PackageOpen, RefreshCw, RotateCcw, ShieldCheck, Square, Trash2, Wrench, X } from "lucide-react";
+import { AlertCircle, ChevronDown, Download, FileText, ListTodo, PackageOpen, RefreshCw, RotateCcw, Square, Trash2, Wrench, X } from "lucide-react";
 import { Api, type HostCommandInput, type HostTaskEntry } from "../../api";
 import { useI18n } from "../../i18n";
 import { buttonQuiet } from "./shared";
@@ -102,29 +102,20 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
     </button>, entryTarget,
   ) : null;
   return <>{entry}{(maintenance || visible || error) && <div className={`host-task-center ${maintenance ? "is-maintaining" : ""}`}>
-    {maintenance && <div className={`flex flex-wrap items-center gap-3 rounded-lg px-3 py-2.5 ${maintenance ? "bg-amber-500/[0.07]" : "bg-ink/[0.025]"}`}>
-      <span className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${maintenance ? "text-amber-600 dark:text-amber-400" : "text-ink/45"}`}>
-        {maintenance ? <Wrench size={17} aria-hidden="true" /> : <ShieldCheck size={17} aria-hidden="true" />}
-      </span>
+    {maintenance && <div role="status" className="maintenance-banner">
+      <Wrench size={22} aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold">{t("维护模式")}</span>
-          <span className={`text-[11px] ${maintenance ? "text-amber-700 dark:text-amber-400" : "text-ink/45"}`}>
-            {t(maintenance === null ? "维护状态未知" : maintenance ? "已开启" : "未开启")}
-          </span>
-        </div>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-ink/50">{t(maintenance ? "已暂停自动启动与崩溃拉起，当前游戏不受影响。" : "维护时暂停自动拉起，结束后恢复游戏守护。")}</p>
+        <strong>{t("维护模式已开启")}</strong>
+        <p>{t("游戏退出后、开机后都不会自动启动。")}</p>
       </div>
-      {maintenance && currentProgram && <button type="button" className={`${smallButton} shrink-0 bg-coral/[0.07] text-coral hover:bg-coral/10`}
+      {currentProgram && <button type="button" className="focus-ring is-quiet"
         disabled={disabled || busy} title={programLabel(currentProgram)}
         onClick={() => void command({ action: "stop" })}>
         <Square size={12} aria-hidden="true" />{t("停止当前游戏")}
       </button>}
-      <button type="button" className={`${smallButton} shrink-0 border-ink/10 bg-panel text-ink/75`}
-        disabled={disabled || busy || maintenance === null}
-        onClick={() => void command({ action: "maintenance.set", enabled: !maintenance })}>
-        {maintenance ? <Check size={13} aria-hidden="true" /> : <Wrench size={13} aria-hidden="true" />}
-        {t(maintenance ? "结束维护" : "进入维护")}
+      <button type="button" className="focus-ring" disabled={disabled || busy}
+        onClick={() => void command({ action: "maintenance.set", enabled: false })}>
+        {t("结束维护")}
       </button>
     </div>}
     {error && <p role="alert" className="mt-3 flex items-start gap-2 text-xs text-coral"><AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />{error}</p>}

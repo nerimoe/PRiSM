@@ -2948,6 +2948,11 @@ button.credential-row:not(:disabled):active {
 .page-upload-lightbox img { display: block; max-width: 100%; max-height: 92dvh; object-fit: contain; }
 .page-upload-lightbox button { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; color: #fff; background: #0008; }
 .account-footer .session-action { width: 100%; }
+.maintenance-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 14px 16px; border-radius: 12px; background: #f5a800; color: #241a00; font-size: 13.5px; }
+.maintenance-banner strong { display: block; font-size: 16px; font-weight: 700; }
+.maintenance-banner button { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 0 16px; border-radius: 10px; background: #241a00; color: #fff; font-weight: 600; }
+.maintenance-banner button.is-quiet { background: rgb(36 26 0 / .12); color: inherit; }
+.maintenance-banner button:disabled { opacity: .5; }
 .host-task-center { container-type: inline-size; container-name: launcher-tasks; }
 .host-task-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; align-items: start; }
 @container launcher-tasks (min-width: 680px) {

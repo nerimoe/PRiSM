@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Camera, CreditCard, Keyboard, Play, Square, Type } from "lucide-react";
+import { Camera, CreditCard, Keyboard, Play, Square, Type, Wrench } from "lucide-react";
 import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { deviceActions } from "../resource-capabilities";
 import { stayLength, tileView } from "../resource-tile";
 import { ZoomPicture } from "../ZoomPicture";
-import { CoinDots, Confirm, Notice, TaskResult, field, plainButton, primaryButton, tileColor } from "./ui";
+import { CoinDots, Confirm, TaskResult, field, plainButton, primaryButton, tileColor } from "./ui";
 import { useActions, type PaneContext } from "./use-actions";
 
 /** The coin a game takes: its own, or the machine's. */
@@ -65,10 +65,8 @@ export function MachinePlay({ context, game, occupancy }: {
     if (!await actions.command({ action: "switch", name: game!.name }, t("正在启动{name}", { name: title }))) return;
     setAsked({ program: game!.name, before: device.hostProgram });
     void reload();
-    // Stopping paused the automatic start, so starting brings it back. Only now that this game
-    // runs: before, the Launcher would start its default game.
     const now = await Api.hostTasks(device.id).catch(() => null);
-    if (now ? now.maintenance : paused) await resume();
+    if (now) setPaused(now.maintenance);
   }
   /** The Launcher starts a game again when it exits, unless it is told to pause; stopping one is only possible then. */
   async function stop() {
@@ -108,6 +106,16 @@ export function MachinePlay({ context, game, occupancy }: {
 
   return (
     <div className="grid gap-4">
+      {paused && (
+        <div role="status" className="maintenance-banner">
+          <Wrench size={22} aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <strong>{t("维护模式已开启")}</strong>
+            <p>{t("游戏退出后、开机后都不会自动启动。")}</p>
+          </div>
+          <button type="button" className="focus-ring" disabled={hostOff} onClick={() => void resume()}>{t("结束维护")}</button>
+        </div>
+      )}
       <div className={device.host && canManage ? "rw-play" : "grid gap-4"}>
         {device.host && canManage && (
           <div className="rw-stage" style={{ background: tileColor(game?.name ?? device.id) }}>
@@ -176,11 +184,6 @@ export function MachinePlay({ context, game, occupancy }: {
           <input autoFocus className={`${field} flex-1`} maxLength={256} placeholder={t("输入要发送到当前窗口的文字")} aria-label={t("输入文字")} value={text} onChange={(event) => setText(event.target.value)} />
           <button type="submit" className={plainButton} disabled={hostOff || !text}>{t("发送")}</button>
         </form>
-      )}
-      {paused && (
-        <Notice action={<button type="button" className={plainButton} disabled={hostOff} onClick={() => void resume()}>{t("恢复自动启动")}</button>}>
-          {t("维护模式已开启：游戏退出后、开机后都不会自动启动。")}
-        </Notice>
       )}
       <TaskResult error={actions.error} message={actions.message} />
     </div>
