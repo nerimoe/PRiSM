@@ -994,8 +994,8 @@ export function HostControls({
               <ZoomPicture
                 src={screenshot.src}
                 alt={t("{name} 截屏", { name: device.name })}
-                className="block w-full"
-                imgClassName="max-h-[22rem] w-full rounded-lg bg-black/85 object-contain"
+                className="mx-auto block w-fit max-w-full"
+                imgClassName="mx-auto max-h-[22rem] max-w-full rounded-lg"
               />
             ) : (
               <p className="text-xs text-ink/45">
