@@ -4,6 +4,7 @@ import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from
 import { useI18n } from "../../../i18n";
 import { deviceActions } from "../resource-capabilities";
 import { stayLength, tileView } from "../resource-tile";
+import { ZoomPicture } from "../ZoomPicture";
 import { CoinDots, Confirm, Notice, TaskResult, field, plainButton, primaryButton, tileColor } from "./ui";
 import { useActions, type PaneContext } from "./use-actions";
 
@@ -102,7 +103,7 @@ export function MachinePlay({ context, game, occupancy }: {
         {device.host && canManage && (
           <div className="rw-stage" style={{ background: tileColor(game?.name ?? device.id) }}>
             {screen && acting
-              ? <a href={screen.src} target="_blank" rel="noreferrer" className="block size-full"><img src={screen.src} alt={t("{name} 截屏", { name: device.name })} /></a>
+              ? <ZoomPicture src={screen.src} alt={t("{name} 截屏", { name: device.name })} className="block size-full" />
               : <span className="rw-stage-name" aria-hidden="true">{[...title.trim()][0]}</span>}
             {acting && (
               <button type="button" className="focus-ring rw-stage-btn" disabled={hostOff} onClick={() => void takeScreen()}>

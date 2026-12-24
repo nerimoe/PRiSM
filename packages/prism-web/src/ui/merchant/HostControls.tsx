@@ -36,6 +36,7 @@ import { HostInstallWizard } from "./HostInstallWizard";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
+import { ZoomPicture } from "./ZoomPicture";
 
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
@@ -943,14 +944,6 @@ export function HostControls({
               <div className="flex items-center gap-2">
                 {screenshot && (
                   <>
-                    <a
-                      href={screenshot.src}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs text-ink/60 hover:text-ink hover:underline"
-                    >
-                      {t("查看原图")}
-                    </a>
                     <button
                       type="button"
                       className="inline-flex items-center gap-1 text-xs text-ink/55 hover:text-ink"
@@ -998,13 +991,12 @@ export function HostControls({
               </div>
             </div>
             {screenshot ? (
-              <a href={screenshot.src} target="_blank" rel="noreferrer" title={t("点击查看原图")}>
-                <img
-                  src={screenshot.src}
-                  alt={t("{name} 截屏", { name: device.name })}
-                  className="max-h-[22rem] w-full rounded-lg bg-black/85 object-contain"
-                />
-              </a>
+              <ZoomPicture
+                src={screenshot.src}
+                alt={t("{name} 截屏", { name: device.name })}
+                className="block w-full"
+                imgClassName="max-h-[22rem] w-full rounded-lg bg-black/85 object-contain"
+              />
             ) : (
               <p className="text-xs text-ink/45">
                 {t("点击「截取画面」获取当前机台桌面画面")}
