@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "../../../i18n";
 import { staffMessage } from "../shared";
 
@@ -11,8 +11,8 @@ export const field = "focus-ring rw-input";
 
 export function PaneTitle({ title, children, action }: { title: ReactNode; children?: ReactNode; action?: ReactNode }) {
   return (
-    <header className="flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0">
+    <header className="flex items-start justify-between gap-3">
+      <div className="min-w-0 flex-1">
         <h2 className="rw-title">{title}</h2>
         {children && <div className="rw-sub">{children}</div>}
       </div>
@@ -147,18 +147,44 @@ export function TaskResult({ error, message }: { error: string; message: string 
   return message ? <Notice tone="ok"><span className="select-text">{message}</span></Notice> : null;
 }
 
-/** Asks once more in place before something that disturbs players or cannot be undone. */
+/**
+ * Asks once more, in a small card at the button, before something that disturbs players or cannot be
+ * undone. Nothing around it moves.
+ */
 export function Confirm({ label, question, confirm = "确定", disabled, className = plainButton, onConfirm }: {
   label: ReactNode; question: string; confirm?: string; disabled?: boolean; className?: string; onConfirm: () => void;
 }) {
   const { t } = useI18n();
-  const [asking, setAsking] = useState(false);
-  if (!asking) return <button type="button" className={className} disabled={disabled} onClick={() => setAsking(true)}>{label}</button>;
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  const root = useRef<HTMLSpanElement>(null);
+  const close = () => { setPlace(null); root.current?.querySelector("button")?.focus(); };
+  useEffect(() => {
+    if (!place) return;
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setPlace(null); };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [place]);
+  /** On the page's side of the button with room for it. */
+  const ask = () => {
+    const at = root.current!.getBoundingClientRect();
+    const page = root.current!.closest(".rw-main")?.getBoundingClientRect() ?? { left: 0, right: window.innerWidth, bottom: window.innerHeight };
+    const width = Math.min(300, page.right - page.left - 32);
+    const left = Math.max(page.left + 16, Math.min(at.left, page.right - 16 - width)) - at.left;
+    const below = Math.min(window.innerHeight, page.bottom) - at.bottom >= 130;
+    setPlace({ width, left, ...(below ? { top: "calc(100% + 6px)" } : { bottom: "calc(100% + 6px)" }) });
+  };
   return (
-    <span role="alertdialog" aria-label={question} className="flex flex-wrap items-center gap-2 text-[13px]">
-      <span>{question}</span>
-      <button type="button" autoFocus className={dangerButton} disabled={disabled} onClick={() => { setAsking(false); onConfirm(); }}>{t(confirm)}</button>
-      <button type="button" className={quietButton} onClick={() => setAsking(false)}>{t("取消")}</button>
+    <span ref={root} className="rw-confirm" onKeyDown={(event) => { if (event.key === "Escape" && place) { event.stopPropagation(); close(); } }}>
+      <button type="button" className={className} disabled={disabled} aria-haspopup="dialog" aria-expanded={!!place} onClick={() => (place ? setPlace(null) : ask())}>{label}</button>
+      {place && (
+        <span role="alertdialog" aria-label={question} className="rw-confirm-card" style={place}>
+          <span>{question}</span>
+          <span className="flex justify-end gap-1.5">
+            <button type="button" className={quietButton} onClick={close}>{t("取消")}</button>
+            <button type="button" autoFocus className={dangerButton} disabled={disabled} onClick={() => { setPlace(null); onConfirm(); }}>{t(confirm)}</button>
+          </span>
+        </span>
+      )}
     </span>
   );
 }

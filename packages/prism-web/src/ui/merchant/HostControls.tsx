@@ -2,23 +2,15 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   AlertTriangle,
   Camera,
-  CloudDownload,
+  ChevronDown,
   Download,
-  Folder,
-  Gamepad2,
-  Keyboard,
-  ListTodo,
-  Monitor,
   PackageOpen,
   Play,
   Power,
   RefreshCw,
   RotateCcw,
-  Send,
   ShieldCheck,
-  SlidersHorizontal,
   Terminal,
-  X,
 } from "lucide-react";
 import {
   Api,
@@ -31,12 +23,14 @@ import {
   type HostUpdateSource,
   type Resource,
 } from "../../api";
+import { vkFromKeyText } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { HostInstallWizard } from "./HostInstallWizard";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 import { ZoomPicture } from "./ZoomPicture";
+import { Confirm, Row, field, plainButton, primaryButton, quietButton } from "./resource/ui";
 
 const TCAPTCHA_SCRIPT_URL = "https://captcha.gtimg.com/TCaptcha.js";
 
@@ -161,7 +155,6 @@ export function HostControls({
   const [screenshot, setScreenshot] = useState<{ src: string; at: string; width?: number; height?: number } | null>(null);
   const [monitors, setMonitors] = useState<Array<{ index: number; name: string; primary: boolean; width: number; height: number }>>([]);
   const [selectedMonitor, setSelectedMonitor] = useState<number | null>(null);
-  const [confirmPower, setConfirmPower] = useState<"reboot" | "shutdown" | null>(null);
 
   // File manager shared state (managed by HostFileManager)
   const allowedRoots = status?.config?.allowedRoots ?? [];
@@ -288,7 +281,6 @@ export function HostControls({
     setBusy(label);
     setError("");
     setMessage("");
-    setConfirmPower(null);
     try {
       const res = await Api.hostCommand(device.id, command);
       if (!res.ok) {
@@ -336,7 +328,6 @@ export function HostControls({
             width: typeof res.result?.width === "number" ? res.result.width : undefined,
             height: typeof res.result?.height === "number" ? res.result.height : undefined,
           });
-          setMessage(t("截屏已更新"));
         } else {
           setError(t("未收到截屏数据"));
         }
@@ -619,73 +610,57 @@ export function HostControls({
         ? Math.min(100, Math.round(((dlTask.completedFiles + dlTask.skippedFiles) / dlTask.totalFiles) * 100))
         : 0;
 
+  /** The Launcher presses a virtual-key code. */
+  const customKeyCode = customKey.trim() ? vkFromKeyText(customKey) : null;
+  const screenButtons = (
+    <span className="flex flex-wrap items-center justify-end gap-2">
+      {screenshot && <button type="button" className={quietButton} onClick={() => setScreenshot(null)}>{t("收起")}</button>}
+      {monitors.length > 1 && (
+        <select
+          aria-label={t("选择显示器")}
+          className={field}
+          value={selectedMonitor === null ? "all" : String(selectedMonitor)}
+          disabled={eitherOff || !!busy}
+          onChange={(e) => {
+            const next = e.target.value === "all" ? null : Number(e.target.value);
+            setSelectedMonitor(next);
+            void run("screenshot", next === null ? { action: "screenshot" } : { action: "screenshot", monitor: next });
+          }}
+        >
+          <option value="all">{t("全部显示器")}</option>
+          {monitors.map((m) => (
+            <option key={m.index} value={String(m.index)}>
+              {`${t("显示器 {index}", { index: m.index + 1 })} (${m.width}×${m.height}${m.primary ? ` · ${t("主屏")}` : ""})`}
+            </option>
+          ))}
+        </select>
+      )}
+      <button type="button" className={plainButton} disabled={eitherOff || !!busy}
+        onClick={() => void run("screenshot", selectedMonitor === null ? { action: "screenshot" } : { action: "screenshot", monitor: selectedMonitor })}>
+        <Camera size={14} aria-hidden="true" />
+        {busy === "screenshot" ? t("截屏中…") : t("截取画面")}
+      </button>
+    </span>
+  );
 
   return (
     <div className={view ? `rw-host is-${view} flex min-w-0 flex-col gap-4` : "hidden"}>
       <h2 className="rw-title">{t(VIEW_TITLES[view ?? "windows"])}</h2>
       {offline && view !== "windows" && <p className="rw-sub !mt-0">{t("机台离线，连上后才能使用。")}</p>}
-      <div className={view === "windows" ? "flex flex-wrap items-center justify-between gap-2" : "hidden"}>
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          {/* The installer flow says for itself where the machine is. */}
-          {!installing && (<>
-          <span
-            className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
-              !status
-                ? "bg-ink/[0.06] text-ink/55"
-                : partial
-                    ? "bg-amber-500/10 text-[#8a5a00] dark:text-amber-400"
-                    : online
-                      ? "bg-emerald-500/10 text-[#23815d] dark:text-emerald-400"
-                      : "bg-coral/10 text-coral"
-            }`}
-          >
+      {/* The installer flow says for itself where the machine is. */}
+      {view === "windows" && !installing && (
+        <div className="-mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--admin-muted)]">
+          <span className={`rw-live ${online && !partial ? "" : "is-off"}`}>
             {t(!status ? "状态读取中…" : partial ? "部分在线" : online ? "机台在线" : "机台离线")}
           </span>
-          {status?.version && (
-            <span className="rounded-md bg-ink/[0.05] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-ink/60">
-              {`v${status.version}`}
-            </span>
-          )}
-          {partial && <span className="text-ink/65">{t(partial)}</span>}
-          </>)}
-          {!installing && runningName && (
-            <span className="truncate font-medium text-ink/75">{t("当前：{name}", { name: runningName })}</span>
-          )}
-        </div>
-        <div className={`flex shrink-0 items-center gap-1.5 ${installing ? "hidden" : ""}`}>
-          <span ref={setMaintenanceEntry} className="inline-flex" />
-          <button
-            type="button"
-            className={`${buttonQuiet} min-h-8 border border-ink/10 px-2.5 text-xs`}
-            disabled={eitherOff || !!busy}
-            onClick={() => void run("update.check", { action: "update.check" })}
-          >
-            <RefreshCw size={13} className={busy === "update.check" ? "animate-spin" : ""} aria-hidden="true" />
-            {busy === "update.check" ? t("检查更新中…") : t("检查更新")}
-          </button>
-          <button
-            type="button"
-            className={`${buttonQuiet} min-h-8 border px-2.5 text-xs ${
-              updateOpen ? "border-mint/40 bg-mint/10 text-ink" : "border-ink/10"
-            }`}
-            aria-expanded={updateOpen}
-            disabled={disabled}
-            onClick={() => setUpdateOpen((v) => !v)}
-          >
-            <SlidersHorizontal size={13} aria-hidden="true" />
-            {t("更新管理")}
-          </button>
-          <button
-            type="button"
-            className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
-            disabled={loading}
-            onClick={() => void loadStatus()}
-          >
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} aria-hidden="true" />
-            {t("刷新")}
+          {status?.version && <span className="tabular-nums">{t("启动器 v{version}", { version: status.version })}</span>}
+          {partial && <span>{t(partial)}</span>}
+          {runningName && <span className="truncate">{t("当前：{name}", { name: runningName })}</span>}
+          <button type="button" className="focus-ring grid size-8 place-items-center rounded-lg hover:bg-[var(--admin-surface-hi)]" aria-label={t("刷新")} disabled={loading} onClick={() => void loadStatus()}>
+            <RefreshCw size={14} className={loading ? "animate-spin" : ""} aria-hidden="true" />
           </button>
         </div>
-      </div>
+      )}
 
       {installing && view === "windows" && (
         <div>
@@ -712,9 +687,72 @@ export function HostControls({
       )}
       <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
-      {/* Collapsible update source & manual installation drawer */}
-      {updateOpen && view === "windows" && (
-        <div className="grid gap-3">
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline}
+        onDownload={() => { onView("downloads"); void loadStatus(); }}
+        onArchive={() => { onView("files"); void loadStatus(); }} />
+
+      {/* Persistent feedback strip */}
+      {(error || message) && (
+        <div>
+          {error ? (
+            <p role="alert" className="rounded-lg border border-coral/25 bg-coral/[0.06] px-3 py-1.5 text-xs text-coral">
+              {error}
+            </p>
+          ) : (
+            <p role="status" className="rounded-lg border border-mint/25 bg-mint/[0.06] px-3 py-1.5 text-xs text-mint">
+              {message}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Windows: the screen, keys, text, the Launcher and power */}
+      {tab === "windows" && (
+        <div>
+          <Row
+            wide={!!screenshot}
+            label={
+              <span className="flex flex-wrap items-center justify-between gap-2">
+                {t("远程画面")}
+                {screenshot && screenButtons}
+              </span>
+            }
+            note={screenshot ? t("截屏时间：{time}", { time: screenshot.at }) : undefined}
+          >
+            {screenshot ? (
+              <ZoomPicture
+                src={screenshot.src}
+                alt={t("{name} 截屏", { name: device.name })}
+                className="block w-fit max-w-full"
+                imgClassName="max-h-[22rem] max-w-full rounded-lg"
+              />
+            ) : screenButtons}
+          </Row>
+          <Row label={t("临时按键")} note={customKey.trim() && customKeyCode === null ? t("认不出这个键") : t("发给当前窗口")}>
+            <form className="rw-send" onSubmit={(e) => { e.preventDefault(); if (customKeyCode !== null) void run("key:custom", { action: "key", key: customKeyCode }); }}>
+              <input className={`${field} is-path`} aria-label={t("临时按键")} placeholder={t("键名或 VK 码，如 F1、Enter、Space")} maxLength={16} value={customKey} disabled={eitherOff} onChange={(e) => setCustomKey(e.target.value)} />
+              <button type="submit" className={plainButton} disabled={eitherOff || customKeyCode === null || !!busy}>{t("发送")}</button>
+            </form>
+          </Row>
+          <Row label={t("输入文字")} note={t("支持中文")}>
+            <form className="rw-send" onSubmit={(e) => { e.preventDefault(); if (textInput.length) void run("text", { action: "text", text: textInput }); }}>
+              <input className={`${field} is-long`} aria-label={t("输入文字")} placeholder={t("输入要发送到当前窗口的文字")} maxLength={256} value={textInput} disabled={eitherOff} onChange={(e) => setTextInput(e.target.value)} />
+              <button type="submit" className={plainButton} disabled={eitherOff || !textInput.length || !!busy}>{t("发送")}</button>
+            </form>
+          </Row>
+          <Row label={t("维护模式")} note={t("开启后，游戏退出和开机时都不会自动启动")}>
+            <span ref={setMaintenanceEntry} className="inline-flex" />
+          </Row>
+          <Row label={t("启动器更新")} note={status?.version ? `v${status.version}` : undefined}>
+            <button type="button" className={plainButton} disabled={eitherOff || !!busy} onClick={() => void run("update.check", { action: "update.check" })}>
+              {busy === "update.check" ? t("检查更新中…") : t("检查更新")}
+            </button>
+            <button type="button" className={quietButton} aria-expanded={updateOpen} aria-controls="launcher-update" disabled={disabled} onClick={() => setUpdateOpen((v) => !v)}>
+              {t("更新管理")}<ChevronDown size={14} className={updateOpen ? "rotate-180" : ""} aria-hidden="true" />
+            </button>
+          </Row>
+          {updateOpen && (
+        <div id="launcher-update" className="rw-drawer grid gap-3">
           <div className="grid gap-3 lg:grid-cols-2">
             <section className="grid content-start gap-2 rounded-xl border border-ink/10 bg-panel p-3">
               <span className="text-xs font-medium text-ink/75">{t("更新下载源")}</span>
@@ -846,223 +884,12 @@ export function HostControls({
           </p>
         </div>
       )}
-
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline}
-        onDownload={() => { onView("downloads"); void loadStatus(); }}
-        onArchive={() => { onView("files"); void loadStatus(); }} />
-
-      {/* Persistent feedback strip */}
-      {(error || message) && (
-        <div className="order-first">
-          {error ? (
-            <p role="alert" className="rounded-lg border border-coral/25 bg-coral/[0.06] px-3 py-1.5 text-xs text-coral">
-              {error}
-            </p>
-          ) : (
-            <p role="status" className="rounded-lg border border-mint/25 bg-mint/[0.06] px-3 py-1.5 text-xs text-mint">
-              {message}
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* Windows: keys, text, the screen and power */}
-      {tab === "windows" && (
-        <div className="grid gap-3.5">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <section className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3.5">
-              <span className="text-xs font-medium text-ink/65">{t("临时按键")}</span>
-              <div className="flex items-center gap-2">
-                <input
-                  className={`${input} min-h-9 min-w-0 flex-1 font-mono text-xs`}
-                  placeholder={t("键名或 VK 码，如 F1、Enter、Space")}
-                  maxLength={16}
-                  value={customKey}
-                  disabled={disabled || offline}
-                  onChange={(e) => setCustomKey(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && customKey.trim()) {
-                      e.preventDefault();
-                      void run("key:custom", { action: "key", key: customKey.trim() });
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className={`${button} min-h-9 shrink-0 px-3 text-xs`}
-                  disabled={disabled || offline || !customKey.trim() || !!busy}
-                  onClick={() => void run("key:custom", { action: "key", key: customKey.trim() })}
-                >
-                  <Keyboard size={14} aria-hidden="true" />
-                  {t("按键")}
-                </button>
-              </div>
-            </section>
-
-            <section className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3.5">
-              <span className="text-xs font-medium text-ink/65">{t("发送文字输入（支持中文）")}</span>
-              <div className="flex items-center gap-2">
-                <input
-                  className={`${input} min-h-9 min-w-0 flex-1 text-xs`}
-                  placeholder={t("输入要发送到当前窗口的文字")}
-                  maxLength={256}
-                  value={textInput}
-                  disabled={disabled || offline}
-                  onChange={(e) => setTextInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && textInput.length > 0) {
-                      e.preventDefault();
-                      void run("text", { action: "text", text: textInput });
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className={`${button} min-h-9 shrink-0 px-3 text-xs`}
-                  disabled={disabled || offline || !textInput.length || !!busy}
-                  onClick={() => void run("text", { action: "text", text: textInput })}
-                >
-                  <Send size={14} aria-hidden="true" />
-                  {t("发送")}
-                </button>
-              </div>
-            </section>
-          </div>
-
-          {/* Remote screen preview */}
-          <section className="grid gap-2.5 rounded-xl border border-ink/10 bg-ink/[0.02] p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs">
-                <Camera size={14} className="text-ink/50" aria-hidden="true" />
-                <span className="font-medium text-ink/75">{t("远程画面")}</span>
-                {screenshot && (
-                  <span className="tabular-nums text-ink/50">
-                    {t("截屏时间：{time}", { time: screenshot.at })}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {screenshot && (
-                  <>
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 text-xs text-ink/55 hover:text-ink"
-                      onClick={() => setScreenshot(null)}
-                    >
-                      <X size={13} aria-hidden="true" />
-                      {t("收起")}
-                    </button>
-                  </>
-                )}
-                {monitors.length > 1 && (
-                  <select
-                    aria-label={t("选择显示器")}
-                    className={`${input} !min-h-8 w-auto !px-2 !py-1 !text-xs`}
-                    value={selectedMonitor === null ? "all" : String(selectedMonitor)}
-                    disabled={disabled || offline || !!busy}
-                    onChange={(e) => {
-                      const next = e.target.value === "all" ? null : Number(e.target.value);
-                      setSelectedMonitor(next);
-                      void run("screenshot", next === null ? { action: "screenshot" } : { action: "screenshot", monitor: next });
-                    }}
-                  >
-                    <option value="all">{t("全部显示器")}</option>
-                    {monitors.map((m) => (
-                      <option key={m.index} value={String(m.index)}>
-                        {`${t("显示器 {index}", { index: m.index + 1 })} (${m.width}×${m.height}${m.primary ? ` · ${t("主屏")}` : ""})`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  className={`${button} min-h-8 px-3 text-xs`}
-                  disabled={disabled || offline || !!busy}
-                  onClick={() =>
-                    void run(
-                      "screenshot",
-                      selectedMonitor === null ? { action: "screenshot" } : { action: "screenshot", monitor: selectedMonitor },
-                    )
-                  }
-                >
-                  <Camera size={13} aria-hidden="true" />
-                  {busy === "screenshot" ? t("截屏中…") : t("截取画面")}
-                </button>
-              </div>
-            </div>
-            {screenshot ? (
-              <ZoomPicture
-                src={screenshot.src}
-                alt={t("{name} 截屏", { name: device.name })}
-                className="mx-auto block w-fit max-w-full"
-                imgClassName="mx-auto max-h-[22rem] max-w-full rounded-lg"
-              />
-            ) : (
-              <p className="text-xs text-ink/45">
-                {t("点击「截取画面」获取当前机台桌面画面")}
-              </p>
-            )}
-          </section>
-
-          {/* Host power danger bar */}
-          <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-coral/20 bg-coral/[0.03] px-3.5 py-2.5">
-            <span className="text-xs font-medium text-ink/70">{t("主机电源")}</span>
-            <div className="flex flex-wrap items-center gap-2">
-              {confirmPower === "reboot" ? (
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-coral/30 bg-panel px-2.5 py-1 text-xs">
-                  <span className="font-medium text-coral">{t("确认软重启 Windows？")}</span>
-                  <button
-                    type="button"
-                    className="rounded-lg bg-coral px-2.5 py-1 font-medium text-white"
-                    disabled={!!busy}
-                    onClick={() => void run("reboot", { action: "reboot" })}
-                  >
-                    {t("确认")}
-                  </button>
-                  <button type="button" className="text-ink/60 hover:text-ink" onClick={() => setConfirmPower(null)}>
-                    {t("取消")}
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className={`${button} min-h-8 border-coral/25 bg-panel px-3 text-xs text-coral hover:bg-coral/5`}
-                  disabled={eitherOff || !!busy}
-                  onClick={() => setConfirmPower("reboot")}
-                >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  {t("软重启")}
-                </button>
-              )}
-
-              {confirmPower === "shutdown" ? (
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-coral/30 bg-panel px-2.5 py-1 text-xs">
-                  <span className="font-medium text-coral">{t("确认软关机 Windows？")}</span>
-                  <button
-                    type="button"
-                    className="rounded-lg bg-coral px-2.5 py-1 font-medium text-white"
-                    disabled={!!busy}
-                    onClick={() => void run("shutdown", { action: "shutdown" })}
-                  >
-                    {t("确认")}
-                  </button>
-                  <button type="button" className="text-ink/60 hover:text-ink" onClick={() => setConfirmPower(null)}>
-                    {t("取消")}
-                  </button>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className={`${button} min-h-8 border-coral/25 bg-panel px-3 text-xs text-coral hover:bg-coral/5`}
-                  disabled={disabled || offline || !!busy}
-                  onClick={() => setConfirmPower("shutdown")}
-                >
-                  <Power size={13} aria-hidden="true" />
-                  {t("软关机")}
-                </button>
-              )}
-            </div>
-          </section>
+          <Row label={t("主机电源")}>
+            <Confirm className={plainButton} disabled={eitherOff || !!busy} label={<><RotateCcw size={14} aria-hidden="true" />{t("重启")}</>} confirm="重启"
+              question={t("确认软重启 Windows？")} onConfirm={() => void run("reboot", { action: "reboot" })} />
+            <Confirm className={plainButton} disabled={eitherOff || !!busy} label={<><Power size={14} aria-hidden="true" />{t("关机")}</>} confirm="关机"
+              question={t("确认软关机 Windows？")} onConfirm={() => void run("shutdown", { action: "shutdown" })} />
+          </Row>
         </div>
       )}
 
@@ -1518,64 +1345,10 @@ export function HostControls({
       {/* PowerShell Terminal */}
       {tab === "terminal" && (
         <div className="grid gap-3">
-          {isOwner && service?.online && (
-            <select
-              className={`${input} min-h-8 text-xs`}
-              aria-label={t("执行身份")}
-              value={psSystem ? "system" : "user"}
-              disabled={disabled || !!busy}
-              onChange={(e) => setPsSystem(e.target.value === "system")}
-            >
-              <option value="user">{t("以机台当前账号执行")}</option>
-              <option value="system">{t("以 SYSTEM 执行（完全控制机台）")}</option>
-            </select>
-          )}
-          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-            {psSystem ? (
-              <input
-                type="password"
-                autoComplete="off"
-                className={`${input} min-h-8 text-xs`}
-                placeholder={t("机台维护口令")}
-                aria-label={t("机台维护口令")}
-                value={psPassphrase}
-                disabled={psOff}
-                onChange={(e) => setPsPassphrase(e.target.value)}
-              />
-            ) : (<>
-            <input
-              className={`${input} min-h-8 font-mono text-xs`}
-              placeholder={t("工作目录 cwd（可选，留空自动使用允许目录）")}
-              value={psCwd}
-              disabled={psOff}
-              onChange={(e) => setPsCwd(e.target.value)}
-            />
-            <select
-              className={`${input} min-h-8 text-xs`}
-              value={psShell}
-              disabled={psOff}
-              onChange={(e) => setPsShell(e.target.value as "powershell" | "pwsh")}
-            >
-              <option value="powershell">powershell.exe</option>
-              <option value="pwsh">pwsh</option>
-            </select>
-            </>)}
-            <select
-              className={`${input} min-h-8 text-xs`}
-              value={psTimeoutMs}
-              disabled={psOff}
-              onChange={(e) => setPsTimeoutMs(Number(e.target.value))}
-            >
-              <option value={5000}>5s</option>
-              <option value={15000}>15s</option>
-              <option value={30000}>30s</option>
-              <option value={60000}>60s</option>
-              <option value={120000}>120s</option>
-            </select>
-          </div>
           <textarea
-            rows={6}
-            className={`${input} w-full font-mono text-xs`}
+            rows={7}
+            className={`${field} is-code w-full`}
+            aria-label={t("命令行")}
             placeholder={t("输入 PowerShell 命令或脚本（Ctrl+Enter 执行）")}
             value={psScript}
             disabled={psOff}
@@ -1587,28 +1360,57 @@ export function HostControls({
               }
             }}
           />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-ink/45">{t(psSystem ? "完整脚本会写入操作记录，不要在里面写密码。" : "Ctrl+Enter 执行 · 超时自动终止进程树")}</span>
-            <div className="flex items-center gap-2">
-              {psResult && (
-                <button
-                  type="button"
-                  className={`${buttonQuiet} min-h-8 px-2.5 text-xs`}
-                  onClick={() => setPsResult(null)}
-                >
-                  {t("清空输出")}
-                </button>
-              )}
-              <button
-                type="button"
-                className={`${primary} min-h-8 px-3 text-xs`}
-                disabled={psOff || !psScript.trim() || !psReady || !!busy}
-                onClick={() => void executePowerShell()}
+          <div className="flex flex-wrap items-center gap-2">
+            {isOwner && service?.online && (
+              <select
+                className={field}
+                aria-label={t("执行身份")}
+                value={psSystem ? "system" : "user"}
+                disabled={disabled || !!busy}
+                onChange={(e) => setPsSystem(e.target.value === "system")}
               >
-                <Play size={13} aria-hidden="true" />
-                {busy === "powershell" ? t("执行中…") : t("执行命令")}
-              </button>
-            </div>
+                <option value="user">{t("以机台当前账号执行")}</option>
+                <option value="system">{t("以 SYSTEM 执行（完全控制机台）")}</option>
+              </select>
+            )}
+            {!psSystem && (
+              <select className={field} aria-label="PowerShell" value={psShell} disabled={psOff} onChange={(e) => setPsShell(e.target.value as "powershell" | "pwsh")}>
+                <option value="powershell">powershell.exe</option>
+                <option value="pwsh">pwsh</option>
+              </select>
+            )}
+            <select className={field} aria-label={t("超时")} value={psTimeoutMs} disabled={psOff} onChange={(e) => setPsTimeoutMs(Number(e.target.value))}>
+              {[5, 15, 30, 60, 120].map((one) => <option key={one} value={one * 1000}>{t("最多 {count} 秒", { count: one })}</option>)}
+            </select>
+            {psSystem ? (
+              <input
+                type="password"
+                autoComplete="off"
+                className={`${field} flex-[1_1_12rem]`}
+                placeholder={t("机台维护口令")}
+                aria-label={t("机台维护口令")}
+                value={psPassphrase}
+                disabled={psOff}
+                onChange={(e) => setPsPassphrase(e.target.value)}
+              />
+            ) : (
+              <input
+                className={`${field} flex-[1_1_12rem]`}
+                aria-label={t("工作目录")}
+                placeholder={t("工作目录（可不填）")}
+                value={psCwd}
+                disabled={psOff}
+                onChange={(e) => setPsCwd(e.target.value)}
+              />
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={primaryButton} disabled={psOff || !psScript.trim() || !psReady || !!busy} onClick={() => void executePowerShell()}>
+              <Play size={14} aria-hidden="true" />
+              {busy === "powershell" ? t("执行中…") : t("执行命令")}
+            </button>
+            {psResult && <button type="button" className={quietButton} onClick={() => setPsResult(null)}>{t("清空输出")}</button>}
+            {psSystem && <span className="rw-note min-w-0 flex-1">{t("完整脚本会写入操作记录，不要在里面写密码。")}</span>}
           </div>
           {psResult && (
             <div className="grid gap-1.5 rounded-xl border border-ink/10 bg-zinc-950 p-3 font-mono text-xs text-white/90">

@@ -595,7 +595,7 @@ export type HostTaskEntry = {
 export type HostCommandInput =
   | { action: "stop" }
   | { action: "switch"; name: string }
-  | { action: "key"; key: string | number; count?: number }
+  | { action: "key"; key: number; count?: number }
   | { action: "text"; text: string }
   | { action: "tasks.remove"; taskId: string }
   | { action: "tasks.list" }

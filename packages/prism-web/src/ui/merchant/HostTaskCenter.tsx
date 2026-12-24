@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ChevronDown, Download, FileText, ListTodo, PackageOpen, RefreshCw, RotateCcw, Square, Trash2, Wrench, X } from "lucide-react";
+import { AlertCircle, ChevronDown, Download, FileText, PackageOpen, RefreshCw, RotateCcw, Square, Trash2, Wrench, X } from "lucide-react";
 import { Api, type HostCommandInput, type HostTaskEntry } from "../../api";
 import { useI18n } from "../../i18n";
 import { buttonQuiet } from "./shared";
@@ -96,12 +96,14 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
   const runningCount = tasks.filter(entry => active(entry.task.status)).length;
   const smallButton = `${buttonQuiet} min-h-8 px-2.5 text-xs`;
   const entry = !maintenance && entryTarget ? createPortal(
-    <button type="button" className={`${smallButton} min-h-8`} disabled={disabled || busy || maintenance === null}
+    <button type="button" className="focus-ring rw-btn" disabled={disabled || busy || maintenance === null}
       onClick={() => void command({ action: "maintenance.set", enabled: true })}>
       <Wrench size={13} aria-hidden="true" />{t("进入维护")}
     </button>, entryTarget,
   ) : null;
-  return <>{entry}{(maintenance || visible || error) && <div className={`host-task-center ${maintenance ? "is-maintaining" : ""}`}>
+  // The banner above is where it is ended.
+  const ended = maintenance && entryTarget ? createPortal(<span className="text-[13px] text-[var(--admin-warn)]">{t("已开启")}</span>, entryTarget) : null;
+  return <>{entry}{ended}
     {maintenance && <div role="status" className="maintenance-banner">
       <span className="icon"><Wrench size={18} aria-hidden="true" /></span>
       <div className="min-w-0 flex-1">
@@ -118,11 +120,12 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
         {t("结束维护")}
       </button>
     </div>}
+    {(visible || error) && <div className="host-task-center">
     {error && <p role="alert" className="mt-3 flex items-start gap-2 text-xs text-coral"><AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden="true" />{error}</p>}
-    {visible && <section className={maintenance ? "mt-5" : "mt-1"} aria-label={t("任务中心")}>
-      <div className="mb-2 flex items-center justify-between gap-3">
+    {visible && <section className="mt-1" aria-label={t("任务中心")}>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3">
         <div className="flex items-baseline gap-2">
-          <h3 className="text-sm font-semibold">{t("任务记录")}</h3>
+          <h3 className="text-[15px] font-semibold">{t("任务记录")}</h3>
           <span className="text-[11px] text-ink/45">{runningCount ? t("{count} 项进行中", { count: runningCount }) : t(tasks.length ? "所有任务已结束" : "暂无任务")}</span>
         </div>
         <div className="flex items-center gap-1">
@@ -134,10 +137,7 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
           </button>
         </div>
       </div>
-      {!tasks.length ? <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-ink/10 py-10 text-ink/40">
-        <ListTodo size={24} strokeWidth={1.5} aria-hidden="true" />
-        <p className="text-xs">{t("下载、解包与更新任务会显示在这里")}</p>
-      </div> : <div className="host-task-grid">
+      {!tasks.length ? <div className="rw-note py-1">{t("下载、解包与更新任务会显示在这里")}</div> : <div className="host-task-grid">
         {orderedTasks.map(entry => {
           const task = entry.task;
           const done = task.downloadedBytes ?? task.extractedBytes ?? 0;
@@ -207,7 +207,7 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
           </article>;
         })}
       </div>}
-      <p className="mt-3 text-[11px] text-ink/35">{t("任务在机台后台运行，关闭此页面后仍会继续。")}</p>
+      {tasks.length > 0 && <p className="rw-note mt-3">{t("任务在机台后台运行，关闭此页面后仍会继续。")}</p>}
     </section>}
   </div>}</>;
 }

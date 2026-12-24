@@ -516,6 +516,7 @@ export function ActionForm({
   noValidate = false,
   submitDisabled = false,
   hideSubmit = false,
+  onReset,
 }: {
   children: ReactNode;
   submit: (form: FormData) => Promise<unknown>;
@@ -523,6 +524,8 @@ export function ActionForm({
   done: () => void;
   /** Leaves the button out while there is nothing to save. */
   hideSubmit?: boolean;
+  /** Shows the resource page's save bar, which can also drop the changes, instead of a lone button. */
+  onReset?: () => void;
   /** Disable submit when the form has nothing valid to send. */
   submitDisabled?: boolean;
   /**
@@ -572,12 +575,21 @@ export function ActionForm({
     <form onSubmit={save} noValidate={noValidate || undefined}>
       <fieldset disabled={busy} className="grid gap-4">
         {children}
-        {!sticky && error && (
+        {!sticky && !(onReset && !hideSubmit) && error && (
           <p role="alert" className="text-sm text-coral">
             {error}
           </p>
         )}
-        {!hideSubmit && <div
+        {!hideSubmit && onReset && (
+          <div className="rw-savebar">
+            <p role={error ? "alert" : "status"} className={`min-w-0 flex-1 text-[13px] ${error ? "text-coral" : "text-[var(--admin-muted)]"}`}>
+              {error || t("有修改还没有保存")}
+            </p>
+            <button type="button" className="focus-ring rw-btn rw-btn-quiet" onClick={onReset}>{t("放弃修改")}</button>
+            <button className="focus-ring rw-btn rw-btn-primary" disabled={submitDisabled}>{t(busy ? "保存中…" : label)}</button>
+          </div>
+        )}
+        {!hideSubmit && !onReset && <div
           className={
             sticky
               ? "sticky bottom-0 -mx-6 -mb-6 mt-2 border-t border-[var(--admin-outline-soft,rgb(var(--color-ink)/0.1))] bg-panel px-6 py-4"

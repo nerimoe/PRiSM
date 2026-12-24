@@ -38,6 +38,7 @@ export function ConfigSection({ context, panes, adding, collapsed = false, onSav
       only={panes}
       onDirtyChange={report}
       onLockChange={setLocked}
+      onReset={() => { setRevision((value) => value + 1); if (collapsed) setOpen(false); }}
       onStockChanged={() => void context.reload()}
       done={(added) => void context.reload().then(() => {
         setRevision((value) => value + 1);

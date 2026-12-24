@@ -119,10 +119,13 @@ export function ResourceEditor({
   done,
   onLockChange,
   onStockChanged,
+  onReset,
 }: {
   only?: readonly EditorPane[];
   /** Whether a section shown with `only` holds changes that are not saved. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Drops the changes of a section shown with `only`. */
+  onReset?: () => void;
   value?: Resource;
   /** A kiosk's stock was changed, which is done at once rather than on saving. */
   onStockChanged?: () => void;
@@ -728,6 +731,7 @@ export function ResourceEditor({
       key="edit"
       sticky={!only}
       hideSubmit={!!only && !dirty}
+      onReset={only && onReset}
       noValidate
       done={() => done(added)}
       onResult={(result) => {
@@ -898,13 +902,14 @@ export function ResourceEditor({
             onChange={(e) => setName(e.target.value)}
           />
         </Field>
-        <div className="grid gap-2">
+        <div className="editor-row grid gap-2">
           <div>
             <span className="text-sm font-medium">{t("资源别名")}</span>
             <p className="mt-1 text-xs text-ink/50">
               {t("玩家和 Bot 可以用任意一个别名找到这个资源。")}
             </p>
           </div>
+          <div className="grid gap-2">
           {[...aliases, ""].map((alias, index) => {
             const draft = index === aliases.length;
             return (
@@ -942,6 +947,7 @@ export function ResourceEditor({
               </div>
             );
           })}
+          </div>
         </div>
         </div>
         {resourceHasPlayerLink && (() => {
@@ -985,7 +991,7 @@ export function ResourceEditor({
                     ))}
                   </select>
                 </Field>
-                <div className="grid gap-1.5">
+                <div className="editor-row grid gap-1.5">
                   <span className="text-sm font-medium">{t("感应距离覆盖")}</span>
                   <div
                     role="group"
@@ -1080,7 +1086,7 @@ export function ResourceEditor({
                   />
                 </Field>
                 {seatsFrom ? (
-                  <div className="grid gap-2">
+                  <div className="editor-row grid gap-2">
                     <span className="text-sm font-medium">{t("占用时长")}</span>
                     <p className="rounded-lg border border-ink/10 bg-panel px-3 py-2.5 text-sm text-ink/60">{t("不适用")}</p>
                   </div>
@@ -1106,7 +1112,7 @@ export function ResourceEditor({
         </div>
       )}
       {shows("power") && caps.power && (
-        <CapabilityPane meta={capabilityMeta.power} problem={incomplete("power")}>
+        <CapabilityPane meta={capabilityMeta.power} titled={adding} problem={adding ? null : incomplete("power")}>
           <div className="bill-entry !mb-0 grid gap-3">
             <HaEntityFields
               shopId={shopId}
@@ -1127,7 +1133,7 @@ export function ResourceEditor({
         </CapabilityPane>
       )}
       {shows("climate") && caps.climate && (
-        <CapabilityPane meta={capabilityMeta.climate} problem={incomplete("climate")}>
+        <CapabilityPane meta={capabilityMeta.climate} titled={adding} problem={adding ? null : incomplete("climate")}>
           <div className="bill-entry !mb-0 grid gap-3">
             <HaEntityFields
               shopId={shopId}
@@ -1152,7 +1158,7 @@ export function ResourceEditor({
         </CapabilityPane>
       )}
       {shows("hinata_io") && caps.hinata_io && (
-        <CapabilityPane meta={capabilityMeta.hinata_io} problem={incomplete("hinata_io")}>
+        <CapabilityPane meta={capabilityMeta.hinata_io} titled={adding} problem={adding ? null : incomplete("hinata_io")}>
           <div className="bill-entry !mb-0 grid gap-4">
             <Segmented
               label={t("连接方式")}
@@ -1164,7 +1170,7 @@ export function ResourceEditor({
               onChange={(next) => setEmbedded(next === "embedded")}
             />
             {embedded ? (
-              <DirectConnectPanel live={live} hasRelayToken={!!live?.hasRelayToken} launched={caps.host} />
+              <DirectConnectPanel live={live} stated={!!only && !adding} hasRelayToken={!!live?.hasRelayToken} launched={caps.host} />
             ) : (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="HINATA IO 地址">
@@ -1195,7 +1201,8 @@ export function ResourceEditor({
       {shows("keys") && caps.keys && (
         <CapabilityPane
           meta={capabilityMeta.keys}
-          problem={incomplete("keys")}
+          titled={adding}
+          problem={adding ? null : incomplete("keys")}
         >
           <div className="bill-entry !mb-0 grid gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1244,7 +1251,7 @@ export function ResourceEditor({
                     .filter((b) => b.deviceId !== value?.id && b.pin !== undefined)
                     .map((b) => `GPIO ${b.pin} (${b.deviceName})`);
                   return (
-                    <div key={one.id} className="grid gap-2 rounded-xl border border-ink/10 bg-panel p-3">
+                    <div key={one.id} className="editor-key grid gap-2 rounded-xl border border-ink/10 bg-panel p-3">
                       {caps.coin && one.id === coinKeyId && (
                         <span className="justify-self-start rounded-full bg-mint/10 px-2 py-0.5 text-[11px] font-medium text-mint">
                           {t("用作投币按键")}
@@ -1413,7 +1420,7 @@ export function ResourceEditor({
         </CapabilityPane>
       )}
       {shows("coin") && caps.coin && (
-        <CapabilityPane meta={capabilityMeta.coin} problem={incomplete("coin")}>
+        <CapabilityPane meta={capabilityMeta.coin} titled={adding} problem={adding ? null : incomplete("coin")}>
           <div className="grid gap-4">
             <div className="bill-entry !mb-0 grid gap-3">
               <Field label="投币按键">
@@ -1585,7 +1592,7 @@ export function ResourceEditor({
         </CapabilityPane>
       )}
       {shows("host") && caps.host && (
-        <CapabilityPane meta={capabilityMeta.host} problem={incomplete("host")}>
+        <CapabilityPane meta={capabilityMeta.host} titled={adding} problem={adding ? null : incomplete("host")}>
           <div className="grid gap-4">
 
             <Hint>{t(live?.hasHostToken ? "机台状态、更新和重新安装在资源页的「Windows」里。" : "保存后，在资源页的「Windows」里安装到机台。")}</Hint>
@@ -1686,7 +1693,7 @@ export function ResourceEditor({
         </CapabilityPane>
       )}
       {shows("iot") && caps.iot && (
-        <CapabilityPane meta={capabilityMeta.iot} problem={incomplete("iot")}>
+        <CapabilityPane meta={capabilityMeta.iot} titled={adding} problem={adding ? null : incomplete("iot")}>
           <div className="grid gap-4">
             <EdgeTokenPanel
               live={live}
@@ -1743,7 +1750,7 @@ export function ResourceEditor({
         const displayGateway = matchedDiscovered?.hasGateway ?? matchedCached?.hasGateway ?? null;
         const displayFeatures = matchedDiscovered?.features ?? matchedCached?.features ?? null;
         return (
-          <CapabilityPane meta={capabilityMeta.door} problem={incomplete("door")}>
+          <CapabilityPane meta={capabilityMeta.door} titled={adding} problem={adding ? null : incomplete("door")}>
             <div className="bill-entry !mb-0 grid gap-3">
               {!ttLockMissing && (
                 <div className="grid gap-2">
@@ -1853,13 +1860,13 @@ export function ResourceEditor({
         );
       })()}
       {shows("shop") && caps.shop && (
-        <CapabilityPane meta={capabilityMeta.shop} problem={incomplete("shop")}>
+        <CapabilityPane meta={capabilityMeta.shop} titled={adding} problem={adding ? null : incomplete("shop")}>
           <ShopProductsEditor products={products} onChange={setProducts} onStockChanged={onStockChanged}
             saved={value?.shop ? { id: value.id, products: value.shop.products, stock: value.shopStock ?? {} } : undefined} />
         </CapabilityPane>
       )}
       {shows("table") && caps.table && (
-        <CapabilityPane meta={capabilityMeta.table} problem={incomplete("table")}>
+        <CapabilityPane meta={capabilityMeta.table} titled={adding} problem={adding ? null : incomplete("table")}>
           <div className="grid gap-4">
             <div className="bill-entry !mb-0 grid gap-2.5">
               <div className="grid gap-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-end">
@@ -2083,16 +2090,20 @@ function PaneHeader({
 
 function CapabilityPane({
   meta,
+  titled,
   problem,
   children,
 }: {
   meta: { icon: LucideIcon; label: string; description: string };
+  /** Names the capability, where the page does not. */
+  titled: boolean;
   problem: string | null;
   children: ReactNode;
 }) {
   const { t } = useI18n();
   return (
     <section className="grid gap-4" aria-label={t(meta.label)}>
+      {titled && <h3 className="rw-h3">{t(meta.label)}</h3>}
       {problem && (
         <p role="alert" className="rounded-xl border border-coral/25 bg-coral/[0.06] px-3.5 py-2.5 text-xs font-medium text-coral">
           {problem}
@@ -2175,10 +2186,13 @@ function EdgeTokenPanel({
 
 function DirectConnectPanel({
   live,
+  stated,
   hasRelayToken,
   launched,
 }: {
   live: Resource | null;
+  /** The page already says whether it is connected. */
+  stated: boolean;
   hasRelayToken: boolean;
   /** The machine has a Launcher, which tells the games it starts how to connect. */
   launched: boolean;
@@ -2192,7 +2206,7 @@ function DirectConnectPanel({
         : "bg-ink/[0.05] text-ink/60";
   return (
     <div className="grid gap-3 rounded-xl border border-ink/10 bg-panel p-3.5">
-      {live && (
+      {live && !stated && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-ink/60">{t("连接状态")}</span>
           <span className={`${statusPill} ${statusTone}`}>
@@ -2244,7 +2258,7 @@ function Segmented({
   onChange: (value: string) => void;
 }) {
   return (
-    <div className="grid gap-2">
+    <div className="editor-row grid gap-2">
       <span className="text-sm font-medium">{label}</span>
       <div
         className="admin-segmented grid grid-cols-2"

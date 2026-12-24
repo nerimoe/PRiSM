@@ -195,17 +195,18 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
             <p className="rw-cap">{t(group.title)}</p>
             {group.items.map((id) => {
               const item = label(id);
+              // On a phone another game is one tap away; on a desktop its page is.
+              const startable = phone && canManage && canOperate && device.hostOnline === true && id.startsWith("game:") && item.tone !== "ok";
               const row = (
                 <button key={id} type="button" className="focus-ring rw-item" aria-current={!home && at === id ? "page" : undefined} onClick={() => go(id)}>
                   {item.tile ? <Tile name={item.tile[0]} colorKey={item.tile[1]} size={phone ? 38 : 30} /> : item.icon && <item.icon size={18} aria-hidden="true" />}
                   <span className="min-w-0 flex-1 truncate">{item.name}</span>
                   {item.state && <span className={`rw-item-state ${item.tone ? `is-${item.tone}` : ""}`}>{item.state}</span>}
-                  {phone && <ChevronRight size={18} className="shrink-0 text-[var(--admin-muted)]" aria-hidden="true" />}
+                  {phone && !startable && <ChevronRight size={18} className="shrink-0 text-[var(--admin-muted)]" aria-hidden="true" />}
                 </button>
               );
-              // On a phone another game is one tap away; on a desktop its page is.
-              const game = phone && canManage && canOperate && device.hostOnline === true && id.startsWith("game:") && item.tone !== "ok" ? id.slice(5) : null;
-              return game === null ? row : (
+              const game = id.slice(5);
+              return !startable ? row : (
                 <div key={id} className="rw-line">
                   {row}
                   <button type="button" className={`${plainButton} shrink-0`} disabled={!device.enabled || !!actions.busy} aria-label={t("启动{name}", { name: item.name })}
@@ -239,7 +240,7 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
       case "iot": return <IotPane context={context} onRemoved={removed} />;
       case "table": return <TablePane context={context} occupancy={occupancy} onRemoved={removed} />;
       case "kiosk": return <KioskPane context={context} kiosk={kiosk} onInstall={(step) => { setInstall({ step }); go("windows"); }} />;
-      case "qr": return <><PaneTitle title={t("二维码")}>{t("玩家扫这个码使用「{name}」", { name: device.name })}</PaneTitle><div className="mt-6 flex"><ResourceQR device={device} /></div></>;
+      case "qr": return <><PaneTitle title={t("二维码")}>{t("玩家扫这个码使用「{name}」", { name: device.name })}</PaneTitle><div className="mt-6"><ResourceQR device={device} beside /></div></>;
       case "records": return <><PaneTitle title={t("记录")} /><div className="-mx-5 mt-4 p-5"><ResourceRecords device={device} shopId={shopId} shopCode={shopCode} playerHref={(id) => `/merchant/${segment(shopCode)}/dashboard?player=${segment(id)}`} /></div></>;
       case "setup": return (
         <>
@@ -251,7 +252,7 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
       );
       case "add": return (
         <>
-          <PaneTitle title={t("添加能力")}>{t("这个资源还能做什么。添加后会出现在左边的列表里。")}</PaneTitle>
+          <PaneTitle title={t("添加能力")}>{t("这个资源还能做什么。添加后会出现在它的列表里。")}</PaneTitle>
           <div className="mt-5"><ConfigSection context={context} panes={["add"]} onSaved={(added) => show(ADDED[added.find((one) => one !== "keys") ?? "keys"], true)} /></div>
         </>
       );
@@ -268,11 +269,11 @@ function Workspace({ device, board, back }: { device: Resource; board: ReturnTyp
         {home && !doorView && <div className="mt-3"><TaskResult error={actions.error} message={actions.message} /></div>}
         {caps.door && doorView && (
           <>
-            <DoorControls
+            <div className="rw-door"><DoorControls
               device={device} view={doorView} brief={home} actionNames={deviceActions(device)} busy={actions.busy} disabled={!device.enabled}
               actionError={actions.error} actionMessage={actions.message}
               onSendAction={actions.send} onChanged={() => void board.load()} onRecords={() => go("door-log")}
-            />
+            /></div>
             {at === "door" && canManage && !home && (
               <>
                 <section className="rw-section"><h3 className="rw-h3">{t("设置")}</h3><ConfigSection context={context} panes={["door"]} /></section>

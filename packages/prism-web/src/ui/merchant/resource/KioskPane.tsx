@@ -49,7 +49,7 @@ export function KioskPane({ context, kiosk, onInstall }: {
   return (
     <div>
       <PaneTitle title="kiosk" action={refresh}>
-        {profile ? t("开机后只能运行左边列表里的游戏。")
+        {profile ? t("开机后只能运行这台机台的游戏和下面允许的程序。")
           : state ? t(state.hidden ? "机台上已有 kiosk 配置，但 Windows 没有提供它的内容。" : state.configured ? "当前是单应用 kiosk，没有允许列表。" : "这台机器还没有 kiosk 配置。")
           : status?.online === false ? t(status.provisioned ? "kiosk 管理未连接，请确认机台已开机联网。" : "让机台开机后只能运行指定的游戏，不用再远程登录去改。")
           : kiosk.busy ? t("读取中…") : null}
