@@ -3128,11 +3128,12 @@ button.credential-row:not(:disabled):active {
 .rw-tile { display: grid; flex: none; place-items: center; color: #fff; font-weight: 700; }
 .rw-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--admin-surface-press); }
 .rw-dot.is-on { background: #f0a400; }
-.rw-stage { position: relative; display: grid; place-items: center; overflow: hidden; width: 100%; aspect-ratio: 16 / 10; border-radius: 16px; color: #fff; }
+/* As wide as its column, in the picture's own proportions; an upright picture is narrower instead of very tall. */
+.rw-stage { --ratio: 1.6; position: relative; display: grid; place-items: center; overflow: hidden; width: min(260px, 360px * var(--ratio)); aspect-ratio: var(--ratio); border-radius: 16px; color: #fff; }
 .rw-stage > button > img { width: 100%; height: 100%; object-fit: contain; background: #0b0c10; }
 .rw-stage-name { font-size: 64px; font-weight: 700; opacity: .9; }
 .rw-stage-btn { position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 8px; background: rgb(0 0 0 / .5); color: #fff; font-size: 12px; }
-.rw-play { display: grid; grid-template-columns: 260px minmax(0, 1fr); align-items: center; gap: 24px; }
+.rw-play { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 24px; }
 .rw-ops { display: flex; flex-wrap: wrap; gap: 8px; }
 .rw-chip { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--admin-outline); border-radius: 999px; font-size: 13px; }
 .rw-chip[aria-pressed="true"] { border-color: transparent; background: var(--admin-nav-on); color: var(--admin-nav-on-fg); font-weight: 500; }
@@ -3171,6 +3172,7 @@ button.credential-row:not(:disabled):active {
   .rw-main { padding: 14px 16px 32px; }
   .rw-title { font-size: 24px; }
   .rw-play { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .rw-stage { justify-self: center; width: min(100%, 420px * var(--ratio)); }
   .rw-home .rw-ops { display: grid; grid-template-columns: 1fr 1fr; }
   .rw-home .rw-ops > .rw-btn { min-height: 42px; }
   .rw-home .rw-ops > .rw-btn-primary { grid-column: 1 / -1; min-height: 52px; border-radius: 12px; font-size: 16px; }
