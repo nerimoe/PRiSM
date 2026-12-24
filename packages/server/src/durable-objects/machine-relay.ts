@@ -127,6 +127,8 @@ type Attachment = ClientCapabilities & {
    * game's process. Null on a machine without several games; absent while not known.
    */
   game?: string | null;
+  /** The game the Launcher told this IO it was started for, as the IO says it. */
+  startedFor?: string;
 };
 
 const NODE_CALL_TIMEOUT_MS = 35_000;
@@ -521,7 +523,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     } else {
       // Push server-derived runtime configuration immediately on connect.
       if (nodeRecord) {
-        const runtimeConfig = await deriveNodeRuntimeConfig(this.env.DB, shopId, nodeRecord).catch(() => null);
+        const runtimeConfig = await deriveNodeRuntimeConfig(this.env.DB, shopId, nodeRecord, this.env.URL_ENCRYPTION_KEY).catch(() => null);
         const encoded = runtimeConfig ? encodeNodeConfig(kind, runtimeConfig) : null;
         if (encoded) {
           try { server.send(encoded); } catch { /* socket already gone */ }
@@ -1009,6 +1011,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
         ha,
         session,
         ...(hello.ioVersion ? { version: hello.ioVersion } : {}),
+        ...(hello.game ? { startedFor: hello.game } : {}),
         seenAt: Date.now(),
       } satisfies Attachment);
       if (hello.ioVersion) await this.ioVersion(hello.ioVersion);
@@ -1193,7 +1196,8 @@ export class MachineRelay extends BaseDurableObject<Env> {
   }
 
   /**
-   * The game whose process holds this IO: what the launcher runs when first asked.
+   * The game whose process holds this IO: the one the IO says it was started for, or
+   * what the launcher runs when first asked.
    * Null where the machine has no several games to tell apart; undefined while the
    * launcher cannot say, which is asked again at the next read.
    */
@@ -1205,7 +1209,9 @@ export class MachineRelay extends BaseDurableObject<Env> {
     try {
       const device = await loadResource(this.env.DB, channel.shopId, channel.machineId);
       if (!device) return undefined;
-      const game = hasSeveralGames(device) ? await runningGame(this.env.DB, this.env, device) ?? undefined : null;
+      const startedFor = (ws.deserializeAttachment() as Attachment | null)?.startedFor;
+      const told = hostConfigOf(device)?.programs.some((one) => one.name === startedFor) ? startedFor : undefined;
+      const game = hasSeveralGames(device) ? told ?? await runningGame(this.env.DB, this.env, device) ?? undefined : null;
       if (game !== undefined) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), game } satisfies Attachment);
       return game;
     } catch (error) {

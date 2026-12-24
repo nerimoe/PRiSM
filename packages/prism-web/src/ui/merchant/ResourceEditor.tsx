@@ -774,7 +774,7 @@ export function ResourceEditor({
           setPane("table");
           throw new Error(t("桌游容量须为 2 到 8 人"));
         }
-        if (caps.hinata_io && embedded && (!saving || saving.includes("hinata_io")) && !live?.hasRelayToken && !issuingRelay) {
+        if (caps.hinata_io && embedded && (!saving || saving.includes("hinata_io")) && !caps.host && !live?.hasRelayToken && !issuingRelay) {
           setPane("hinata_io");
           throw new Error(t("请先签发设备令牌，或改为外部中继。"));
         }
@@ -1164,7 +1164,7 @@ export function ResourceEditor({
               onChange={(next) => setEmbedded(next === "embedded")}
             />
             {embedded ? (
-              <DirectConnectPanel live={live} hasRelayToken={!!live?.hasRelayToken} />
+              <DirectConnectPanel live={live} hasRelayToken={!!live?.hasRelayToken} launched={caps.host} />
             ) : (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="HINATA IO 地址">
@@ -2176,9 +2176,12 @@ function EdgeTokenPanel({
 function DirectConnectPanel({
   live,
   hasRelayToken,
+  launched,
 }: {
   live: Resource | null;
   hasRelayToken: boolean;
+  /** The machine has a Launcher, which tells the games it starts how to connect. */
+  launched: boolean;
 }) {
   const { t } = useI18n();
   const statusTone =
@@ -2196,6 +2199,9 @@ function DirectConnectPanel({
             {t(live.relayOnline === true ? "已连接" : live.relayOnline === false ? "未连接" : "未知")}
           </span>
         </div>
+      )}
+      {launched && (
+        <Hint>{t("启动器启动的游戏会自动连接，不用填令牌（需要启动器 0.3.12、HINATA IO 1.2.6 及以上）。下面的地址和令牌只用于不由启动器启动的游戏。")}</Hint>
       )}
       {live?.relayUrl && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-ink/10 bg-ink/[0.025] px-2.5 py-1.5">

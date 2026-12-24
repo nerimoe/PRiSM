@@ -1498,7 +1498,8 @@ async function nextCapabilities(
       const existingNode = await getNode(c.env.DB, shopId, nodeId).catch(() => null);
       if (existingNode) channel = existingNode.channel;
       const hasExistingHash = !!existingNode?.hasToken || (beforeIo?.transport === "embedded" && !!io?.credentialHash);
-      if (body.rotateRelayToken || !hasExistingHash) {
+      // The games of a machine with a Launcher are handed their token by it; one for an INI is made when asked for.
+      if (body.rotateRelayToken || (!hasExistingHash && !next.has("host"))) {
         relayToken = `prism_io_${randomToken(32)}`;
         credentialHash = await sha256Hex(relayToken);
       } else if (!existingNode && io?.credentialHash) {
@@ -1519,6 +1520,10 @@ async function nextCapabilities(
       next.delete("hinata_io");
     }
   }
+
+  // The Launcher passes the IO's token on, so it is told when there is one to pass on, or no longer.
+  const launcherId = (next.get("host")?.config as HostConfig | undefined)?.nodeId;
+  if (launcherId && (body.relayConnection !== undefined || body.hinataNodeId !== undefined)) syncNodes.add(launcherId);
 
   // --- Unified cabinet buttons (`keys`) ---
   const keysBefore = stored.get("keys")?.config as KeysConfig | undefined;

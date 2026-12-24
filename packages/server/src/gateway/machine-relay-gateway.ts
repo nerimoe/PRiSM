@@ -6,6 +6,7 @@ import type { CabinetSnapshot } from "../hardware/aimeio-relay.js";
 import type { NodeCallReply, NodeKind, NodeRuntimeConfig } from "../hardware/node-protocol.js";
 import { isRelayPath } from "./relay-path.js";
 import { findHinataMachineForNode, findHostMachineForNode, findIotMachineForNode } from "../resources/nodes.js";
+import { isLaunchedIoToken, verifyLaunchedIoToken } from "../resources/launched-io.js";
 import { logger } from "../log.js";
 
 const log = logger("machine-relay");
@@ -57,6 +58,15 @@ export async function relayGateway(
   }
   const token = request.headers.get("Authorization")?.match(/^Bearer (.+)$/)?.[1];
   if (!token) return { kind: "rejected", response: rejected("missing bearer token") };
+
+  // A game the Launcher started: its IO carries a token of its own instead of one from an INI.
+  if (isLaunchedIoToken(token)) {
+    const io = await verifyLaunchedIoToken(env.DB, env.URL_ENCRYPTION_KEY, token);
+    if (!io) return { kind: "rejected", response: rejected("unknown or ended launcher-issued IO token") };
+    return {
+      kind: "dispatch", channel: io.channel, shopId: io.shopId, nodeId: io.nodeId, nodeKind: "hinata_io", nodeName: io.name, machineId: io.machineId,
+    };
+  }
 
   const tokenHash = await sha256Hex(token);
 

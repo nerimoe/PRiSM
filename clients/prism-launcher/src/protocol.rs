@@ -82,6 +82,15 @@ pub struct RuntimeConfig {
     pub allowed_roots: Vec<String>,
     #[serde(default, rename = "updateSource", alias = "update_source")]
     pub update_source: Option<UpdateSource>,
+    /// What the HINATA IO of a started game connects with; absent where the machine has none that
+    /// connects to the platform, or the platform is too old to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io: Option<IoLink>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct IoLink {
+    pub token: String,
 }
 
 impl RuntimeConfig {

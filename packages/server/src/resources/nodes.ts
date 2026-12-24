@@ -9,6 +9,7 @@
  * configuration (`node.setConfig`) from those bindings so edge firmware/clients
  * only ever need `url` + `token`.
  */
+import { launchedIoToken } from "./launched-io.js";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { Env } from "../bindings.js";
 import { configEffect, readConfigRow, type ConfigEffect } from "../events/config-events.js";
@@ -407,7 +408,8 @@ export async function bindingsByNode(db: D1DatabaseLike, shopId: string): Promis
  * Derive the complete runtime config to push to a node (`node.setConfig`).
  *
  * Single source of truth:
- * - `launcher`: programs & default program from the resource `host` capability bound to this node.
+ * - `launcher`: programs & default program from the resource `host` capability bound to this node, and what the
+ *   HINATA IO of those games connects with.
  * - `agent`: the update source and file roots of its machine's `host` capability.
  * - `iot`: node's own BLE settings + every GPIO output (`keys`) and input (`coin` feedback) bound by enabled resources.
  */
@@ -415,6 +417,8 @@ export async function deriveNodeRuntimeConfig(
   db: D1DatabaseLike,
   shopId: string,
   node: ShopNode,
+  /** The platform's key, for what a node is given that others must not be able to make up. */
+  secret?: string,
 ): Promise<NodeRuntimeConfig | null> {
   if (node.kind === "hinata_io") return null;
 
@@ -435,12 +439,14 @@ export async function deriveNodeRuntimeConfig(
         ...(cfg.updateSource ? { updateSource: cfg.updateSource } : {}),
       } satisfies AgentRuntimeConfig;
     }
+    const ioToken = await launchedIoToken(db, secret, shopId, match.device_id);
     return {
       default: typeof cfg.defaultProgram === "string" ? cfg.defaultProgram : null,
       // The machine only starts programs; what players see of them stays on the platform.
       programs: Array.isArray(cfg.programs) ? cfg.programs.map(({ name, path }) => ({ name, path })) : [],
       ...(allowedRoots.length ? { allowedRoots } : {}),
       ...(cfg.updateSource ? { updateSource: cfg.updateSource } : {}),
+      ...(ioToken ? { io: { token: ioToken } } : {}),
     } satisfies LauncherRuntimeConfig;
   }
 
@@ -630,7 +636,7 @@ export async function syncNodeConfig(
   if (!relay) return;
   const node = await getNode(db, shopId, nodeId);
   if (!node || !node.enabled) return;
-  const config = await deriveNodeRuntimeConfig(db, shopId, node);
+  const config = await deriveNodeRuntimeConfig(db, shopId, node, env.URL_ENCRYPTION_KEY);
   if (!config) return;
   try {
     await relay.getByName(node.channel).pushConfig(config);

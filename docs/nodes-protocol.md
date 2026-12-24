@@ -113,9 +113,17 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
     { "name": "music", "path": "D:\\Games\\Music\\start.cmd" }
   ],
   "allowedRoots": ["D:\\Games"],
-  "updateSource": { "mode": "platform" }
+  "updateSource": { "mode": "platform" },
+  "io": { "token": "prism_iol_…" }
 }
 ```
+`io` 是由 Launcher 启动的游戏里的 HINATA IO 用的令牌，机台的刷卡能力是直连时才下发（`packages/server/src/resources/launched-io.ts`）。Launcher（0.3.12 起）启动游戏时把自己连接的地址、这个令牌和游戏标识放进游戏进程的环境变量 `HINATA_IO_SERVER_URL`、`HINATA_IO_DEVICE_TOKEN`、`HINATA_IO_GAME`；HINATA IO（1.2.6 起）优先用它们，读不到才用 INI 里的 `serverUrl` 和 `deviceToken`。因此一台机台装多少个游戏都不用填令牌。
+
+- 令牌不存库：它写明店铺和机台，并用平台密钥 `URL_ENCRYPTION_KEY` 对 IO 的通道和 Launcher 的凭据签名。重新安装 Launcher（凭据改变）、移除启动器或直连的刷卡能力、停用机台后立即失效，正在运行的游戏下次启动时拿到新的。
+- 它只能作为这台机台的 IO 连接，不能执行 Launcher 的命令。
+- IO 在 `CLIENT_HELLO` 的 `body.io.game` 里带回游戏标识。平台认得这个标识时直接用它区分各游戏的账本，不再问 Launcher。
+- INI 里签发的设备令牌照常可用，用于不由 Launcher 启动的游戏。
+
 注：`allowedRoots` 仅在服务端配置了目录白名单时下发；Launcher 本地 `launcher.json` 中的 `allowed_roots` 不可被远端配置放宽（两者同时配置时取交集）。`updateSource` 可选为 `{ "mode": "platform" | "github" }`、`{ "mode": "mirror", "prefix": "https://..." }` 或 `{ "mode": "custom", "manifestUrl": "https://..." }`，未配置时默认走 `platform`（经当前连接的 PRiSM 平台中转）。
 
 **IoT 节点收到的 `params`：**

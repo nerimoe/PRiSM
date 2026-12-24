@@ -59,6 +59,20 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 - **持久化日志与远程取回（0.3.9）**：日志写入 `%LOCALAPPDATA%\PRiSM Launcher\launcher.log`，逐行落盘，单文件满 512 KiB 轮转为 `launcher.log.1` / `.2`，重启与崩溃后保留。每次启动写一行 `===== PRiSM Launcher vX.Y.Z 启动 (pid N) =====` 分隔各次运行；任何线程 panic 都会先记一行 `PANIC 线程 … 于 文件:行:列: 消息` 再继续展开（GUI 子系统进程没有 stderr，此前崩溃不留痕迹）。主机命令 `{"action":"log.read"}`（`host.log.read`，设备管理权限与操作审计，日志正文不进审计）返回 `{path, content, size, truncated}`：`content` 是跨轮转文件拼接后最新的至多 512 KiB 文本（旧行在前，截断时丢弃开头不完整的一行），`size` 为全部日志字节数。机台操作页「任务中心」的「下载日志」按钮调用它并保存为 `.log` 文件，节点重新上线后即可取回上次运行（含崩溃前）的日志。
 - **解包器故障隔离（0.3.9）**：release 构建保留栈展开（不再 `panic = "abort"`），解包线程用 `catch_unwind` 兜底：第三方容器解析库在损坏或罕见布局的文件上 panic 时，任务以「解包器内部错误」失败并上报 `event.archive`，Launcher 进程、节点连接与游戏守护不受影响。
 
+## 给 HINATA IO 的连接信息（0.3.12）
+
+机台的刷卡是「直连本平台」时，平台把一个只用于这台机台的 IO 令牌随配置下发。Launcher 启动游戏时把它写进游戏进程的环境变量，游戏目录里的 `segatools.ini` / `hinata.ini` 不用填 `serverUrl` 和 `deviceToken`：
+
+| 环境变量 | 内容 |
+| --- | --- |
+| `HINATA_IO_SERVER_URL` | Launcher 自己连接的地址 |
+| `HINATA_IO_DEVICE_TOKEN` | 这台机台的 IO 令牌 |
+| `HINATA_IO_GAME` | 游戏标识 |
+
+- 需要 HINATA IO 1.2.6 及以上；更早的版本不认识这些变量，照旧读 INI。
+- 环境变量会传给启动脚本再启动的程序。脚本里若用「以管理员身份运行」另起进程，变量不会传过去，这种游戏仍要填 INI。
+- 令牌和其他下发配置一起缓存在本地，断网时启动游戏也能用。升级到 0.3.12 后第一次开机，开机自动启动的游戏可能还没有收到令牌，再启动一次即可。
+
 ## 安装程序与 kiosk 机台（0.3.11）
 
 `prism-setup.exe` 负责首次安装、把已有的 Launcher 迁到固定位置，以及升级后台服务。单独的 `prism-launcher.exe` 照常发布，供自更新、手动部署和救援使用。

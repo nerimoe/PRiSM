@@ -97,6 +97,8 @@ struct LauncherState {
     default_program: Option<String>,
     cache_path: PathBuf,
     games: desktop::Games,
+    /// Where this Launcher connects, and so where the IO of its games does.
+    endpoint: String,
     programs: HashMap<String, String>,
     local_allowed_roots: Vec<String>,
     remote_allowed_roots: Vec<String>,
@@ -105,12 +107,13 @@ struct LauncherState {
 }
 
 impl LauncherState {
-    fn new(cache_path: PathBuf, local_allowed_roots: Vec<String>) -> Self {
+    fn new(cache_path: PathBuf, endpoint: String, local_allowed_roots: Vec<String>) -> Self {
         Self {
             maintenance: maintenance::Maintenance::load(cache_path.with_extension("maintenance.json")),
             default_program: None,
             cache_path,
             games: desktop::Games::new(),
+            endpoint,
             programs: HashMap::new(),
             local_allowed_roots,
             remote_allowed_roots: Vec::new(),
@@ -131,6 +134,10 @@ impl LauncherState {
             fs::rename(&tmp, &self.cache_path).map_err(|e| format!("保存配置缓存失败: {e}"))?;
         }
         self.programs = programs;
+        self.games.set_io(cfg.io.as_ref().map(|io| desktop::GameIo {
+            url: self.endpoint.clone(),
+            token: io.token.clone(),
+        }));
         self.remote_allowed_roots = cfg.allowed_roots.clone();
         self.default_program = cfg.default.clone();
         updater::set_remote_source(cfg.update_source.clone());
@@ -849,6 +856,7 @@ async fn async_main() {
     let cache_path = cache_file_for(&dir, &endpoint, &local_cfg.token);
     let state = Arc::new(Mutex::new(LauncherState::new(
         cache_path.clone(),
+        endpoint.clone(),
         local_cfg.allowed_roots.clone(),
     )));
 
@@ -925,7 +933,7 @@ mod maintenance_tests {
     #[test]
     fn cached_default_is_not_started_during_maintenance_and_reconnect_keeps_pause() {
         let dir = std::env::temp_dir().join(format!("prism-maint-start-{}", std::process::id()));
-        let state = LauncherState::new(dir.join("cache.json"), vec![]);
+        let state = LauncherState::new(dir.join("cache.json"), "wss://prism.test/node/ws".into(), vec![]);
         let shared = Arc::new(Mutex::new(state));
         assert!(execute_action(&shared, HostAction::Stop).unwrap_err().contains("维护"));
         execute_action(&shared, HostAction::MaintenanceSet { enabled: true }).unwrap();
@@ -935,11 +943,11 @@ mod maintenance_tests {
         assert_eq!(beat["params"]["maintenance"], true);
         assert!(result["program"].is_null());
         let mut state = Arc::try_unwrap(shared).ok().unwrap().into_inner().unwrap();
-        let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![], update_source: None };
+        let cfg = RuntimeConfig { default: Some("game".into()), programs: vec![protocol::ProgramEntry { name: "game".into(), path: "C:\\missing-game.exe".into() }], allowed_roots: vec![], update_source: None, io: None };
         // An attempted launch would fail. Applying config must succeed without launching.
         state.apply_config(&cfg, true).unwrap();
         assert!(!state.started);
-        let mut rebooted = LauncherState::new(dir.join("cache.json"), vec![]);
+        let mut rebooted = LauncherState::new(dir.join("cache.json"), "wss://prism.test/node/ws".into(), vec![]);
         rebooted.apply_config(&cfg, false).unwrap();
         assert!(rebooted.maintenance.enabled);
         assert!(!rebooted.started);

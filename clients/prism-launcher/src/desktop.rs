@@ -170,6 +170,16 @@ pub fn encode_bounded_jpeg(rgb: &[u8], width: usize, height: usize) -> Result<St
     Err("截图体积超出传输上限".to_string())
 }
 
+/// What the HINATA IO of a game started here connects with, read by it from the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameIo {
+    pub url: String,
+    pub token: String,
+}
+
+#[cfg(windows)]
+const IO_VARIABLES: [&str; 3] = ["HINATA_IO_SERVER_URL", "HINATA_IO_DEVICE_TOKEN", "HINATA_IO_GAME"];
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -201,7 +211,7 @@ mod win {
     };
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows::Win32::System::Threading::{
-        AttachThreadInput, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateMutexW, CreateProcessW,
+        AttachThreadInput, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
         GetCurrentProcess, GetCurrentThreadId, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
         TerminateProcess,
     };
@@ -768,12 +778,45 @@ mod win {
         }
     }
 
+    /// The environment block of a started game: this process's own, and for HINATA IO where to connect,
+    /// what with, and which game it is in. Nothing of it is written to a file of the game. Values
+    /// this process was itself started with are never passed on in their place.
+    pub(super) fn game_environment(
+        own: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+        io: Option<&GameIo>,
+        name: &str,
+    ) -> Vec<u16> {
+        let mut vars: std::collections::BTreeMap<String, (std::ffi::OsString, std::ffi::OsString)> = own
+            .map(|(key, value)| (key.to_string_lossy().to_uppercase(), (key, value)))
+            .filter(|(key, _)| !IO_VARIABLES.contains(&key.as_str()))
+            .collect();
+        if let Some(io) = io {
+            for (key, value) in IO_VARIABLES.iter().zip([io.url.as_str(), io.token.as_str(), name]) {
+                vars.insert(key.to_string(), (key.into(), value.into()));
+            }
+        }
+        let mut block: Vec<u16> = Vec::new();
+        for (key, value) in vars.values() {
+            block.extend(key.encode_wide());
+            block.push(b'=' as u16);
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        // An empty block still ends with two.
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
     /// Owns the currently running game process tree inside a Windows Job Object.
     pub struct Games {
         job: Option<HANDLE>,
         name: Option<String>,
         restart: RestartBackoff,
         focus_watcher: Option<FocusWatcher>,
+        io: Option<GameIo>,
     }
 
     // `HANDLE` is a kernel handle safe to send between threads when protected by a Mutex.
@@ -786,7 +829,13 @@ mod win {
                 name: None,
                 restart: RestartBackoff::new(),
                 focus_watcher: None,
+                io: None,
             }
+        }
+
+        /// What games started from now on are told about connecting. One that runs keeps what it has.
+        pub fn set_io(&mut self, io: Option<GameIo>) {
+            self.io = io;
         }
 
         #[cfg(test)]
@@ -898,6 +947,7 @@ mod win {
             let mut si: STARTUPINFOW = unsafe { zeroed() };
             si.cb = size_of::<STARTUPINFOW>() as u32;
             let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+            let environment = game_environment(std::env::vars_os(), self.io.as_ref(), name);
 
             let created = unsafe {
                 CreateProcessW(
@@ -906,8 +956,8 @@ mod win {
                     None,
                     None,
                     false,
-                    CREATE_SUSPENDED | CREATE_NO_WINDOW,
-                    None,
+                    CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                    Some(environment.as_ptr() as *const _),
                     PCWSTR(cwd_w.as_ptr()),
                     &si,
                     &mut pi,
@@ -1357,5 +1407,42 @@ mod tests {
                 Err(e) => panic!("cleanup failed: {e}"),
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_started_game_is_told_where_its_io_connects() {
+        use std::{fs, time::{Duration, Instant}};
+        let dir = std::env::temp_dir().join(format!("prism-game-env-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("game.cmd");
+        // Renamed when complete, so a half-written file is never read. PATH shows the rest is passed on.
+        fs::write(&script, "@set HINATA_IO_ > \"%~dp0out.tmp\" 2>nul\r\n@if defined PATH echo PATH>> \"%~dp0out.tmp\"\r\n@move /y \"%~dp0out.tmp\" \"%~dp0out.txt\" >nul\r\n").unwrap();
+        let programs = HashMap::from([("mai".into(), script.to_string_lossy().into_owned())]);
+        let told = |games: &mut Games| {
+            let out = dir.join("out.txt");
+            let _ = fs::remove_file(&out);
+            games.switch("mai", &programs).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !out.exists() {
+                assert!(Instant::now() < deadline, "the game did not run");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            fs::read_to_string(&out).unwrap().lines().map(str::to_string).collect::<Vec<_>>()
+        };
+
+        let mut games = Games::new();
+        assert_eq!(told(&mut games), ["PATH"]);
+        games.set_io(Some(GameIo { url: "wss://prism.test/node/ws".into(), token: "secret".into() }));
+        assert_eq!(told(&mut games), [
+            "HINATA_IO_DEVICE_TOKEN=secret", "HINATA_IO_GAME=mai", "HINATA_IO_SERVER_URL=wss://prism.test/node/ws", "PATH",
+        ]);
+        // Without an IO of its own a game is told nothing, whatever this process was started with.
+        assert_eq!(
+            win::game_environment([("HINATA_IO_GAME".into(), "old".into())].into_iter(), None, "mai"),
+            [0, 0]
+        );
+        drop(games);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
