@@ -42,3 +42,5 @@ Do not commit real store data, API tokens, generated credentials, or local SQLit
 ## Documentation Synchronization
 
 Every time you modify the code, you must update the corresponding documentation to keep it consistent with the code implementation (每次修改完代码后，必须相应修改文档内容，确保文档与代码实现保持一致)。
+
+"Documentation" here means `docs/`. Do not edit any README, including the ones in `clients/hinata_go`, unless the user explicitly asks for it (这里的文档指 `docs/`。不要修改任何 README，包括 `clients/hinata_go` 里的，除非用户明确要求).
