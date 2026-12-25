@@ -131,7 +131,7 @@ pub struct MdmPolicy {
 }
 
 /// Run one of the Agent's own scripts and return its standard output.
-fn run_script(script: &str, cwd: &Path, timeout_ms: u64) -> Result<String, String> {
+pub fn run_script(script: &str, cwd: &Path, timeout_ms: u64) -> Result<String, String> {
     let out = run_powershell(script, None, timeout_ms, PowerShellFlavor::PowerShell, &[], &[], Some(cwd))?;
     if out["timedOut"] == true {
         return Err("读取系统信息超时".into());
@@ -257,6 +257,13 @@ impl<P: Policy> Kiosk<P> {
             let _ = fs::remove_file(old);
         }
         Ok(())
+    }
+
+    /// Everything the configuration in force lets the kiosk account run.
+    pub fn programs(&self) -> Result<Vec<String>, String> {
+        let xml = self.policy.read()?.xml;
+        let profiles = if xml.is_empty() { Vec::new() } else { xml_ops::inspect(&xml)? };
+        Ok(profiles.into_iter().flat_map(|p| p.apps).map(|app| app.path).collect())
     }
 
     pub fn describe(&self) -> Result<Value, String> {

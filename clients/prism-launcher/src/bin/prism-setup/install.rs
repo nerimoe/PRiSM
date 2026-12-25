@@ -1,5 +1,5 @@
 use crate::admin::{
-    LAUNCHER_EXE, Layout, Res, SERVICE_NAME, ask_passphrase, manager, prompt, run_tool, stop_service,
+    LAUNCHER_EXE, Layout, Res, SERVICE_NAME, ask_passphrase, manager, prompt, run_tool, set_firewall_questions, stop_service,
 };
 use crate::config::{self, AgentConfig};
 use crate::ws::resolve_endpoint;
@@ -167,6 +167,25 @@ fn fresh_launcher_dir(layout: &Layout) -> Res<()> {
     fs::create_dir_all(dir).map_err(|e| format!("创建 {} 失败: {e}", dir.display()))
 }
 
+/// Lets machines in the same network copy files from this one (`sync/firewall.rs` looks for this rule).
+fn open_firewall(layout: &Layout) {
+    let run = |action: &str, rest: &[String]| {
+        let args: Vec<&OsStr> = ["advfirewall", "firewall", action, "rule", "name=PRiSM Launcher"]
+            .into_iter()
+            .chain(rest.iter().map(String::as_str))
+            .map(OsStr::new)
+            .collect();
+        run_tool("netsh.exe", &args)
+    };
+    // An earlier rule may name another place. There being none is no problem.
+    let _ = run("delete", &[]);
+    let program = format!("program={}", layout.launcher_exe().display());
+    let rule = ["dir=in", "action=allow", "protocol=TCP", "remoteip=localsubnet", &program].map(String::from);
+    if let Err(e) = run("add", &rule) {
+        println!("没能放行 Windows 防火墙，其他机台暂时不能从这台同步文件: {e}");
+    }
+}
+
 fn service_installed() -> Res<bool> {
     Ok(manager()?.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS).is_ok())
 }
@@ -228,6 +247,7 @@ fn install_normal(layout: &Layout, launcher: &Map<String, Value>) -> Res<()> {
     write_json(&layout.launcher_json(), launcher)?;
     // The Launcher updates itself in place.
     icacls(&layout.launcher_dir, &["/grant", &format!("{USERS}:(OI)(CI)M")])?;
+    open_firewall(layout);
 
     let account = std::env::var("USERNAME").unwrap_or_default();
     println!("\nLauncher 已安装到 {}", layout.launcher_dir.display());
@@ -263,6 +283,12 @@ fn install_kiosk(layout: &Layout, options: Options, url: String, known: Option<A
     }
     // Otherwise the Agent has been keeping the Launcher current, maybe beyond the one in here.
     write_json(&layout.launcher_json(), launcher)?;
+    open_firewall(layout);
+
+    // It would cover the game, on a machine without a mouse. The Agent lets the games through instead.
+    if let Err(e) = set_firewall_questions(false) {
+        println!("没能关闭 Windows 防火墙的询问弹窗: {e}");
+    }
 
     let manager = manager()?;
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;

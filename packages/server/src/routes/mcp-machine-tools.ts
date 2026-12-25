@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { AppBindings } from "../bindings.js";
 import { errorResponse } from "../http-errors.js";
 import type { McpPermission } from "../mcp-permissions.js";
-import { MAX_HOST_FILE_BYTES, type HostCommand } from "../hardware/node-protocol.js";
+import { MAX_HOST_FILE_BYTES, syncPatternsSchema, type HostCommand } from "../hardware/node-protocol.js";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -42,10 +42,15 @@ class MachineToolError extends Error {
   }
 }
 
+type SyncQuery = { taskId?: string; folder?: string; offset?: number; limit?: number };
+
 type Machine = {
+  id: string;
+  name: string;
   /** Current status and configuration, without the node's channel or credentials. */
   status: () => Promise<Json>;
   tasks: () => Promise<Json>;
+  sync: (query: SyncQuery) => Promise<Json>;
   command: (command: HostCommand) => Promise<Json>;
 };
 
@@ -64,6 +69,40 @@ function assertNotLauncherConfig(target: string) {
 
 function backupPathFor(target: string) {
   return `${target}.prism-bak-${new Date().toISOString().replace(/\D/g, "")}`;
+}
+
+/** Have the source machine open its folder, and say where the other one finds it. */
+async function openSyncSource(source: Machine, id: string, dir: string) {
+  const { addresses, port, key, dir: real } = await syncCommand(source, "源机台", { action: "sync.share", dir });
+  if (!Array.isArray(addresses) || !addresses.length) throw new MachineToolError("源机台没有可用的局域网地址");
+  return {
+    addresses: addresses as string[],
+    port: port as number,
+    key: key as string,
+    label: { resourceId: id, name: source.name, dir: typeof real === "string" ? real : dir },
+  };
+}
+
+const syncCommand = (machine: Machine, role: string, command: HostCommand) =>
+  explained(machine, role, () => machine.command(command));
+
+/** Two machines take part, so an error says which one it is about. */
+async function explained(machine: Machine, role: string, run: () => Promise<Json>) {
+  try {
+    return await run();
+  } catch (error) {
+    if (!(error instanceof MachineToolError)) throw error;
+    const outdated = error.message.startsWith("未知操作");
+    throw new MachineToolError(
+      outdated ? `${role}「${machine.name}」的启动器需要更新到 0.3.15 或更新版本` : `${role}「${machine.name}」：${error.message}`,
+      error.status,
+    );
+  }
+}
+
+async function syncStatus(machine: Machine, query: SyncQuery) {
+  const { task } = await explained(machine, "机台", () => machine.sync(query));
+  return task as (Json & { source?: { resourceId?: string; dir?: string } | null }) | null;
 }
 
 async function readBytes(machine: Machine, target: string) {
@@ -92,9 +131,9 @@ export function registerShopMachineTools(
 
   /** The merchant host routes check the caller's permission on the shop and log each command. */
   async function openMachine(shopId: string, id: string): Promise<Machine> {
-    const row = await c.env.DB.prepare("SELECT shop_id FROM machines WHERE id=?")
+    const row = await c.env.DB.prepare("SELECT shop_id, name FROM machines WHERE id=?")
       .bind(id)
-      .first<{ shop_id: string }>();
+      .first<{ shop_id: string; name: string }>();
     if (row?.shop_id !== shopId) throw new MachineToolError("本店没有这台机台", 404);
     const call = async (suffix: string, command?: HostCommand) => {
       const response = await api.fetch(
@@ -121,8 +160,12 @@ export function registerShopMachineTools(
       );
     };
     return {
+      id,
+      name: row.name,
       status: () => call(""),
       tasks: () => call("/tasks"),
+      sync: (query) =>
+        call(`/sync?${new URLSearchParams(Object.entries(query).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]])))}`),
       command: async (command) => ((await call("/commands", command)).result ?? {}) as Json,
     };
   }
@@ -162,7 +205,12 @@ export function registerShopMachineTools(
     name: string,
     description: string,
     fields: Shape,
-    run: (input: z.output<z.ZodObject<Shape>>, machine: Machine) => Promise<Json>,
+    run: (
+      input: z.output<z.ZodObject<Shape>>,
+      machine: Machine,
+      /** Another machine of the same shop. */
+      other: (id: string) => Promise<Machine>,
+    ) => Promise<Json>,
   ) {
     if (!permissions.has(permission)) return;
     const inputSchema: z.ZodRawShape = {
@@ -195,7 +243,7 @@ export function registerShopMachineTools(
           { ...input, resourceId: id, operationId },
           async () => {
             try {
-              return Response.json(await run(input, await openMachine(shop.id, id)));
+              return Response.json(await run(input, await openMachine(shop.id, id), (other) => openMachine(shop.id, other)));
             } catch (error) {
               if (error instanceof MachineToolError) {
                 return Response.json({ error: error.message, ...error.details }, { status: error.status });
@@ -496,6 +544,107 @@ export function registerShopMachineTools(
       await machine.command({ action: "fs.copy", from: input.path, to: backupPath, overwrite: false });
       await machine.command({ action: "fs.copy", from: input.backupPath, to: input.path, overwrite: true });
       return { ok: true, path: input.path, backupPath };
+    },
+  );
+
+  // --- write:files, two machines ---
+  const taskId = z.string().min(1).max(128);
+  const patterns = (use: string) =>
+    syncPatternsSchema.describe(`${use} Patterns like .gitignore, relative to the synced folder: "*.log", "Mods", "Mods/*.dll", "**/cache".`);
+
+  registerWrite(
+    "write:files",
+    "compare_machine_folders",
+    "Start comparing a game folder on this machine (resourceId, the one to be changed) with the same game's folder on another machine of the shop (sourceResourceId, the one set up correctly). Nothing in either folder changes. Both must be on the same local network. Runs in the background and reads whole files the first time, so it can take minutes; poll get_machine_sync.",
+    {
+      sourceResourceId: resourceId.describe("Machine to copy from."),
+      path: path.describe("Game folder on this machine, e.g. D:\\Games\\ongeki"),
+      sourcePath: path.describe("The same game's folder on the source machine; may differ from path."),
+      ignore: patterns("Files not to compare at all, such as logs, caches and saves. Replaces the remembered list.").optional(),
+      keep: patterns("Files that belong to each machine, such as configuration with its own ids, IP addresses, ports or screen settings. They are listed but never overwritten unless named in overwriteKept. Replaces the remembered list.").optional(),
+    },
+    async (input, machine, other) => {
+      if (input.sourceResourceId === machine.id) throw new MachineToolError("请选择两台不同的机台", 422);
+      const source = await openSyncSource(await other(input.sourceResourceId), input.sourceResourceId, input.sourcePath);
+      const started = await syncCommand(machine, "机台", {
+        action: "sync.compare",
+        dir: input.path,
+        source,
+        ...(input.ignore ? { ignore: input.ignore } : {}),
+        ...(input.keep ? { keep: input.keep } : {}),
+      });
+      return { ok: true, taskId: (started.task as Json).taskId };
+    },
+  );
+
+  registerRead(
+    "write:files",
+    "get_machine_sync",
+    "Progress and result of a comparison, sync or restore on the changed machine. A finished comparison lists entries: new (only on the source), changed, extra (only on this machine), unreadable; a path ending in / is a whole folder, opened with folder. keep marks files that are not overwritten: read both copies with read_machine_file, then merge with edit_machine_file. Before syncing, show the user what would change, and warn them if maybeOtherVersion is true, since the game itself may then be of another version.",
+    {
+      taskId: taskId.optional().describe("Omit for the latest."),
+      folder: z.string().max(1000).optional().describe("List only the files in this folder, each on its own."),
+      offset: z.number().int().min(0).default(0),
+      limit: z.number().int().min(1).max(300).default(100),
+    },
+    async (input, machine) => reply({ task: await syncStatus(machine, input) }),
+  );
+
+  registerWrite(
+    "write:files",
+    "apply_machine_sync",
+    "Bring files over after a comparison. By default takes every new and changed file except the kept ones and deletes nothing. Downloads first, then closes the running game, replaces all files at once and starts the game again; if anything fails, nothing is changed. Replaced files are kept as a backup (the last 3 syncs) for restore_machine_sync. Confirm with the user first. Runs in the background; poll get_machine_sync.",
+    {
+      compareTaskId: taskId.describe("taskId of a completed compare_machine_folders."),
+      include: patterns("Only these files.").optional(),
+      exclude: patterns("Leave these files alone.").default([]),
+      overwriteKept: z.array(z.string().min(1).max(500)).max(200).default([])
+        .describe("Exact paths of kept files to replace with the source's copy anyway."),
+      deleteExtra: patterns("Remove these files that exist only on this machine. Only when the user asked for it.").default([]),
+    },
+    async (input, machine, other) => {
+      const compared = await syncStatus(machine, { taskId: input.compareTaskId, limit: 1 });
+      if (!compared) throw new MachineToolError("对比结果已过期，请重新对比", 404);
+      if (compared.op !== "compare" || compared.status !== "completed") {
+        throw new MachineToolError("这次对比还没有完成");
+      }
+      const from = compared.source;
+      if (!from?.resourceId || !from.dir) throw new MachineToolError("对比结果缺少源机台信息，请重新对比");
+      // Looked up again: the source may have been restarted since, and must still be this shop's.
+      const source = await openSyncSource(await other(from.resourceId), from.resourceId, from.dir);
+      const { include, exclude, overwriteKept, deleteExtra } = input;
+      const started = await syncCommand(machine, "机台", {
+        action: "sync.apply",
+        taskId: input.compareTaskId,
+        source,
+        ...(include ? { include } : {}),
+        exclude,
+        overwriteKept,
+        deleteExtra,
+      });
+      return { ok: true, taskId: (started.task as Json).taskId };
+    },
+  );
+
+  registerWrite(
+    "write:files",
+    "restore_machine_sync",
+    "Undo the latest sync of a folder as a whole. Closes the running game meanwhile. What is there now becomes a backup too, so this can be undone. To go further back, restore again. Runs in the background; poll get_machine_sync.",
+    { path, backupId: z.string().regex(/^[0-9-]{1,40}$/).describe("backupId from the finished sync, or the newest of details.backups in a comparison.") },
+    async (input, machine) => {
+      const started = await syncCommand(machine, "机台", { action: "sync.restore", dir: input.path, backupId: input.backupId });
+      return { ok: true, taskId: (started.task as Json).taskId };
+    },
+  );
+
+  registerWrite(
+    "write:files",
+    "cancel_machine_sync",
+    "Cancel a running comparison or sync. Not possible while files are being replaced.",
+    { taskId },
+    async (input, machine) => {
+      await syncCommand(machine, "机台", { action: "sync.cancel", taskId: input.taskId });
+      return { ok: true };
     },
   );
 }

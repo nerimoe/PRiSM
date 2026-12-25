@@ -94,6 +94,7 @@ pub fn uninstall() -> Res<()> {
         .map_err(|e| format!("打开服务失败: {e}"))?;
     stop_service(&service)?;
     service.delete().map_err(|e| format!("删除服务失败: {e}"))?;
+    crate::firewall::reset(&Layout::installed().agent_data());
     println!(
         "PRiSM 后台服务已删除，kiosk 配置保持不变。\n要让 Launcher 恢复自行更新，请运行 prism-setup.exe 并选择普通机台。\n服务的配置和备份仍在 {}，不再需要时可手动删除。",
         Layout::installed().agent_dir.display()

@@ -586,7 +586,7 @@ export type HostArchiveTask = {
 };
 
 export type HostTaskEntry = {
-  kind: "download" | "archive" | "update";
+  kind: "download" | "archive" | "update" | "sync";
   startedAt: number;
   canRetry: boolean;
   task: {
@@ -648,7 +648,8 @@ export type HostCommandInput =
     }
   | { action: "archive.smartDiscard"; taskId?: string }
   | { action: "archive.status"; taskId?: string }
-  | { action: "archive.cancel"; taskId?: string };
+  | { action: "archive.cancel"; taskId?: string }
+  | { action: "sync.cancel"; taskId?: string };
 
 export type MerchantBot = {
   id: string;

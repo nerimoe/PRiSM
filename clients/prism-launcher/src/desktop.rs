@@ -867,6 +867,11 @@ mod win {
             }
         }
 
+        /// The game that is meant to run, even while it is waiting to be started again.
+        pub fn wanted(&self) -> Option<String> {
+            self.name.clone()
+        }
+
         pub fn current(&self) -> Option<String> {
             let job = self.job?;
             if Self::active_processes(job).ok()? > 0 {

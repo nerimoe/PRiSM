@@ -207,7 +207,7 @@ fn paths_equal(a: &Path, b: &Path) -> bool {
     a_comps == b_comps
 }
 
-fn canonicalize_checked(path: &Path) -> Result<PathBuf, String> {
+pub fn canonicalize_checked(path: &Path) -> Result<PathBuf, String> {
     let canon = fs::canonicalize(path).map_err(|e| format!("路径不存在或无法解析: {e}"))?;
     strip_verbatim_and_check_unc(canon)
 }

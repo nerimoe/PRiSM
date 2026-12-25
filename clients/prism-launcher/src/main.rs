@@ -8,6 +8,7 @@ mod host_ops;
 mod http_download;
 mod log;
 mod protocol;
+mod sync;
 mod ws;
 mod updater;
 mod tasks;
@@ -182,6 +183,23 @@ fn cache_file_for(state_dir: &Path, endpoint: &str, token: &str) -> PathBuf {
     state_dir.join(format!("{digest}.json"))
 }
 
+/// Do `work` with no game running. The state stays locked, so nothing can start one meanwhile.
+fn with_game_stopped(state: &Mutex<LauncherState>, work: &mut dyn FnMut() -> Result<(), String>) -> Result<sync::Paused, String> {
+    let mut guard = state.lock().map_err(|_| "内部状态锁定失败")?;
+    // Outside maintenance a game that has just crashed is on its way back, so it counts.
+    let game = if guard.maintenance.enabled { guard.games.current() } else { guard.games.wanted() };
+    let result = guard.games.stop().and_then(|()| work());
+    let restart_error = game.as_ref().and_then(|name| {
+        let programs = guard.programs.clone();
+        guard.games.switch(name, &programs).err()
+    });
+    match (result, restart_error) {
+        (Ok(()), restart_error) => Ok(sync::Paused { game, restart_error }),
+        (Err(e), None) => Err(e),
+        (Err(e), Some(restart)) => Err(format!("{e}。另外，游戏没有重新启动: {restart}")),
+    }
+}
+
 fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Result<serde_json::Value, String> {
     match action {
         HostAction::MaintenanceSet { enabled } => {
@@ -203,6 +221,7 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
         HostAction::TasksList => {
             let _ = downloader::status(None)?;
             let _ = archive::status(None)?;
+            sync::refresh();
             let guard = state.lock().map_err(|_| "内部状态锁定失败")?;
             Ok(serde_json::json!({"maintenance":guard.maintenance.enabled,"program":guard.current_program(),"tasks":tasks::list()}))
         }
@@ -234,6 +253,16 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
         HostAction::Text { text } => {
             desktop::type_text(&text)?;
             Ok(serde_json::json!({}))
+        }
+        HostAction::Sync { method, params } => {
+            let (local_roots, remote_roots) = state.lock().map_err(|_| "内部状态锁定失败")?.allowed_roots();
+            let paused = state.clone();
+            sync::handle(&method, params, sync::Host {
+                local_roots,
+                remote_roots,
+                state_dir: state_dir(),
+                pause: Arc::new(move |work| with_game_stopped(&paused, work)),
+            })
         }
         HostAction::UpdateCheck | HostAction::UpdateApply { .. } => unreachable!("async update command"),
         HostAction::DownloadInspect { .. }
@@ -985,6 +1014,15 @@ mod maintenance_tests {
         state.lock().unwrap().apply_config(&cfg, true).unwrap();
         maintenance(&state, false);
         assert_eq!(running(&state), None);
+        // Files are swapped with the game closed, and it comes back whether that worked or not.
+        let swap = |result: Result<(), String>| {
+            with_game_stopped(&state, &mut || result.clone())
+        };
+        assert_eq!(swap(Ok(())).unwrap().game, None);
+        execute_action(&state, HostAction::Switch { name: "chu".into() }).unwrap();
+        assert_eq!(swap(Ok(())).unwrap().game.as_deref(), Some("chu"));
+        assert_eq!(swap(Err("no".into())).err().as_deref(), Some("no"));
+        assert_eq!(running(&state).as_deref(), Some("chu"));
         // The next boot is an ordinary one.
         drop(state);
         let state = boot();

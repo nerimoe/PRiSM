@@ -287,7 +287,12 @@ type HostRpcMethod =
   | "host.archive.smartApply"
   | "host.archive.smartDiscard"
   | "host.archive.status"
-  | "host.archive.cancel";
+  | "host.archive.cancel"
+  | "host.sync.share"
+  | "host.sync.compare"
+  | "host.sync.apply"
+  | "host.sync.restore"
+  | "host.sync.cancel";
 
 /** Managed host (PRiSM Launcher) command runner, audited through DeviceBus. */
 function hostRunner(
@@ -698,6 +703,9 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
       (p) => (typeof p.taskId === "string" && p.taskId ? { taskId: p.taskId } : {}),
       () => 20_000,
     ),
+    // Checked by `hostCommandSchema`; the Launcher answers at once and works in the background.
+    ...Object.fromEntries((["host.sync.share", "host.sync.compare", "host.sync.apply", "host.sync.restore", "host.sync.cancel"] as const)
+      .map((method) => [method, hostRunner(runtime, method, (p) => p, () => 20_000)])),
     "door.open": doorRunner(runtime),
     "door.unlock": doorUnlockRunner(runtime),
     "door.lock": doorLockRunner(runtime),

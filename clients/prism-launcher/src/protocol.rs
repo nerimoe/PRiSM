@@ -236,6 +236,11 @@ pub enum HostAction {
     ArchiveCancel {
         task_id: Option<String>,
     },
+    /// `host.sync.*`, whose parameters are read in `sync`.
+    Sync {
+        method: String,
+        params: Value,
+    },
 }
 
 fn required_str<'a>(params: &'a Value, key: &str, err: &str) -> Result<&'a str, String> {
@@ -630,6 +635,10 @@ pub fn parse_host_action(method: &str, params: &Value) -> Result<(u64, HostActio
             };
             HostAction::ArchiveCancel { task_id }
         }
+        sync if sync.starts_with("host.sync.") => HostAction::Sync {
+            method: sync.to_string(),
+            params: params.clone(),
+        },
         other => return Err(format!("未知操作: {other}")),
     };
 

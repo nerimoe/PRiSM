@@ -174,6 +174,12 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 | Launcher | `host.archive.smartDiscard` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { "taskId": "...", "status": "cancelled", ... } \| null }` |
 | Launcher | `host.archive.status` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.archive.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
+| Launcher | `host.sync.share` | `{ "dir": "D:\\Games\\x", "expires_at": ... }` | `{ "dir": "...", "addresses": ["192.168.1.20"], "port": 50123, "key": "..." }` |
+| Launcher | `host.sync.compare` | `{ "dir": "...", "source": { "addresses", "port", "key", "label" }, "ignore"?: [...], "keep"?: [...], "expires_at": ... }` | `{ "task": { "taskId": "syn_...", "status": "comparing", ... } }` |
+| Launcher | `host.sync.status` | `{ "taskId"?: "...", "folder"?: "...", "offset"?: 0, "limit"?: 100, "expires_at": ... }` | `{ "task": { ..., "details", "entries", "entriesTotal", "nextOffset" } \| null }` |
+| Launcher | `host.sync.apply` | `{ "taskId": "<对比任务>", "source": { ... }, "include"?: [...], "exclude"?: [...], "overwriteKept"?: [...], "deleteExtra"?: [...], "expires_at": ... }` | `{ "task": { "status": "transferring", ... } }` |
+| Launcher | `host.sync.restore` | `{ "dir": "...", "backupId": "...", "expires_at": ... }` | `{ "task": { "status": "applying", ... } }` |
+| Launcher | `host.sync.cancel` | `{ "taskId"?: "...", "expires_at": ... }` | `{ "task": { ... } \| null }` |
 | Launcher | `host.log.read` | `{ "expires_at": ... }` | `{ "path": "...\\launcher.log", "content": "...", "size": 123456, "truncated": false }` |
 | Launcher | `host.update.check` | `{ "expires_at": ... }` | `{ "status": "current" \| "checking" \| "pending", "version"?: "..." }` |
 | Launcher | `host.update.apply` | `{ "path"?: "...", "url"?: "https://...", "sha256"?: "...", "signature"?: "...", "force"?: false, "expires_at": ... }` | `{ "status": "pending", "version": "0.3.8" }` |
@@ -229,6 +235,10 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 商户后台可通过 `download.inspect` 解析 QQ 闪传（支持整段分享文案与递归子目录）或普通 HTTPS 直链的文件列表，并自动检查机台目标目录的同名冲突（严格受 `allowed_roots` 路径沙箱约束）。确认勾选与覆盖/跳过策略后通过 `download.start` 在 Launcher 后台流式落盘（HTTPS 直链与 QQ 闪传文件流共用 `http_download` 抗断流断点续传引擎：60s 分块超时、`1s`/`2s`/`4s` 指数退避、连续无进展最多重试 3 次与有进展单文件最多 16 次尝试、强 `ETag`/SHA-1 校验下的 `Range`/`If-Range` 续传与即时取消；QQ 闪传自动做 SHA-1 校验，先写临时文件再原子替换），进度由 `GET /machines/:id/host/download` 静默轮询。若 QQ 闪传触发 `170019016` 人机风控，任务暂停为 `captcha_required` 并在后台弹出腾讯官方滑块组件，店家亲自完成验证后经 `download.captcha` 将凭证转发给 Launcher 继续下载。
 
 下载完成、失败或首次触发滑块验证时，Launcher 经 WebSocket 主动上报 JSON-RPC 通知 `event.download`（压缩包/容器解包完成或失败上报 `event.archive`，游戏进程树退出被守护自动拉起时上报 `event.gameRestarted`；断线期间最多缓存在本地队列 16 条并在重连后补发）。`MachineRelay` 将其以及三类边缘节点的 `node.online` / `node.offline` 状态翻转写入 `DeviceBus` 事件流，持久化到操作历史并可供 Bot 播报组订阅监听。同一游戏相隔不到 10 分钟的重启记为同一轮故障（后续事件带 `repeat: true`），只播报第一次，每次仍记录。
+
+### 机台间同步（Launcher 0.3.15）
+
+平台先对源机台发 `host.sync.share`，再把返回的地址、端口和密钥放进 `source` 交给被改的机台；之后两台机台在局域网内直接传输，文件不经过平台。`source.label`（`{resourceId,name,dir}`）由平台填写，Launcher 随任务原样返回。商户接口：`POST …/host/commands` 的 `sync.share`、`sync.compare`、`sync.apply`、`sync.restore`、`sync.cancel` 写操作审计（只记 `from: label`，不记密钥）；进度与差异用 `GET /api/v1/merchant/machines/:id/host/sync?taskId&folder&offset&limit` 读取，不写审计。任务也出现在任务中心，`kind` 为 `sync`，状态依次为 `comparing` / `transferring` / `applying`，最后是 `completed`、`failed` 或 `cancelled`。
 
 ### Launcher 任务中心与维护
 

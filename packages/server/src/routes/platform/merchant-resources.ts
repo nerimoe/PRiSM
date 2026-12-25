@@ -718,6 +718,34 @@ merchantResourceRouter.get("/machines/:id/host/tasks", async (c) => {
   return c.json({ ok: true, tasks: result.tasks ?? [], maintenance: result.maintenance === true, program: typeof result.program === "string" ? result.program : null });
 });
 
+const syncQuerySchema = z.object({
+  taskId: z.string().min(1).max(128).optional(),
+  folder: z.string().max(1024).optional(),
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+});
+
+/** Progress and differences of a sync between two machines; read often, so not logged. */
+merchantResourceRouter.get("/machines/:id/host/sync", async (c) => {
+  const { shopId, device } = await managedHost(c);
+  const host = hostConfigOf(device);
+  if (!host?.nodeId) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
+  const query = syncQuerySchema.safeParse(c.req.query());
+  if (!query.success) jsonError(422, "查询参数无效", "INVALID_SYNC_QUERY");
+  const relay = machineRelayNamespace(c.env);
+  if (!relay) jsonError(503, "直连中继尚未配置", "RELAY_UNAVAILABLE");
+  const target = await resolveNodeChannel(c.env.DB, shopId, host.nodeId);
+  if (!target || !target.enabled) jsonError(409, "Launcher 节点不存在或已停用", "NODE_UNAVAILABLE");
+  const reply = await relay.getByName(target.channel).callNode(
+    "host.sync.status",
+    query.data,
+    { id: crypto.randomUUID(), expiresAt: Date.now() + 20_000, timeoutMs: 25_000 },
+  );
+  c.header("Cache-Control", "no-store");
+  if (!reply.ok) return c.json({ ok: false, error: reply.error ?? "Launcher 离线" }, 409);
+  return c.json({ ok: true, task: (reply.result as { task?: unknown } | undefined)?.task ?? null });
+});
+
 merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
   const { user, shopId, device } = await managedHost(c);
   if (!hostConfigOf(device)) jsonError(409, "请先绑定 Launcher 节点", "HOST_NOT_BOUND");
@@ -789,7 +817,12 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     | "host.archive.smartApply"
     | "host.archive.smartDiscard"
     | "host.archive.status"
-    | "host.archive.cancel";
+    | "host.archive.cancel"
+    | "host.sync.share"
+    | "host.sync.compare"
+    | "host.sync.apply"
+    | "host.sync.restore"
+    | "host.sync.cancel";
   let payload: Record<string, unknown> = {};
   let transient: Record<string, unknown> | undefined;
   switch (cmd.action) {
@@ -908,6 +941,21 @@ merchantResourceRouter.post("/machines/:id/host/commands", async (c) => {
     case "archive.cancel":
       payload = { ...(cmd.taskId ? { taskId: cmd.taskId } : {}) };
       break;
+    case "sync.compare":
+    case "sync.apply": {
+      // The key opens the other machine's folder, so only where it came from is written down.
+      const { action: _action, source, ...rest } = cmd;
+      payload = { ...rest, from: source.label };
+      transient = { source };
+      break;
+    }
+    case "sync.share":
+    case "sync.restore":
+    case "sync.cancel": {
+      const { action: _action, ...rest } = cmd;
+      payload = rest;
+      break;
+    }
   }
   const bus = createRuntimeBus({ db: c.env.DB, env: c.env, shopId, via: { channel: "merchant", resourceId: null } });
   const outcome = await bus.perform({

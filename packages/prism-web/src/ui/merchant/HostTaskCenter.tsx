@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ChevronDown, Download, FileText, PackageOpen, RefreshCw, RotateCcw, Square, Trash2, Wrench, X } from "lucide-react";
+import { AlertCircle, ArrowLeftRight, ChevronDown, Download, FileText, PackageOpen, RefreshCw, RotateCcw, Square, Trash2, Wrench, X } from "lucide-react";
 import { Api, type HostCommandInput, type HostTaskEntry } from "../../api";
 import { useI18n } from "../../i18n";
 import { buttonQuiet } from "./shared";
@@ -8,9 +8,10 @@ import { buttonQuiet } from "./shared";
 const labels: Record<string, string> = {
   downloading: "下载中", extracting: "解包中", awaiting_confirm: "待确认放置", placing: "正在放置",
   checking: "检查更新中…", captcha_required: "需要验证", completed: "已完成", failed: "失败", cancelled: "已取消",
+  comparing: "对比中", transferring: "传输中", applying: "正在替换",
   current: "已是最新版本", pending: "新版已下载，下次启动生效",
 };
-const active = (status: string) => ["downloading", "extracting", "awaiting_confirm", "placing", "checking", "captcha_required"].includes(status);
+const active = (status: string) => ["downloading", "extracting", "awaiting_confirm", "placing", "checking", "captcha_required", "comparing", "transferring", "applying"].includes(status);
 function bytes(value: number) {
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
   if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
@@ -137,7 +138,7 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
           </button>
         </div>
       </div>
-      {!tasks.length ? <div className="rw-note py-1">{t("下载、解包与更新任务会显示在这里")}</div> : <div className="host-task-grid">
+      {!tasks.length ? <div className="rw-note py-1">{t("下载、解包、同步与更新任务会显示在这里")}</div> : <div className="host-task-grid">
         {orderedTasks.map(entry => {
           const task = entry.task;
           const done = task.downloadedBytes ?? task.extractedBytes ?? 0;
@@ -152,7 +153,7 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
           const title = task.title || task.name || "Launcher";
           const tone = failed ? "bg-coral/[0.07] text-coral" : waiting ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
             : running ? "bg-mint/[0.07] text-mint" : "bg-ink/[0.04] text-ink/50";
-          const Icon = entry.kind === "download" ? Download : entry.kind === "archive" ? PackageOpen : RefreshCw;
+          const Icon = entry.kind === "download" ? Download : entry.kind === "archive" ? PackageOpen : entry.kind === "sync" ? ArrowLeftRight : RefreshCw;
           const time = new Date(entry.startedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
           const remaining = speed > 0 && total > done ? Math.ceil((total - done) / speed / 60) : null;
           return <article key={task.taskId} className="min-w-0 rounded-xl border border-ink/10 px-3 py-3.5 sm:px-4">
@@ -166,7 +167,7 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
                     {t(task.status === "pending" ? "待重启生效" : labels[task.status] || task.status)}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[11px] text-ink/40">{t(entry.kind === "download" ? "远程下载" : entry.kind === "archive" ? "解包文件" : "启动器更新")}<span className="mx-1.5">·</span>{time}{task.version ? ` · v${task.version}` : ""}</p>
+                <p className="mt-0.5 text-[11px] text-ink/40">{t(entry.kind === "download" ? "远程下载" : entry.kind === "archive" ? "解包文件" : entry.kind === "sync" ? "机台间同步" : "启动器更新")}<span className="mx-1.5">·</span>{time}{task.version ? ` · v${task.version}` : ""}</p>
                 {running && <div className="mt-3">
                   <div role="progressbar" aria-label={t("任务进度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent === null ? undefined : Math.round(percent)}
                     className="h-1 overflow-hidden rounded-full bg-ink/[0.05]">
@@ -183,8 +184,8 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
                     {running && remaining !== null && <span>{t("剩余约 {minutes} 分钟", { minutes: Math.max(1, remaining) })}</span>}
                   </div>
                   <div className="ml-auto flex items-center gap-1">
-                    {entry.kind !== "update" && running && <button type="button" className={smallButton} disabled={busy || disabled}
-                      onClick={() => void command({ action: entry.kind === "download" ? "download.cancel" : "archive.cancel", taskId: task.taskId })}><X size={12} aria-hidden="true" />{t("取消")}</button>}
+                    {entry.kind !== "update" && running && task.status !== "applying" && <button type="button" className={smallButton} disabled={busy || disabled}
+                      onClick={() => void command({ action: entry.kind === "download" ? "download.cancel" : entry.kind === "sync" ? "sync.cancel" : "archive.cancel", taskId: task.taskId })}><X size={12} aria-hidden="true" />{t("取消")}</button>}
                     {!running && <button type="button" className={`${smallButton} hover:text-coral`} disabled={busy || disabled}
                       title={t("仅删除记录，保留机台文件")}
                       onClick={() => void command({ action: "tasks.remove", taskId: task.taskId })}><Trash2 size={12} aria-hidden="true" />{t("删除记录")}</button>}

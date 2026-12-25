@@ -19,6 +19,18 @@ let calls: Array<{ method: string; params: Record<string, unknown> }>;
 let program: string | null;
 let online: boolean;
 let failWrites: boolean;
+let syncs: Array<{ channel: string; method: string; params: Record<string, any> }>;
+let syncTask: Record<string, unknown> | null;
+let syncError: Record<string, string>;
+
+async function syncNode(channel: string, method: string, params: Record<string, unknown>) {
+  syncs.push({ channel, method, params });
+  if (syncError[channel]) return { ok: false, error: syncError[channel] };
+  if (method === "host.sync.share") {
+    return { ok: true, result: { dir: params.dir, addresses: ["192.168.1.20"], port: 50123, key: "one-time-key" } };
+  }
+  return { ok: true, result: { task: method === "host.sync.status" ? syncTask : { taskId: "syn_1", status: "comparing" } } };
+}
 
 /** A Launcher with its files in memory, answering the way host_ops.rs does. */
 async function callNode(method: string, params: Record<string, unknown>) {
@@ -65,9 +77,10 @@ function request(path: string, init: RequestInit = {}) {
     DB: createD1DatabaseFromSqlite(db),
     APP_ORIGIN: origin,
     MACHINE_RELAY: {
-      getByName: () => ({
+      getByName: (channel: string) => ({
         nodeStatus: async () => ({ online, program, version: "0.3.14", session: "s" }),
-        callNode,
+        callNode: (method: string, params: Record<string, unknown>) =>
+          method.startsWith("host.sync.") ? syncNode(channel, method, params) : callNode(method, params),
       }),
     },
   } as unknown as Env);
@@ -100,6 +113,9 @@ beforeEach(async () => {
   program = "ongeki";
   online = true;
   failWrites = false;
+  syncs = [];
+  syncTask = null;
+  syncError = {};
 });
 afterEach(() => db.close());
 
@@ -254,4 +270,72 @@ test("device management permission is required, whatever the authorization says"
   expect(await mcp.tools()).not.toContain("control_machine");
   expect((await mcp.write("control_machine", { action: "stop_game" })).isError).toBe(true);
   expect(calls).toEqual([]);
+});
+
+/** A second machine of shop a. */
+function addSource() {
+  db.run("INSERT INTO machines (id,public_id,shop_id,name,kind,enabled) VALUES ('pc-src','pc-src','a','样板机','machine',1)");
+  db.run(`INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+    VALUES ('a','ln-src','launcher','PC',1,'chan-src','hash-src','{}','2026-01-01','2026-01-01')`);
+  db.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+    VALUES ('a','pc-src','host',?,'{}',NULL,'2026-01-01','2026-01-01')`, [JSON.stringify({ nodeId: "ln-src", defaultProgram: null, programs: [] })]);
+}
+const folders = { sourceResourceId: "pc-src", path: "E:\\ongeki", sourcePath: "D:\\Games\\ongeki" };
+
+test("syncs a folder from another machine without showing or logging the transfer key", async () => {
+  addSource();
+  const mcp = await connect(machinePermissions);
+  const started = await mcp.write("compare_machine_folders", { ...folders, ignore: ["*.log"] });
+  expect(started.structuredContent.data).toEqual({ ok: true, taskId: "syn_1" });
+  const label = { resourceId: "pc-src", name: "样板机", dir: folders.sourcePath };
+  const source = { addresses: ["192.168.1.20"], port: 50123, key: "one-time-key", label };
+  expect(syncs[0]).toMatchObject({ channel: "chan-src", method: "host.sync.share", params: { dir: folders.sourcePath } });
+  expect(syncs[1]).toMatchObject({ channel: "chan-a", method: "host.sync.compare", params: { dir: folders.path, source, ignore: ["*.log"] } });
+  expect(syncs[1]!.params).not.toHaveProperty("keep");
+
+  // Neither an unfinished comparison nor one the Launcher forgot can be applied.
+  expect((await mcp.write("apply_machine_sync", { compareTaskId: "syn_1" })).structuredContent.status).toBe(404);
+  syncTask = { taskId: "syn_1", op: "compare", status: "comparing", source: label };
+  expect((await mcp.write("apply_machine_sync", { compareTaskId: "syn_1" })).isError).toBe(true);
+  syncTask = { ...syncTask, status: "completed", entries: [{ path: "Mods/", kind: "new", files: 3 }] };
+  expect((await mcp.read("get_machine_sync", { folder: "Mods", offset: 5 })).structuredContent.task).toEqual(syncTask);
+  expect(syncs.at(-1)).toMatchObject({ channel: "chan-a", method: "host.sync.status", params: { folder: "Mods", offset: 5, limit: 100 } });
+
+  const applied = await mcp.write("apply_machine_sync", { compareTaskId: "syn_1", overwriteKept: ["segatools.ini"] });
+  expect(applied.isError).not.toBe(true);
+  expect(syncs.at(-2)).toMatchObject({ channel: "chan-src", method: "host.sync.share" });
+  expect(syncs.at(-1)).toMatchObject({
+    channel: "chan-a", method: "host.sync.apply",
+    params: { taskId: "syn_1", source, exclude: [], overwriteKept: ["segatools.ini"], deleteExtra: [] },
+  });
+  expect(syncs.at(-1)!.params).not.toHaveProperty("include");
+  await mcp.write("restore_machine_sync", { path: folders.path, backupId: "20260101-120000-000" });
+  expect(syncs.at(-1)).toMatchObject({ method: "host.sync.restore", params: { dir: folders.path, backupId: "20260101-120000-000" } });
+  await mcp.write("cancel_machine_sync", { taskId: "syn_1" });
+  expect(syncs.at(-1)).toMatchObject({ method: "host.sync.cancel", params: { taskId: "syn_1" } });
+
+  const logged = JSON.stringify([db.query("SELECT * FROM shop_events").all(), db.query("SELECT * FROM player_operations").all(), started, applied]);
+  expect(logged).toContain("host.sync.apply");
+  expect(logged).toContain("样板机");
+  expect(logged).not.toContain("one-time-key");
+  expect(logged).not.toContain("host.sync.status");
+});
+
+test("a sync names the machine a problem is on and never crosses shops", async () => {
+  addSource();
+  const mcp = await connect(machinePermissions);
+  syncError = { "chan-src": "Windows 防火墙还没有放行启动器" };
+  expect((await mcp.write("compare_machine_folders", folders)).structuredContent.data.error).toBe("源机台「样板机」：Windows 防火墙还没有放行启动器");
+  syncError = { "chan-a": "未知操作: host.sync.compare" };
+  expect((await mcp.write("compare_machine_folders", folders)).structuredContent.data.error).toContain("「PC」的启动器需要更新到 0.3.15");
+  syncs = [];
+  syncError = {};
+  expect((await mcp.write("compare_machine_folders", { ...folders, sourceResourceId: "pc-b" })).structuredContent.status).toBe(404);
+  expect((await mcp.write("compare_machine_folders", { ...folders, sourceResourceId: "pc-a" })).structuredContent.status).toBe(422);
+  expect(syncs).toEqual([]);
+  // What the machine reports about its source is not taken on trust either.
+  syncTask = { taskId: "syn_1", op: "compare", status: "completed", source: { resourceId: "pc-b", dir: "D:\\x" } };
+  expect((await mcp.write("apply_machine_sync", { compareTaskId: "syn_1" })).structuredContent.status).toBe(404);
+  expect(syncs.map((call) => call.method)).toEqual(["host.sync.status"]);
+  expect(await (await connect(["read:machines"])).tools()).not.toContain("get_machine_sync");
 });

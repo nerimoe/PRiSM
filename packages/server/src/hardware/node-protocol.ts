@@ -219,6 +219,21 @@ export const MAX_HOST_FILE_BYTES = 512 * 1024;
 export const MAX_HOST_PS_TIMEOUT_MS = 120_000;
 export const DEFAULT_HOST_PS_TIMEOUT_MS = 15_000;
 
+/** `.gitignore`-like patterns below a synced folder. */
+export const syncPatternsSchema = z.array(z.string().trim().min(1).max(500)).max(200);
+/** Where the machine being changed reads from, as `sync.share` on the other one answered. */
+const syncSourceSchema = z.object({
+  addresses: z.array(z.string().ip({ version: "v4" })).min(1).max(16),
+  port: z.number().int().min(1).max(65535),
+  key: z.string().min(1).max(128),
+  /** Returned with the task as it is, so the other machine can be found again. */
+  label: z.object({
+    resourceId: z.string().min(1).max(200),
+    name: z.string().max(200),
+    dir: z.string().max(1024),
+  }),
+});
+
 export const hostCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("switch"), name: programNameSchema }),
   z.object({ action: z.literal("key"), key: z.number().int().min(1).max(65535), count: z.number().int().min(1).max(20).default(1) }),
@@ -342,6 +357,29 @@ export const hostCommandSchema = z.discriminatedUnion("action", [
     action: z.literal("archive.cancel"),
     taskId: z.string().min(1).max(128).optional(),
   }),
+  z.object({ action: z.literal("sync.share"), dir: z.string().min(1).max(1024) }),
+  z.object({
+    action: z.literal("sync.compare"),
+    dir: z.string().min(1).max(1024),
+    source: syncSourceSchema,
+    ignore: syncPatternsSchema.optional(),
+    keep: syncPatternsSchema.optional(),
+  }),
+  z.object({
+    action: z.literal("sync.apply"),
+    taskId: z.string().min(1).max(128),
+    source: syncSourceSchema,
+    include: syncPatternsSchema.optional(),
+    exclude: syncPatternsSchema.default([]),
+    overwriteKept: syncPatternsSchema.default([]),
+    deleteExtra: syncPatternsSchema.default([]),
+  }),
+  z.object({
+    action: z.literal("sync.restore"),
+    dir: z.string().min(1).max(1024),
+    backupId: z.string().regex(/^[0-9-]{1,40}$/),
+  }),
+  z.object({ action: z.literal("sync.cancel"), taskId: z.string().min(1).max(128).optional() }),
 ]);
 export type HostCommand = z.infer<typeof hostCommandSchema>;
 
