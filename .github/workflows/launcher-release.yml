@@ -40,7 +40,7 @@ jobs:
           LAUNCHER_UPDATE_SIGNING_KEY: ${{ github.event_name != 'pull_request' && secrets.LAUNCHER_UPDATE_SIGNING_KEY || '' }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:LAUNCHER_UPDATE_SIGNING_KEY)) {
-            if ('${{ github.event_name }}' -ne 'pull_request') { throw 'Releases must be signed: set the LAUNCHER_UPDATE_SIGNING_KEY secret (see clients/prism-launcher/README.md)' }
+            if ('${{ github.event_name }}' -ne 'pull_request') { throw 'Releases must be signed: set the LAUNCHER_UPDATE_SIGNING_KEY secret (see docs/nodes-protocol.md)' }
             exit 0
           }
           $pub = node scripts/update-manifest.mjs public-key
