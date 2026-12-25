@@ -17,7 +17,7 @@ import {
   type AccessibleMcpShop,
 } from "../mcp-authorizations.js";
 import {
-  allowedPermissionsForScope,
+  preselectedPermissionsForScope,
   deriveEffectiveScope,
   hasWritePermission,
   mcpPermissionAllowedForShop,
@@ -311,7 +311,7 @@ mcpOAuthRouter.get("/oauth/mcp/authorize", rateLimit(20), async (c) => {
   const offlineAccessRequested = requestedScopes.has("offline_access");
   const canWriteAny = accessibleShops.some((item) => item.canWrite);
   const initialShopIds = accessibleShops.map((item) => item.id);
-  const initialPermissions = allowedPermissionsForScope(
+  const initialPermissions = preselectedPermissionsForScope(
     input.scope,
     canWriteAny,
   );

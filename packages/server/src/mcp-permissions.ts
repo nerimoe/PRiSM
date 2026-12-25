@@ -5,6 +5,7 @@ export const MCP_READ_PERMISSIONS = [
   "read:billing",
   "read:reports",
   "read:resources",
+  "read:machines",
   "manage:authorizations",
 ] as const;
 
@@ -14,6 +15,8 @@ export const MCP_WRITE_PERMISSIONS = [
   "write:billing",
   "write:resources",
   "write:devices",
+  "write:machines",
+  "write:files",
 ] as const;
 
 export const ALL_MCP_PERMISSIONS = [
@@ -34,6 +37,8 @@ export type McpPermissionDefinition = {
   title: { zh: string; en: string };
   description: { zh: string; en: string };
   tools: readonly string[];
+  /** Left unticked on the consent page and out of every default; the user has to choose it. */
+  optIn?: true;
 };
 
 export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
@@ -101,6 +106,18 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
       "get_shop_info",
       "list_resources",
     ],
+  },
+  {
+    id: "read:machines",
+    group: "read",
+    requiredScope: "prism:read",
+    risk: "low",
+    title: { zh: "机台画面与日志", en: "Machine screens & logs" },
+    description: {
+      zh: "查看机台的在线状态、当前游戏、任务、启动器日志和屏幕截图。需要设备管理权限。",
+      en: "Read a machine's status, running game, tasks, Launcher log, and screenshots. Needs device management permission.",
+    },
+    tools: ["get_machine_status", "read_machine_log", "capture_machine_screen"],
   },
   {
     id: "manage:authorizations",
@@ -191,6 +208,37 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
     },
     tools: ["request_device_action"],
   },
+  {
+    id: "write:machines",
+    group: "write",
+    requiredScope: "prism:write",
+    risk: "high",
+    title: { zh: "机台启停与维护", en: "Machine games & maintenance" },
+    description: {
+      zh: "启动、停止、重开游戏，开关维护模式，重启主机。需要设备管理权限。",
+      en: "Start, stop, or restart games, switch maintenance mode, and reboot the computer. Needs device management permission.",
+    },
+    tools: ["control_machine"],
+  },
+  {
+    id: "write:files",
+    group: "write",
+    requiredScope: "prism:write",
+    risk: "critical",
+    title: { zh: "机台文件读写", en: "Machine files" },
+    description: {
+      zh: "读取、修改和新建机台上的文本文件，改前自动备份。默认不勾选；没有给机台设置允许目录时，范围是启动器能访问的所有文件。",
+      en: "Read, edit, and create text files on machines, with a backup before each edit. Off by default. Without allowed folders on the machine, this covers every file the Launcher can reach.",
+    },
+    tools: [
+      "list_machine_files",
+      "read_machine_file",
+      "edit_machine_file",
+      "create_machine_file",
+      "restore_machine_file",
+    ],
+    optIn: true,
+  },
 ];
 
 const permissionSet = new Set<string>(ALL_MCP_PERMISSIONS);
@@ -256,7 +304,17 @@ export function allowedPermissionsForScope(
 }
 
 export function defaultPermissionsForScope(scope: string): McpPermission[] {
-  return allowedPermissionsForScope(scope, true);
+  return preselectedPermissionsForScope(scope, true);
+}
+
+/** What a new authorization starts with: everything the scope allows except opt-in permissions. */
+export function preselectedPermissionsForScope(
+  scope: string,
+  canWriteRole = true,
+): McpPermission[] {
+  return allowedPermissionsForScope(scope, canWriteRole).filter(
+    (id) => !MCP_PERMISSION_DEFINITIONS.find((def) => def.id === id)?.optIn,
+  );
 }
 
 export function normalizePermissions(
@@ -323,12 +381,15 @@ export const MCP_REQUIRED_SHOP_PERMISSIONS: Readonly<
   "read:billing": ["pricing.read", "assets.read"],
   "read:reports": ["reports.read", "audit.read"],
   "read:resources": ["resources.read"],
+  "read:machines": ["resources.manage"],
   "manage:authorizations": "any",
   "write:players": ["players.manage", "players.balance"],
   "write:sessions": ["sessions.operate"],
   "write:billing": ["pricing.manage", "assets.manage"],
   "write:resources": ["resources.manage"],
   "write:devices": ["resources.operate"],
+  "write:machines": ["resources.manage"],
+  "write:files": ["resources.manage"],
 } as const satisfies Record<McpPermission, readonly ShopPermission[] | "any">);
 
 export function mcpPermissionAllowedForShop(

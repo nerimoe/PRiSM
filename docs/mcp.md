@@ -9,14 +9,14 @@ Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0070_mcp_oauth_sessions.sql`，
 连接后客户端会打开 PRiSM 登录和授权确认页。授权确认页支持中英文与浅色/深色系统主题，展示：
 - 统一接入端点（`/mcp`）、应用名称、当前登录账号；
 - **授权店铺多选列表**：列出当前账号具备店主身份或至少一项细粒度店铺权限的全部店铺及各自角色（店主 / 店员管理 / 只读成员），支持勾选 1 家或多家店铺，并提供多店一键全选或「仅可写店铺」筛选；
-- 请求的 10 项细粒度权限分类（含实体设备控制风险标注）、后台自动续期选项及回调地址：当所选店铺全部为只读成员（`viewer`）时，写入权限自动锁定禁用；混合选择不同权限店铺时，每次调用都会将 MCP 授权权限与目标店铺的实时细粒度店铺权限（`shop_members.permissions_json`）取交集并拦截越权调用（例如仅拥有 `resources.operate` 的成员在 MCP 中只能调用 `write:devices`，无法调用 `write:players`）；
+- 请求的 13 项细粒度权限分类（含实体设备控制风险标注）、后台自动续期选项及回调地址：当所选店铺全部为只读成员（`viewer`）时，写入权限自动锁定禁用；混合选择不同权限店铺时，每次调用都会将 MCP 授权权限与目标店铺的实时细粒度店铺权限（`shop_members.permissions_json`）取交集并拦截越权调用（例如仅拥有 `resources.operate` 的成员在 MCP 中只能调用 `write:devices`，无法调用 `write:players`）；
 - 每次 MCP 调用与令牌刷新都会重新校验会话撤销状态、授权店铺列表（`shop_ids_json`）、MCP 权限集合、令牌、资源地址、用户禁用状态及目标店铺的实时成员角色与细粒度权限，撤销成员资格、降级店主、调整店铺列表或调整权限后立即生效。独立部署仅有旧员工账号时，需先建立平台登录账户与店铺成员关系。
 
 访问令牌一小时有效。授权时请求并勾选 `offline_access` 会签发刷新令牌，刷新令牌每次使用都轮换，整个授权链从首次签发起最长 30 天，续期不延长这个期限。旧刷新令牌被重放会撤销整条授权链中的访问和刷新令牌，并在 `mcp_authorizations` 记录撤销原因 `refresh_replay`，客户端应串行刷新并保存新令牌。未请求或取消勾选 `offline_access` 时不签发刷新令牌。支持公开客户端、`token_endpoint_auth_method=none`、授权码、刷新令牌和 PKCE S256。通过动态注册获取 `client_id`，不支持远程 Client ID Metadata Document 注册。平台 Cookie 或原有 integration/machine token 无法直接调用 MCP。
 
 ## 细粒度权限与用户页会话管理
 
-PRiSM 将 31 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度权限分类（5 项只读 / 自管理权限 + 5 项写入 / 设备控制权限）：
+PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度权限分类（6 项只读 / 自管理权限 + 7 项写入 / 设备控制权限）：
 
 | 权限标识 | 所属 Scope | 说明 | 覆盖工具数 |
 | --- | --- | --- | --- |
@@ -25,14 +25,17 @@ PRiSM 将 31 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 | `read:billing` | `prism:read` | 资产定义、计费效果、计费方案、调价计划、礼物兑换码与模拟计费 | 2 |
 | `read:reports` | `prism:read` | 统一事件与审计检索、事件类型目录、营业报表分析与账单查询 | 4 |
 | `read:resources` | `prism:read` | 店铺设置、资源、资源组、占用、设备状态、连接与边缘节点 | 2 |
+| `read:machines` | `prism:read` | 机台在线状态、当前游戏、任务、启动器日志与截图（需要店铺的设备管理权限） | 3 |
 | `manage:authorizations` | `prism:read` | 查询与撤销本人在各店铺的 MCP 授权 | 2 |
 | `write:players` | `prism:write` | 玩家建档/启停/报表隐私选项、身份绑定解绑、余额与资产变更 | 3 |
 | `write:sessions` | `prism:write` | 开始/停止场次、确认/改价/充值/批量结账、账单归档与前台收款 | 4 |
 | `write:billing` | `prism:write` | 资产定义、计费效果、计费规则与调价、礼物与兑换码管理 | 4 |
 | `write:resources` | `prism:write` | 店铺与报表设置、资源及资源组增删改 | 2 |
 | `write:devices` | `prism:write` | 实体设备控制（`request_device_action`） | 1 |
+| `write:machines` | `prism:write` | 启动、停止、重开游戏，维护模式，重启主机（需要店铺的设备管理权限） | 1 |
+| `write:files` | `prism:write` | 读取、修改、新建机台上的文本文件（需要店铺的设备管理权限，**默认不勾选**） | 5 |
 
-授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 31 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
+授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 40 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
 
 登录用户可在网页端「账号设置」（`/settings`）的 **OAuth 授权与会话** 面板统一复制 `/mcp` 接入地址并管理名下所有 MCP OAuth 会话：
 - 查看活跃/可续期会话与已过期/已撤销的历史记录，包含客户端名称、授权店铺标签与各店实时角色、已授权时间、最近使用时间（`lastUsedAt`）、最近续期时间（`lastRefreshedAt`）、回调地址、撤销原因及令牌有效期；
@@ -47,7 +50,7 @@ PRiSM 将 31 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 - **多店会话显式指定**：当前会话授权 2 家及以上店铺时，调用店铺作用域工具必须传入 `shopCode`；若省略会直接返回 `SHOP_CODE_REQUIRED` 错误并提示先调用 `list_authorized_shops`，避免 AI 误操作其他店铺。
 - **严格隔离**：传入不在当前会话已授权列表中的 `shopCode` 会立即被 `SHOP_NOT_AUTHORIZED` 拒绝；对混合授权中的只读成员店铺发起写调用会被目标店铺的实时权限检查拦截。
 
-完整权限下，只读授权提供 `list_authorized_shops`、13 个只读工具与 2 个本人授权管理自查工具（共 16 个）；写授权额外提供 14 个领域聚合操作工具及 `get_operation_status`，合计 31 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
+完整权限下，只读授权提供 `list_authorized_shops`、16 个只读工具与 2 个本人授权管理自查工具（共 19 个）；写授权额外提供 14 个领域聚合操作工具、6 个机台工具及 `get_operation_status`，合计 40 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
 
 | 功能 | 工具 |
 | --- | --- |
@@ -57,6 +60,7 @@ PRiSM 将 31 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 | 计费、礼物与模拟 | `list_billing_catalog`（`kind`: `asset_definitions`/`pricing_effects`/`pricing_configs`/`pricing_changes`/`presents`/`redemption_codes`，支持 `changeId`）、`simulate_billing` |
 | 统一事件与审计检索 | `list_events`（支持 `category`/`scope`/`names`/`capability`/`playerId`/`resourceId`/`onlyEffects`/`from`/`to`/`before`）、`list_event_types` |
 | 账单与营业报表 | `get_reports`（`view`: `analytics`/`summary`/`players`/`settlements`）、`query_checkouts`（按 `checkoutId`、`playerId` 或 `from`/`to`） |
+| 机台 | `get_machine_status`、`read_machine_log`、`capture_machine_screen` |
 | 本人授权管理 | `list_mcp_authorizations`、`revoke_mcp_authorization` |
 
 玩家查询省略聊天平台身份绑定。设备和节点返回可读身份与状态，省略连接凭据、节点通道和配置。兑换码列表省略可使用的兑换码字符串，`list_events` 返回自声明 `display` 与结构化 `effects`、省略原始 `payload`（统一替代原分散的玩家兑换记录、资产流水、资源占用历史与操作日志工具）。旧版访问令牌通过迁移补充独立随机授权 ID 与 `mcp_authorizations`（含 `shop_ids_json`）记录，已有访问能力和有效期保留。令牌管理只返回应用名称、店铺列表及各店角色、授权范围与权限集合、授权 ID、是否为当前授权、访问及刷新有效期与会话活动时间，不返回令牌或摘要。
@@ -81,6 +85,8 @@ PRiSM 将 31 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 | 礼物与兑换码 | `manage_presents`（`create_present`/`archive_present`/`restore_present`/`create_code`/`create_code_batch`/`revoke_code`） |
 | 店铺与资源 | `update_shop_settings`（`target`: `shop`/`report`）、`manage_resource`（`target`: `resource`/`group`, `action`: `create`/`update`/`delete`） |
 | 设备 | `request_device_action` |
+| 机台启停 | `control_machine`（`start_game`/`restart_game`/`stop_game`/`set_maintenance`/`reboot`） |
+| 机台文件 | `list_machine_files`、`read_machine_file`（只读）、`edit_machine_file`、`create_machine_file`、`restore_machine_file` |
 
 写工具使用固定的现有商家 API 入口，继承员工角色校验、计费与资产规则、资源能力限制、事件发布和操作记录。资源创建和更新覆盖身份、启停、别名、容量和计费绑定。`request_device_action` 覆盖电源、门禁、投币、读卡、按键、空调及桌游入座动作。`manage_presents` 的 `create_code` 和 `create_code_batch` 会返回本次生成的可用兑换码，需写授权。
 
@@ -91,6 +97,22 @@ PRiSM 将 31 个 MCP 工具划分为 1 个基础入口工具与 10 项细粒度�
 响应丢失或设备结果不确定时，用 `get_operation_status`（同样支持 `shopCode`）查询同一编号，配合账单、在店玩家和 `list_events` 确认结果。`pending`/`unknown` 表示结果仍需核对，工具不会用新编号自动重做。`completed` 表示 API 响应已保存，设备执行结果还需读取返回命令状态或 `list_events`。MCP 操作记录使用 `kind=mcp/<toolName>`，用户、店铺和请求摘要绑定在现有 `player_operations` 表内。
 
 本地初始化已对齐 D1 的 `player_operations` 结构，旧本地 `type` 记录事务迁移为 `kind` 并保留为 `unknown`，保留已有记录和设备关联。共享变更订阅所需的 `live_activity_tokens` 表也与已有 D1 迁移对齐。
+
+## 机台工具
+
+机台工具（`routes/mcp-machine-tools.ts`）针对绑定了 PRiSM Launcher 的机台，走与商户后台相同的 `/machines/:id/host*` 接口：设备管理权限检查、目录限制与操作审计都沿用，机台上不需要另外安装 MCP，启动器也不需要更新。已有授权不会自动得到新权限，在「账号设置 → OAuth 授权与会话」里勾选即可。
+
+- **查看**：`read_machine_log` 返回启动器日志末尾，可按文字筛选；`capture_machine_screen` 直接返回图片。
+- **启停**：`restart_game` 重开当前正在运行的游戏，没有游戏在运行时报错。
+- **文件**：
+  - 单个文件上限 512 KB，单次读取最多约 4 万字符，用 `startLine` 继续读。新建文件受 `/mcp` 请求体 64 KB 上限约束。
+  - `edit_machine_file` 只提交「原文 → 新文」。原文必须恰好出现一次（或指定 `replaceAll`），任何一处对不上都不写入。
+  - 改动直接拼接在原始字节上（`hardware/machine-text.ts`），其余字节、BOM 与换行保持原样。支持 UTF-8、UTF-16、Shift-JIS 与 GBK；同一文件按 Shift-JIS 和 GBK 都能解码时返回 `encodingCertain: false`，修改时必须指定 `encoding`。
+  - 修改前在同目录留备份 `<文件名>.prism-bak-<时间>`，`restore_machine_file` 用它还原，还原前也会备份当前文件。备份不会自动清理。
+  - 目录限制沿用机台的允许目录（`allowedRoots` 与 `launcher.json` 的 `allowed_roots`）。两者都没设置时没有目录限制，建议先设成游戏目录。
+  - 不能读取或修改 `launcher.json`、`agent.json`，里面有连接令牌和目录限制。
+  - 能改脚本就等于能让机台执行脚本里的内容，因此 `write:files` 在授权页默认不勾选。
+- 没有提供 PowerShell、删除文件、kiosk 设置与启动器更新。
 
 ## OAuth 端点与账号管理端点
 

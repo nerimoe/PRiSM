@@ -49,7 +49,7 @@ const RISK_LABELS: Record<McpPermissionRisk, { zh: string; en: string }> = {
   low: { zh: "只读", en: "Read" },
   medium: { zh: "自管理", en: "Self-manage" },
   high: { zh: "写入", en: "Write" },
-  critical: { zh: "高风险 · 实体设备", en: "Critical · Hardware" },
+  critical: { zh: "高风险", en: "Critical" },
 };
 
 const SHARED_STYLES = `
@@ -670,7 +670,7 @@ export function renderMcpConsentPage(props: McpConsentPageProps) {
 
           <div class="perm-list">
             ${readDefs.map((def) =>
-              renderPermissionItem(def, locale, { checked: true, disabled: false }),
+              renderPermissionItem(def, locale, { checked: !def.optIn, disabled: false }),
             )}
           </div>
 
@@ -684,7 +684,7 @@ export function renderMcpConsentPage(props: McpConsentPageProps) {
                 <div class="perm-list">
                   ${writeDefs.map((def) =>
                     renderPermissionItem(def, locale, {
-                      checked: canWriteAny,
+                      checked: canWriteAny && !def.optIn,
                       disabled: !canWriteAny,
                     }),
                   )}

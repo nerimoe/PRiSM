@@ -595,7 +595,7 @@ test("remaining player, asset, refund and settlement mutations preserve normal s
   expect(db.query("SELECT count(*) AS count FROM sessions WHERE status='active'").get()).toEqual({ count: 0 });
 });
 
-test("permission catalog maps every single MCP tool cleanly (31 tools total)", async () => {
+test("permission catalog maps every MCP tool; opt-in ones stay out of a default authorization", async () => {
   const { tokens } = await writerTokens();
   const listed = await request("/mcp", {
     method: "POST",
@@ -610,8 +610,11 @@ test("permission catalog maps every single MCP tool cleanly (31 tools total)", a
   const tools = (
     (await listed.json()) as { result: { tools: Array<{ name: string }> } }
   ).result.tools.map((t) => t.name);
-  expect(tools.length).toBe(31);
-  expect(tools.slice().sort()).toEqual(Object.keys(MCP_TOOL_PERMISSION_MAP).sort());
+  const catalog = Object.entries(MCP_TOOL_PERMISSION_MAP);
+  expect(catalog.length).toBe(40);
+  expect(tools.slice().sort()).toEqual(
+    catalog.filter(([, permission]) => permission !== "write:files").map(([name]) => name).sort(),
+  );
 });
 
 test("upgraded consent UI supports bilingual CSP rendering, granular selection, and viewer fallback", async () => {
@@ -1039,7 +1042,7 @@ test("user account OAuth session management supports cross-shop listing, live sh
       availableShops: Array<{ id: string; publicId: string }>;
     };
   };
-  expect(listPayload.data.permissionsCatalog.length).toBe(10);
+  expect(listPayload.data.permissionsCatalog.length).toBe(13);
   expect(listPayload.data.availableShops.map((s) => s.id).sort()).toEqual(["a", "b"]);
   expect(listPayload.data.authorizations.length).toBe(2);
   const authA = listPayload.data.authorizations.find((a) => a.shopIds.includes("a"))!;

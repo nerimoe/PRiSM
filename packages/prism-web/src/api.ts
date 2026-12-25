@@ -22,12 +22,15 @@ export type McpPermission =
   | "read:billing"
   | "read:reports"
   | "read:resources"
+  | "read:machines"
   | "manage:authorizations"
   | "write:players"
   | "write:sessions"
   | "write:billing"
   | "write:resources"
-  | "write:devices";
+  | "write:devices"
+  | "write:machines"
+  | "write:files";
 
 export type McpPermissionRisk = "low" | "medium" | "high" | "critical";
 
