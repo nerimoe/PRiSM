@@ -37,7 +37,7 @@ class SqliteD1 implements D1DatabaseLike {
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-async function setupRelayFixture(fetchImpl: FetchLike, extraEnv: Partial<Env> = {}) {
+async function setupRelayFixture(fetchImpl: FetchLike, extraEnv: Partial<Env> = {}, agentToken?: string) {
   const sqlite = new Database(":memory:");
   for (const statement of deviceEventSchema) sqlite.exec(statement);
 
@@ -59,6 +59,12 @@ async function setupRelayFixture(fetchImpl: FetchLike, extraEnv: Partial<Env> = 
     `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
      VALUES ('shop-1','ln-off','launcher','Disabled Launcher',0,'ln_chan2',?,'{}','2026-01-01','2026-01-01')`,
     [await sha256Hex(disabledToken)],
+  );
+
+  if (agentToken) sqlite.run(
+    `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+     VALUES ('shop-1','ag-1','agent','PC-1',1,'ag_chan1',?,'{}','2026-01-01','2026-01-01')`,
+    [await sha256Hex(agentToken)],
   );
 
   const app = new Hono<AppBindings>();
@@ -168,6 +174,29 @@ describe("Platform launcher update relay (/node/launcher/*)", () => {
     expect(await mirrorRes.json()).toMatchObject({
       url: "https://internal.worker/node/launcher/download/0.3.8/prism-launcher.exe",
     });
+  });
+
+  it("relays the background service's own updates to the service and the launcher alike", async () => {
+    const calls: string[] = [];
+    const { app, env, launcherToken } = await setupRelayFixture(async (input) => {
+      calls.push(String(input));
+      return String(input).endsWith(".json")
+        ? Response.json({ version: "0.3.17", url: "x", sha256: "b".repeat(64), target: "x86_64-pc-windows-msvc", signature: "sig" })
+        : new Response("MZ");
+    }, {}, "prism_ag_token");
+    for (const token of [launcherToken, "prism_ag_token"]) {
+      const get = (path: string) => app.fetch(new Request(`https://prism.example/node/launcher/${path}`, { headers: { Authorization: `Bearer ${token}` } }), env);
+      expect((await (await get("agent.json")).json()) as Record<string, unknown>).toEqual({
+        version: "0.3.17", url: "https://prism.example/node/launcher/download/0.3.17/prism-agent.exe",
+        sha256: "b".repeat(64), target: "x86_64-pc-windows-msvc", signature: "sig",
+      });
+      expect(await (await get("download/0.3.17/prism-agent.exe")).text()).toBe("MZ");
+      expect((await get("download/0.3.17/other.exe")).status).toBe(404);
+    }
+    expect(calls.slice(0, 2)).toEqual([
+      "https://github.com/nerimoe/PRiSM/releases/download/launcher-updates/agent-update.json",
+      "https://github.com/nerimoe/PRiSM/releases/download/launcher-v0.3.17/prism-agent.exe",
+    ]);
   });
 
   it("returns 502 when upstream manifest fails or is malformed", async () => {

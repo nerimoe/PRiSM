@@ -169,6 +169,8 @@ export type ActionName =
   | "host.agent.kiosk.accounts"
   | "host.agent.quiet.get"
   | "host.agent.quiet.set"
+  | "host.agent.self.get"
+  | "host.agent.self.update"
   | "host.agent.kiosk.create"
   | "door.open"
   | "door.unlock"
@@ -614,6 +616,8 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.agent.kiosk.accounts": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.quiet.get": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.quiet.set": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.self.get": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.self.update": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.kiosk.create": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
   signals: {

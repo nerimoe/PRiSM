@@ -45,6 +45,8 @@ mod registry;
 #[cfg(windows)]
 mod probe;
 #[cfg(windows)]
+mod selfupdate;
+#[cfg(windows)]
 mod service;
 #[cfg(windows)]
 mod sessions;
@@ -69,6 +71,12 @@ fn main() {
         Some("service") => service::dispatch(),
         Some("uninstall") => service::uninstall(),
         Some("set-passphrase") => service::set_passphrase(),
+        // Only for the copy a running update leaves behind.
+        Some("watch-update") => selfupdate::watch(),
+        Some("--self-check") => {
+            println!("{}", updater::self_check_json(probe::AGENT_APP));
+            Ok(())
+        }
         Some("--version") => {
             println!("prism-agent {}", env!("CARGO_PKG_VERSION"));
             Ok(())

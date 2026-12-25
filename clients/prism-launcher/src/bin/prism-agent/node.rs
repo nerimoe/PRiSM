@@ -10,6 +10,7 @@ use crate::protocol::{
     node_hello_frame, rpc_err_frame, rpc_ok_frame,
 };
 use crate::quiet::{self, Quiet};
+use crate::selfupdate::{STEADY_AFTER, SelfUpdate};
 use crate::{probe, sessions, updater};
 use crate::ws::{ConnectError, init_websocket, resolve_endpoint};
 use ::log::{error, info, warn};
@@ -40,6 +41,7 @@ pub struct Agent {
     /// From the Launcher's own configuration: where files for it may be read from.
     local_roots: Vec<String>,
     remote_roots: Mutex<Vec<String>>,
+    own: Arc<SelfUpdate>,
 }
 
 /// What the platform pushes on connect and whenever the machine's Launcher settings change.
@@ -107,7 +109,7 @@ struct ApplyParams {
 }
 
 impl Agent {
-    pub fn new(data_dir: PathBuf, launcher: PathBuf, local_roots: Vec<String>, config: &AgentConfig) -> Self {
+    pub fn new(data_dir: PathBuf, launcher: PathBuf, local_roots: Vec<String>, config: &AgentConfig, own: SelfUpdate) -> Self {
         Self {
             passphrase: config.passphrase.clone(),
             gate: Mutex::default(),
@@ -116,11 +118,13 @@ impl Agent {
             replay: Mutex::default(),
             local_roots,
             remote_roots: Mutex::default(),
+            own: Arc::new(own),
             data_dir,
         }
     }
 
     fn execute(&self, method: &str, params: Value) -> Result<Value, String> {
+        let _busy = self.own.commands.try_read().map_err(|_| "后台服务正在更新，请稍后再试".to_string())?;
         let bad = |e: serde_json::Error| format!("指令参数无效: {e}");
         let lock = || self.kiosk.lock().map_err(|_| "kiosk 状态锁定失败".to_string());
         match method {
@@ -160,6 +164,10 @@ impl Agent {
                 quiet.set(&p.items)?;
                 Ok(quiet.describe())
             }
+            "agent.self.get" => Ok(self.own.describe()),
+            "agent.self.update" => tokio::runtime::Handle::current()
+                .block_on(self.own.check(true))
+                .map(|version| json!({ "status": if version.is_some() { "updating" } else { "current" }, "version": version })),
             "agent.update.check" => tokio::runtime::Handle::current().block_on(updater::check()),
             "agent.update.apply" => {
                 let p: UpdateParams = serde_json::from_value(params).map_err(bad)?;
@@ -288,9 +296,17 @@ async fn run_session(ws: reqwest_websocket::WebSocket, agent: &Arc<Agent>, boote
     let mut beat = interval(HEARTBEAT_INTERVAL);
     beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     beat.tick().await;
+    let steady = sleep(STEADY_AFTER);
+    tokio::pin!(steady);
+    let mut settled = false;
     loop {
         tokio::select! {
             _ = beat.tick() => if tx.send(Message::Text(beat_frame())).await.is_err() { break },
+            _ = &mut steady, if !settled => {
+                settled = true;
+                let own = agent.own.clone();
+                tokio::task::spawn_blocking(move || own.report_healthy());
+            },
             Some(frame) = out_rx.recv() => if tx.send(Message::Text(frame)).await.is_err() { break },
             incoming = rx.next() => match incoming {
                 Some(Ok(Message::Text(text))) => if let Some(params) = pushed_config(&text) {
@@ -340,8 +356,18 @@ pub async fn run(data_dir: &Path, config: AgentConfig) -> Result<(), String> {
             auto_update: launcher.auto_update,
         });
     }
+    let own = SelfUpdate::new(
+        data_dir,
+        updater::AgentSource {
+            endpoint: endpoint.clone(),
+            token: config.token.clone(),
+            local_update_url: launcher_config.as_ref().and_then(|c| c.update_url.clone()),
+        },
+        launcher_config.as_ref().is_none_or(|c| c.auto_update),
+    );
     let local_roots = launcher_config.map(|c| c.allowed_roots).unwrap_or_default();
-    let agent = Arc::new(Agent::new(data_dir.to_path_buf(), layout.launcher_exe(), local_roots, &config));
+    let agent = Arc::new(Agent::new(data_dir.to_path_buf(), layout.launcher_exe(), local_roots, &config, own));
+    tokio::spawn(agent.own.clone().run());
 
     let opener = agent.clone();
     tokio::task::spawn_blocking(move || {
@@ -390,7 +416,9 @@ mod tests {
     fn agent(name: &str) -> Agent {
         let dir = std::env::temp_dir().join(format!("prism agent's {name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        Agent::new(dir.clone(), dir.join(LAUNCHER_EXE), vec![], &AgentConfig { url: String::new(), token: String::new(), passphrase: None })
+        let source = updater::AgentSource { endpoint: String::new(), token: String::new(), local_update_url: None };
+        let config = AgentConfig { url: String::new(), token: String::new(), passphrase: None };
+        Agent::new(dir.clone(), dir.join(LAUNCHER_EXE), vec![], &config, SelfUpdate::new(&dir, source, false))
     }
 
     #[test]
@@ -414,6 +442,15 @@ mod tests {
         let err = agent.execute("agent.exec", json!({ "script": "whoami", "passphrase": "anything" })).unwrap_err();
         assert!(err.contains("没有开放"));
         assert!(agent.execute("host.powershell", json!({})).is_err());
+        std::fs::remove_dir_all(&agent.data_dir).unwrap();
+    }
+
+    #[test]
+    fn commands_wait_out_an_update() {
+        let agent = agent("updating");
+        assert_eq!(agent.execute("agent.self.get", json!({})).unwrap()["updating"], Value::Null);
+        let _update = agent.own.commands.write().unwrap();
+        assert!(agent.execute("agent.self.get", json!({})).unwrap_err().contains("正在更新"));
         std::fs::remove_dir_all(&agent.data_dir).unwrap();
     }
 

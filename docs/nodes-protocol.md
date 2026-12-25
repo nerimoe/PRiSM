@@ -278,6 +278,8 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 | `kiosk.create` | `agent.kiosk.create` | `{ revision, account, apps?, overwrite? }`，`account` 为 `null` 时由 Windows 新建账号并自动登录 | `{ changed, watched? }` |
 | `quiet.get` | `agent.quiet.get` | 无 | `{ items: [{ id, on, waiting, error, changes: [{ place, account, name, before, after, at }] }], history: [{ at, item, text }], error }` |
 | `quiet.set` | `agent.quiet.set` | `{ items: { [id]: boolean } }`，`true` 为屏蔽 | 同 `quiet.get` |
+| `self.get` | `agent.self.get` | 无 | `{ version, supported, auto, updating, updatedFrom, updatedAt, failure: { version, reason, at, count } \| null }`（0.3.17） |
+| `self.update` | `agent.self.update` | 无 | `{ status: "current" \| "updating", version }`；`updating` 时服务会在几秒后断开并换成新版（0.3.17） |
 
 平台连接时及主机配置变化时向 Agent 推送 `node.setConfig`：`{ allowedRoots?, updateSource? }`，取自机台的 `host` 能力。
 
@@ -286,3 +288,21 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 两者各自连接平台，在线状态互不代表，也不互相通信。`GET /machines/:id/host` 的 `online` 是 Launcher 的状态，`service` 为 `{ online, connection }` 或 `null`（未启用）是 Agent 的状态，设备管理权限即可读取；两处的 `connection` 标识当前连接，重新连接后改变，安装流程用它判断机台是否已装好或重启完成。网页平时只显示一个「机台在线」，只有一方掉线时才说明影响，并在任一在线时允许重启和更新。
 
 `hidden` 表示机台有生效的 kiosk 但读不到内容，此时 `kiosk.create` 必须带 `overwrite: true`。`revision` 是当前 XML 的 SHA-256，机台上的配置已变化时拒绝写入。`watched` 表示 Agent 会在 kiosk 账号下次登录后检查 Launcher，并在失败时自动回滚。审计记录保存 `exec` 的完整脚本，不保存口令、整份 XML 或命令输出。安装、迁移、维护口令与回滚规则见 [`clients/prism-launcher/README.md`](../clients/prism-launcher/README.md)。
+
+### Agent 自动更新（0.3.17）
+
+Agent 启动 1 分钟后检查一次，之后每 6 小时检查，更新源与 Launcher 相同（`node.setConfig` 的 `updateSource`；`custom` 时读取同目录的 `agent-update.json`）；`launcher.json` 的 `auto_update: false` 同样关闭定期检查。负责人也可以在「Kiosk」页的「管理服务」点「检查更新」（`self.update`）。代码在 `clients/prism-launcher/src/bin/prism-agent/selfupdate.rs`。
+
+- **平台中转**：`GET /node/launcher/agent.json` 与 `GET /node/launcher/download/<version>/prism-agent.exe`，`launcher` 与 `agent` 两种节点的令牌都可使用，缓存、续传与镜像规则同 Launcher 的端点。
+- **必须有签名**：只接受与编译时内置公钥相符的 `agent-update.json`，不采用 `launcher.json` 的 `update_public_key`；没有内置公钥的构建不能自动更新。签名内容以 `prism-agent-update-v1` 开头，与 Launcher 的签名不能互换。只接受更高的版本。
+- **准备**：下载并核对签名、SHA-256 与 PE 头后写入 `prism-agent.next.exe`，以 SYSTEM 执行 `--self-check`（kiosk 账号的白名单会拦截它，因此不能用登录账号）；再把当前版本复制为 `prism-agent.previous.exe` 并同样试运行。任何一步失败都不改动正在运行的服务。
+- **替换**：等进行中的指令结束后，登记开机任务 `PRiSM Agent Update`，写入记录 `data\update.json`，启动旧版副本（`watch-update`）。由副本换入新版并重启服务；服务断开几秒，Launcher 与游戏不受影响，期间收到的指令会被拒绝。
+- **确认**：新版连上平台并保持 15 秒即完成，副本删除记录与任务后退出。5 分钟内没有连上（包括断网），或更新期间机台重启超过 3 次，副本换回旧版并重启服务。
+- **断电**：进行到哪一步由文件的 SHA-256 判断，开机任务会接着完成或换回旧版。
+- **失败**：原因由 `self.get` 的 `failure` 返回并显示在网页上，同时记入 `data\update-history.json`；同一版本 6 小时后重试，连续失败 3 次后只能手动触发。副本的日志是 `data\agent-update.log`。
+- **安装程序**：再次运行安装程序会先取消进行中的自动更新。0.3.17 之前的 Agent 需要这样升级一次。
+- **兼容**：新版改动 `data` 中的文件格式时，旧版必须仍能读取，否则换回旧版后无法工作。
+
+**发布与签名**：发布必须签名。仓库 Secret `LAUNCHER_UPDATE_SIGNING_KEY`（64 位十六进制 Ed25519 私钥种子或 PEM 私钥）用于派生编译期公钥 `PRISM_LAUNCHER_UPDATE_PUBKEY`，并为 `launcher-update.json` 与 `agent-update.json` 生成 `signature`（`clients/prism-launcher/scripts/update-manifest.mjs`）；main 上没有配置时构建失败，PR 构建不读取私钥。0.3.17 起的 Launcher 与 Agent 只接受这把私钥签名的更新：私钥要离线备份，丢失或更换后，已安装的机台都要重新运行一次安装程序。Release `launcher-v<版本>` 附带 `prism-launcher.exe`、`prism-agent.exe`、`prism-setup.exe` 与两份更新清单，`launcher-updates` 同步两份稳定清单。
+
+CI 的 `agent-update` 任务在一次性的 Windows 机器上安装真正的服务，实际走一遍更新成功和自动换回（`clients/prism-launcher/scripts/agent-update-check.mjs`），不通过就不发布。

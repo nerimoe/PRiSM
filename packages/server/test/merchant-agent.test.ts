@@ -202,6 +202,8 @@ describe("PRiSM Agent", () => {
     expect((await send({ action: "kiosk.create", revision })).status).toBe(422);
     await send({ action: "quiet.get" });
     await send({ action: "quiet.set", items: { crash: false } });
+    await send({ action: "self.get" });
+    await send({ action: "self.update" });
     for (const items of [{}, { "a b": true }, { crash: "no" }]) expect((await send({ action: "quiet.set", items })).status).toBe(422);
     expect(f.calls.slice(1).map((call) => [call.method, call.params])).toEqual([
       ["agent.kiosk.apply", { revision, add: ["D:\\Games\\a.exe"], remove: [] }],
@@ -211,6 +213,8 @@ describe("PRiSM Agent", () => {
       ["agent.kiosk.create", { revision, account: null, apps: [], overwrite: false }],
       ["agent.quiet.get", {}],
       ["agent.quiet.set", { items: { crash: false } }],
+      ["agent.self.get", {}],
+      ["agent.self.update", {}],
     ]);
 
     const stored = JSON.stringify([

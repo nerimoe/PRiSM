@@ -5345,5 +5345,10 @@
   "账号 {name}": "Account {name}",
   "操作历史": "History",
   "屏蔽弹窗": "Blocked",
-  "恢复原来的设置": "Restored the original settings"
+  "恢复原来的设置": "Restored the original settings",
+  "正在更新到 v{version}，后台服务会断开一会儿，游戏不受影响。新版没连上平台会自动换回旧版。": "Updating to v{version}. The background service disconnects for a moment; games keep running. If the new version cannot reach the platform, the old one is put back.",
+  "更新到 v{version} 没有成功，已换回旧版": "Updating to v{version} did not work, so the old version was put back",
+  "这个版本不能自动更新，重新安装一次后就可以。": "This version cannot update itself. Reinstall it once and it will.",
+  "会自动更新": "Updates automatically",
+  "自动更新已关闭": "Automatic updates are off"
 }
