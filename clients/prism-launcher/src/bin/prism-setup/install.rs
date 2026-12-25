@@ -1,5 +1,5 @@
 use crate::admin::{
-    LAUNCHER_EXE, Layout, Res, SERVICE_NAME, ask_passphrase, manager, prompt, run_tool, set_firewall_questions, stop_service,
+    LAUNCHER_EXE, Layout, Res, SERVICE_NAME, ask_passphrase, manager, prompt, run_tool, stop_service,
 };
 use crate::config::{self, AgentConfig};
 use crate::ws::resolve_endpoint;
@@ -285,11 +285,6 @@ fn install_kiosk(layout: &Layout, options: Options, url: String, known: Option<A
     write_json(&layout.launcher_json(), launcher)?;
     open_firewall(layout);
 
-    // It would cover the game, on a machine without a mouse. The Agent lets the games through instead.
-    if let Err(e) = set_firewall_questions(false) {
-        println!("没能关闭 Windows 防火墙的询问弹窗: {e}");
-    }
-
     let manager = manager()?;
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
     let existing = manager.open_service(SERVICE_NAME, access).ok();
@@ -327,6 +322,7 @@ fn install_kiosk(layout: &Layout, options: Options, url: String, known: Option<A
     service.start::<&OsStr>(&[]).map_err(|e| format!("启动服务失败: {e}"))?;
 
     println!("\n已安装到 {}", layout.launcher_dir.parent().unwrap_or(&layout.launcher_dir).display());
+    println!("后台服务会关闭 Windows 的各类弹窗，可以在 Kiosk 页逐项恢复。");
     println!("后台服务已启动。接下来在 PRiSM 该机台操作页的 Kiosk 中设置允许的程序，重启后生效。");
     println!("旧位置的 Launcher 会继续工作到那时，本程序不会删除它。");
     Ok(())

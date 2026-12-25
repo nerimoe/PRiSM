@@ -472,6 +472,21 @@ export type KioskState = {
   launcherMoved: boolean;
 };
 
+/** Windows' own dialogs on the machine, one switch each, with what was changed for it. */
+export type QuietState = {
+  items: Array<{
+    id: string;
+    /** The dialogs are kept away. */
+    on: boolean;
+    /** Something is left to do once the kiosk account signs in. */
+    waiting: boolean;
+    error: string | null;
+    changes: Array<{ place: string; account: string | null; name: string; before: string | number | null; after: string | number; at: number }>;
+  }>;
+  history: Array<{ at: number; item: string; text: string }>;
+  error: string | null;
+};
+
 export type KioskAccount = { name: string; autoLogon: boolean };
 
 export type KioskBlocked = { path: string; count: number; lastAt: number };
@@ -484,6 +499,8 @@ export type AgentCommandInput =
   | { action: "kiosk.restore" }
   | { action: "kiosk.blocked" }
   | { action: "kiosk.accounts" }
+  | { action: "quiet.get" }
+  | { action: "quiet.set"; items: Record<string, boolean> }
   | { action: "kiosk.relocate"; revision: string }
   | { action: "kiosk.create"; revision: string; account: string | null; apps: string[]; overwrite?: boolean };
 

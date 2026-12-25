@@ -510,7 +510,6 @@ fn compare(task: &Arc<Task>, address: &Address, root: &Path, state: &Path, rules
                 .collect()
         });
         let local = scope.spawn(|| -> Result<Vec<Result<String, String>>, String> {
-            wire::in_background();
             doubtful
                 .iter()
                 .map(|(_, _, path, _, stamp)| {
@@ -808,7 +807,6 @@ fn download_all(task: &Task, address: &Address, puts: &[&Diff], incoming: &Path)
     let stop = AtomicBool::new(false);
     let cancelled = || task.cancelled() || stop.load(Ordering::Acquire);
     let work = || {
-        wire::in_background();
         let mut source = Source::new(address, &cancelled);
         let mut done = Vec::new();
         while !cancelled() {

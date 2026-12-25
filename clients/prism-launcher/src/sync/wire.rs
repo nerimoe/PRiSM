@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
 
 const QUIET: Duration = Duration::from_secs(30);
 /// While it hashes a big file, the serving side says so this often.
@@ -126,11 +125,6 @@ impl Wire {
     }
 }
 
-/// Reading a whole game must not make the one being played stutter.
-pub fn in_background() {
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-}
-
 // ---------------------------------------------------------------------------------------------
 // The machine files are read from
 // ---------------------------------------------------------------------------------------------
@@ -179,7 +173,6 @@ pub fn share(root: &Path, state: &Path) -> Result<Offer, String> {
                     let (root, key, used, hashes, active) =
                         (root.clone(), offered.clone(), used.clone(), hashes.clone(), active.clone());
                     std::thread::spawn(move || {
-                        in_background();
                         let _ = Wire::open(stream, &key, true).and_then(|wire| serve(wire, &root, &hashes, &used));
                         if let Ok(mut hashes) = hashes.lock() {
                             hashes.save();

@@ -1283,6 +1283,8 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.agent.kiosk.restore": { label: "恢复 kiosk 配置" },
   "host.agent.kiosk.blocked": { label: "读取程序拦截记录" },
   "host.agent.kiosk.accounts": { label: "读取本机账号" },
+  "host.agent.quiet.get": { label: "读取弹窗设置" },
+  "host.agent.quiet.set": { label: "修改弹窗设置" },
   "host.agent.kiosk.create": { label: "生成 kiosk 配置" },
   "checkout.archived": {
     label: "归档账单",

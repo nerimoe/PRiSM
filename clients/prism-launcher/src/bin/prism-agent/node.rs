@@ -9,6 +9,7 @@ use crate::protocol::{
     PowerShellFlavor, ReplayCache, UpdateSource, current_time_millis, is_expired, node_heartbeat_frame,
     node_hello_frame, rpc_err_frame, rpc_ok_frame,
 };
+use crate::quiet::{self, Quiet};
 use crate::{probe, sessions, updater};
 use crate::ws::{ConnectError, init_websocket, resolve_endpoint};
 use ::log::{error, info, warn};
@@ -16,6 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest_websocket::Message;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +35,7 @@ pub struct Agent {
     passphrase: Option<crate::config::PassphraseHash>,
     gate: Mutex<PassphraseGate>,
     kiosk: Mutex<Kiosk<MdmPolicy>>,
+    quiet: Mutex<Quiet>,
     replay: Mutex<ReplayCache>,
     /// From the Launcher's own configuration: where files for it may be read from.
     local_roots: Vec<String>,
@@ -59,6 +62,11 @@ struct UpdateParams {
     signature: Option<String>,
     #[serde(default)]
     force: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct QuietParams {
+    items: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +112,7 @@ impl Agent {
             passphrase: config.passphrase.clone(),
             gate: Mutex::default(),
             kiosk: Mutex::new(Kiosk::new(MdmPolicy { work_dir: data_dir.clone() }, data_dir.clone(), launcher)),
+            quiet: Mutex::new(Quiet::load(&data_dir)),
             replay: Mutex::default(),
             local_roots,
             remote_roots: Mutex::default(),
@@ -144,6 +153,13 @@ impl Agent {
             }
             "agent.kiosk.restore" => lock()?.restore(kiosk::launcher_session()),
             "agent.kiosk.blocked" => kiosk::blocked(&self.data_dir),
+            "agent.quiet.get" => Ok(self.quiet()?.describe()),
+            "agent.quiet.set" => {
+                let p: QuietParams = serde_json::from_value(params).map_err(bad)?;
+                let mut quiet = self.quiet()?;
+                quiet.set(&p.items)?;
+                Ok(quiet.describe())
+            }
             "agent.update.check" => tokio::runtime::Handle::current().block_on(updater::check()),
             "agent.update.apply" => {
                 let p: UpdateParams = serde_json::from_value(params).map_err(bad)?;
@@ -158,11 +174,22 @@ impl Agent {
 
     /// Let the kiosk's programs through the firewall, as the configuration now stands.
     fn open_firewall(&self) {
-        let programs = self.kiosk.lock().map_err(|_| "kiosk 状态锁定失败".to_string()).and_then(|kiosk| kiosk.programs());
-        match programs {
-            Ok(programs) => firewall::allow(&programs, &self.data_dir),
-            Err(e) => warn!("读取 kiosk 程序失败，防火墙规则保持不变: {e}"),
+        // Without a usable record nothing is changed, here neither.
+        let Some(wanted) = self.quiet().ok().filter(|quiet| quiet.usable()).map(|quiet| quiet.on(quiet::FIREWALL)) else { return };
+        let programs = if wanted {
+            self.kiosk.lock().map_err(|_| "kiosk 状态锁定失败".to_string()).and_then(|kiosk| kiosk.programs())
+        } else {
+            Ok(Vec::new())
+        };
+        match programs.and_then(|programs| firewall::allow(&programs, &self.data_dir)) {
+            Ok(changes) => if let Ok(mut quiet) = self.quiet() { quiet.log_firewall(&changes) },
+            // Only costs the games being reached by other machines.
+            Err(e) => warn!("更新 kiosk 程序的防火墙规则失败: {e}"),
         }
+    }
+
+    fn quiet(&self) -> Result<std::sync::MutexGuard<'_, Quiet>, String> {
+        self.quiet.lock().map_err(|_| "弹窗设置锁定失败".to_string())
     }
 
     fn configure(&self, params: Value) {
@@ -201,6 +228,12 @@ impl Agent {
 
     fn watch(&self) {
         let sessions = sessions::user_sessions(LAUNCHER_EXE);
+        let kiosk_users: Vec<String> = sessions.iter().filter(|(_, up)| *up).map(|(s, _)| s.user.clone()).collect();
+        if let Ok(mut quiet) = self.quiet() {
+            if quiet.accounts_changed(&kiosk_users) {
+                quiet.sync();
+            }
+        }
         let Ok(mut kiosk) = self.kiosk.lock() else { return };
         match kiosk.watch(&sessions, Instant::now()) {
             Ok(Verdict::Confirmed) => info!("新 kiosk 配置已生效，Launcher 正常运行"),
@@ -273,7 +306,7 @@ async fn run_session(ws: reqwest_websocket::WebSocket, agent: &Arc<Agent>, boote
                                 Err(e) => { warn!("{method} 失败: {e}"); rpc_err_frame(&id, &e) }
                             };
                             let _ = out.blocking_send(reply);
-                            if matches!(method.as_str(), "agent.kiosk.apply" | "agent.kiosk.create" | "agent.kiosk.restore") {
+                            if matches!(method.as_str(), "agent.kiosk.apply" | "agent.kiosk.create" | "agent.kiosk.restore" | "agent.quiet.set") {
                                 agent.open_firewall();
                             }
                         });
@@ -311,7 +344,12 @@ pub async fn run(data_dir: &Path, config: AgentConfig) -> Result<(), String> {
     let agent = Arc::new(Agent::new(data_dir.to_path_buf(), layout.launcher_exe(), local_roots, &config));
 
     let opener = agent.clone();
-    tokio::task::spawn_blocking(move || opener.open_firewall());
+    tokio::task::spawn_blocking(move || {
+        if let Ok(mut quiet) = opener.quiet() {
+            quiet.sync();
+        }
+        opener.open_firewall();
+    });
 
     // Independent of the network: a bad kiosk configuration must roll back offline too.
     let watcher = agent.clone();

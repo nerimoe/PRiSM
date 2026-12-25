@@ -39,6 +39,10 @@ mod node;
 #[allow(dead_code)]
 mod protocol;
 #[cfg(windows)]
+mod quiet;
+#[cfg(windows)]
+mod registry;
+#[cfg(windows)]
 mod probe;
 #[cfg(windows)]
 mod service;

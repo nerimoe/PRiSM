@@ -167,6 +167,8 @@ export type ActionName =
   | "host.agent.kiosk.restore"
   | "host.agent.kiosk.blocked"
   | "host.agent.kiosk.accounts"
+  | "host.agent.quiet.get"
+  | "host.agent.quiet.set"
   | "host.agent.kiosk.create"
   | "door.open"
   | "door.unlock"
@@ -610,6 +612,8 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.agent.kiosk.restore": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.kiosk.blocked": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.kiosk.accounts": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.quiet.get": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.agent.quiet.set": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.kiosk.create": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
   },
   signals: {

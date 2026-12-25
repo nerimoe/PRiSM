@@ -57,7 +57,7 @@ impl Pair {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("sync did not finish");
+        panic!("sync did not finish: {}", self.call("host.sync.status", json!({ "taskId": id })).unwrap());
     }
 
     fn compare(&self, rules: Value) -> Value {

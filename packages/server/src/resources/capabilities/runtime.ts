@@ -331,7 +331,8 @@ const AGENT_TTL_MS = 60_000;
 function agentRunner(
   runtime: DeviceRuntime,
   method: "agent.exec" | "agent.kiosk.get" | "agent.kiosk.apply" | "agent.kiosk.restore" | "agent.kiosk.blocked"
-    | "agent.kiosk.accounts" | "agent.kiosk.create" | "agent.update.check" | "agent.update.apply" | "agent.reboot",
+    | "agent.kiosk.accounts" | "agent.kiosk.create" | "agent.quiet.get" | "agent.quiet.set"
+    | "agent.update.check" | "agent.update.apply" | "agent.reboot",
   ttlMsOf: (payload: Record<string, unknown>) => number = () => AGENT_TTL_MS,
 ): ActionRunner {
   return async ({ device, operationId, payload }) => {
@@ -603,6 +604,8 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.agent.kiosk.restore": agentRunner(runtime, "agent.kiosk.restore", () => 120_000),
     "host.agent.kiosk.blocked": agentRunner(runtime, "agent.kiosk.blocked"),
     "host.agent.kiosk.accounts": agentRunner(runtime, "agent.kiosk.accounts"),
+    "host.agent.quiet.get": agentRunner(runtime, "agent.quiet.get"),
+    "host.agent.quiet.set": agentRunner(runtime, "agent.quiet.set"),
     "host.agent.kiosk.create": agentRunner(runtime, "agent.kiosk.create", () => 120_000),
     "host.download.inspect": hostRunner(
       runtime,

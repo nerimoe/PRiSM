@@ -83,10 +83,11 @@ pub fn run_tool(tool: &str, args: &[&OsStr]) -> Res<()> {
     Err(format!("{tool} 失败 ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
 }
 
-/// Whether Windows asks on screen when a program without a firewall rule starts to listen.
-pub fn set_firewall_questions(on: bool) -> Res<()> {
-    let value = if on { "enable" } else { "disable" };
-    run_tool("netsh.exe", &["advfirewall", "set", "allprofiles", "settings", "inboundusernotification", value].map(OsStr::new))
+/// Whether Windows asks on screen when a program without a firewall rule starts to listen:
+/// `enable`, `disable` or `notconfigured`, for one profile such as `publicprofile`.
+#[allow(dead_code)] // The installer leaves it to the Agent.
+pub fn set_firewall_questions(profile: &str, value: &str) -> Res<()> {
+    run_tool("netsh.exe", &["advfirewall", "set", profile, "settings", "inboundusernotification", value].map(OsStr::new))
 }
 
 pub fn manager() -> Res<ServiceManager> {
