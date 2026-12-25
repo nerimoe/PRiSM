@@ -156,6 +156,11 @@ export type ActionName =
   | "host.archive.smartDiscard"
   | "host.archive.status"
   | "host.archive.cancel"
+  | "host.sync.share"
+  | "host.sync.compare"
+  | "host.sync.apply"
+  | "host.sync.restore"
+  | "host.sync.cancel"
   | "host.agent.exec"
   | "host.agent.kiosk.get"
   | "host.agent.kiosk.apply"
@@ -593,6 +598,11 @@ export const host: CapabilitySpec<HostConfig> = {
     "host.archive.smartDiscard": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.status": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.archive.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.sync.share": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.sync.compare": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.sync.apply": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.sync.restore": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
+    "host.sync.cancel": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     // Carried out by the machine's PRiSM Agent as LocalSystem; only the owner route asks for these.
     "host.agent.exec": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },
     "host.agent.kiosk.get": { countsAsPlay: false, staffOnly: true, sensitiveResult: true },

@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "prism-launcher"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "aes 0.8.4",
  "anyhow",

@@ -2,6 +2,7 @@
 use crate::admin::{LAUNCHER_EXE, Layout, system32};
 use crate::config::{AgentConfig, PassphraseGate};
 use crate::host_ops::run_powershell;
+use crate::firewall;
 use crate::kiosk::{self, Kiosk, MdmPolicy, Verdict};
 use crate::protocol::{
     DEFAULT_PS_TIMEOUT_MS, InboundFrame, LocalConfig, MAX_PS_SCRIPT_CHARS, MAX_PS_TIMEOUT_MS, MIN_PS_TIMEOUT_MS,
@@ -155,6 +156,15 @@ impl Agent {
         }
     }
 
+    /// Let the kiosk's programs through the firewall, as the configuration now stands.
+    fn open_firewall(&self) {
+        let programs = self.kiosk.lock().map_err(|_| "kiosk 状态锁定失败".to_string()).and_then(|kiosk| kiosk.programs());
+        match programs {
+            Ok(programs) => firewall::allow(&programs, &self.data_dir),
+            Err(e) => warn!("读取 kiosk 程序失败，防火墙规则保持不变: {e}"),
+        }
+    }
+
     fn configure(&self, params: Value) {
         match serde_json::from_value::<RuntimeConfig>(params) {
             Ok(config) => {
@@ -263,6 +273,9 @@ async fn run_session(ws: reqwest_websocket::WebSocket, agent: &Arc<Agent>, boote
                                 Err(e) => { warn!("{method} 失败: {e}"); rpc_err_frame(&id, &e) }
                             };
                             let _ = out.blocking_send(reply);
+                            if matches!(method.as_str(), "agent.kiosk.apply" | "agent.kiosk.create" | "agent.kiosk.restore") {
+                                agent.open_firewall();
+                            }
                         });
                     }
                     Some(Err(refusal)) => { let _ = out_tx.try_send(refusal); }
@@ -296,6 +309,9 @@ pub async fn run(data_dir: &Path, config: AgentConfig) -> Result<(), String> {
     }
     let local_roots = launcher_config.map(|c| c.allowed_roots).unwrap_or_default();
     let agent = Arc::new(Agent::new(data_dir.to_path_buf(), layout.launcher_exe(), local_roots, &config));
+
+    let opener = agent.clone();
+    tokio::task::spawn_blocking(move || opener.open_firewall());
 
     // Independent of the network: a bad kiosk configuration must roll back offline too.
     let watcher = agent.clone();

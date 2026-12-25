@@ -1,6 +1,6 @@
 [package]
 name = "prism-launcher"
-version = "0.3.14"
+version = "0.3.15"
 edition = "2024"
 description = "Headless Windows host node client for PRiSM Next"
 
@@ -72,7 +72,10 @@ windows-service = "0.8.0"
 windows = { version = "0.56.0", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_WindowsFirewall",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",

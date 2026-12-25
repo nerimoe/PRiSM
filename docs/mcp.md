@@ -16,7 +16,7 @@ Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0070_mcp_oauth_sessions.sql`，
 
 ## 细粒度权限与用户页会话管理
 
-PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度权限分类（6 项只读 / 自管理权限 + 7 项写入 / 设备控制权限）：
+PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度权限分类（6 项只读 / 自管理权限 + 7 项写入 / 设备控制权限）：
 
 | 权限标识 | 所属 Scope | 说明 | 覆盖工具数 |
 | --- | --- | --- | --- |
@@ -33,9 +33,9 @@ PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 | `write:resources` | `prism:write` | 店铺与报表设置、资源及资源组增删改 | 2 |
 | `write:devices` | `prism:write` | 实体设备控制（`request_device_action`） | 1 |
 | `write:machines` | `prism:write` | 启动、停止、重开游戏，维护模式，重启主机（需要店铺的设备管理权限） | 1 |
-| `write:files` | `prism:write` | 读取、修改、新建机台上的文本文件（需要店铺的设备管理权限，**默认不勾选**） | 5 |
+| `write:files` | `prism:write` | 读取、修改、新建机台上的文本文件，在两台机台之间对比和同步目录（需要店铺的设备管理权限，**默认不勾选**） | 10 |
 
-授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 40 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
+授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 45 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
 
 登录用户可在网页端「账号设置」（`/settings`）的 **OAuth 授权与会话** 面板统一复制 `/mcp` 接入地址并管理名下所有 MCP OAuth 会话：
 - 查看活跃/可续期会话与已过期/已撤销的历史记录，包含客户端名称、授权店铺标签与各店实时角色、已授权时间、最近使用时间（`lastUsedAt`）、最近续期时间（`lastRefreshedAt`）、回调地址、撤销原因及令牌有效期；
@@ -50,7 +50,7 @@ PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 - **多店会话显式指定**：当前会话授权 2 家及以上店铺时，调用店铺作用域工具必须传入 `shopCode`；若省略会直接返回 `SHOP_CODE_REQUIRED` 错误并提示先调用 `list_authorized_shops`，避免 AI 误操作其他店铺。
 - **严格隔离**：传入不在当前会话已授权列表中的 `shopCode` 会立即被 `SHOP_NOT_AUTHORIZED` 拒绝；对混合授权中的只读成员店铺发起写调用会被目标店铺的实时权限检查拦截。
 
-完整权限下，只读授权提供 `list_authorized_shops`、16 个只读工具与 2 个本人授权管理自查工具（共 19 个）；写授权额外提供 14 个领域聚合操作工具、6 个机台工具及 `get_operation_status`，合计 40 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
+完整权限下，只读授权提供 `list_authorized_shops`、16 个只读工具与 2 个本人授权管理自查工具（共 19 个）；写授权额外提供 14 个领域聚合操作工具、11 个机台工具及 `get_operation_status`，合计 45 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
 
 | 功能 | 工具 |
 | --- | --- |
@@ -87,6 +87,7 @@ PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 | 设备 | `request_device_action` |
 | 机台启停 | `control_machine`（`start_game`/`restart_game`/`stop_game`/`set_maintenance`/`reboot`） |
 | 机台文件 | `list_machine_files`、`read_machine_file`（只读）、`edit_machine_file`、`create_machine_file`、`restore_machine_file` |
+| 机台间同步 | `compare_machine_folders`、`get_machine_sync`（只读）、`apply_machine_sync`、`restore_machine_sync`、`cancel_machine_sync` |
 
 写工具使用固定的现有商家 API 入口，继承员工角色校验、计费与资产规则、资源能力限制、事件发布和操作记录。资源创建和更新覆盖身份、启停、别名、容量和计费绑定。`request_device_action` 覆盖电源、门禁、投币、读卡、按键、空调及桌游入座动作。`manage_presents` 的 `create_code` 和 `create_code_batch` 会返回本次生成的可用兑换码，需写授权。
 
@@ -100,7 +101,7 @@ PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 
 ## 机台工具
 
-机台工具（`routes/mcp-machine-tools.ts`）针对绑定了 PRiSM Launcher 的机台，走与商户后台相同的 `/machines/:id/host*` 接口：设备管理权限检查、目录限制与操作审计都沿用，机台上不需要另外安装 MCP，启动器也不需要更新。已有授权不会自动得到新权限，在「账号设置 → OAuth 授权与会话」里勾选即可。
+机台工具（`routes/mcp-machine-tools.ts`）针对绑定了 PRiSM Launcher 的机台，走与商户后台相同的 `/machines/:id/host*` 接口：设备管理权限检查、目录限制与操作审计都沿用，机台上不需要另外安装 MCP。机台间同步要求两台启动器都在 0.3.15 以上，其余工具不要求更新启动器。已有授权不会自动得到新权限，在「账号设置 → OAuth 授权与会话」里勾选即可。
 
 - **查看**：`read_machine_log` 返回启动器日志末尾，可按文字筛选；`capture_machine_screen` 直接返回图片。
 - **启停**：`restart_game` 重开当前正在运行的游戏，没有游戏在运行时报错。
@@ -112,7 +113,13 @@ PRiSM 将 40 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
   - 目录限制沿用机台的允许目录（`allowedRoots` 与 `launcher.json` 的 `allowed_roots`）。两者都没设置时没有目录限制，建议先设成游戏目录。
   - 不能读取或修改 `launcher.json`、`agent.json`，里面有连接令牌和目录限制。
   - 能改脚本就等于能让机台执行脚本里的内容，因此 `write:files` 在授权页默认不勾选。
-- 没有提供 PowerShell、删除文件、kiosk 设置与启动器更新。
+- **机台间同步**：把一台机台上调好的配置、mod 和改动带到另一台。`resourceId` 是要改的机台，`sourceResourceId` 是照着抄的机台，必须同店且在同一局域网。
+  1. `compare_machine_folders` 只对比，不改文件。`ignore` 不参与对比（日志、缓存、存档）；`keep` 会列出但不覆盖（机台号、IP、串口、屏幕等各机不同的配置）。两份名单按目录记在被改的机台上，下次不用再传；没设置过时，日志类默认忽略，`*.ini`、`*.toml`、`*.cfg`、`*.conf`、`config*.json` 默认保留。
+  2. `get_machine_sync` 查进度和差异。整个目录只在一边有时合并成一行，用 `folder` 展开。`maybeOtherVersion` 表示共有文件里超过两成内容不同，可能不是同一版本的游戏。
+  3. `apply_machine_sync` 默认带走全部新增和不同的文件，不删除任何东西；`include`、`exclude` 缩小范围，`overwriteKept` 逐个点名覆盖保留的文件，`deleteExtra` 删除只在本机有的文件。保留的配置用 `read_machine_file` 各读一份，再用 `edit_machine_file` 合并。
+  4. `restore_machine_sync` 整批还原最近一次同步，可以连续往回退，每个目录留最近 3 次。
+  - 传输地址与一次性密钥只在平台和两台机台之间传递，不返回给 AI，也不写入审计。细节见 [Launcher README](../clients/prism-launcher/README.md)。
+- 没有提供 PowerShell、单独删除文件、kiosk 设置与启动器更新。
 
 ## OAuth 端点与账号管理端点
 

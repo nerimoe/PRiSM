@@ -611,7 +611,7 @@ test("permission catalog maps every MCP tool; opt-in ones stay out of a default 
     (await listed.json()) as { result: { tools: Array<{ name: string }> } }
   ).result.tools.map((t) => t.name);
   const catalog = Object.entries(MCP_TOOL_PERMISSION_MAP);
-  expect(catalog.length).toBe(40);
+  expect(catalog.length).toBe(45);
   expect(tools.slice().sort()).toEqual(
     catalog.filter(([, permission]) => permission !== "write:files").map(([name]) => name).sort(),
   );

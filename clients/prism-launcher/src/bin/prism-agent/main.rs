@@ -23,6 +23,8 @@ mod host_ops;
 #[allow(dead_code)]
 mod http_download;
 #[cfg(windows)]
+mod firewall;
+#[cfg(windows)]
 mod kiosk;
 #[cfg(windows)]
 mod kiosk_xml;

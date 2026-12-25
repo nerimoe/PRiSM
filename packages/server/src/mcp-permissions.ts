@@ -227,8 +227,8 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
     risk: "critical",
     title: { zh: "机台文件读写", en: "Machine files" },
     description: {
-      zh: "读取、修改和新建机台上的文本文件，改前自动备份。默认不勾选；没有给机台设置允许目录时，范围是启动器能访问的所有文件。",
-      en: "Read, edit, and create text files on machines, with a backup before each edit. Off by default. Without allowed folders on the machine, this covers every file the Launcher can reach.",
+      zh: "读取、修改和新建机台上的文本文件，在两台机台之间对比和同步游戏目录，改前自动备份。默认不勾选；没有给机台设置允许目录时，范围是启动器能访问的所有文件。",
+      en: "Read, edit, and create text files on machines, and compare and sync game folders between two machines, with a backup before each change. Off by default. Without allowed folders on the machine, this covers every file the Launcher can reach.",
     },
     tools: [
       "list_machine_files",
@@ -236,6 +236,11 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
       "edit_machine_file",
       "create_machine_file",
       "restore_machine_file",
+      "compare_machine_folders",
+      "get_machine_sync",
+      "apply_machine_sync",
+      "restore_machine_sync",
+      "cancel_machine_sync",
     ],
     optIn: true,
   },

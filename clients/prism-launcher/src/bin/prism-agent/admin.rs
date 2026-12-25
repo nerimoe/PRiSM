@@ -83,6 +83,12 @@ pub fn run_tool(tool: &str, args: &[&OsStr]) -> Res<()> {
     Err(format!("{tool} 失败 ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()))
 }
 
+/// Whether Windows asks on screen when a program without a firewall rule starts to listen.
+pub fn set_firewall_questions(on: bool) -> Res<()> {
+    let value = if on { "enable" } else { "disable" };
+    run_tool("netsh.exe", &["advfirewall", "set", "allprofiles", "settings", "inboundusernotification", value].map(OsStr::new))
+}
+
 pub fn manager() -> Res<ServiceManager> {
     ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
         .map_err(|_| "请以管理员身份运行".to_string())
