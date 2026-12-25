@@ -114,6 +114,13 @@ const agentCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("kiosk.restore") }),
   z.object({ action: z.literal("kiosk.blocked") }),
   z.object({ action: z.literal("kiosk.accounts") }),
+  z.object({ action: z.literal("quiet.get") }),
+  /** Which of Windows' own dialogs stay away; the Agent knows the list and what was set before. */
+  z.object({
+    action: z.literal("quiet.set"),
+    items: z.record(z.string().regex(/^[a-z_]{1,40}$/), z.boolean())
+      .refine((items) => { const count = Object.keys(items).length; return count > 0 && count <= 32; }),
+  }),
   /** Point the configuration at the Launcher the installer put in place. */
   z.object({ action: z.literal("kiosk.relocate"), revision: z.string().length(64) }),
   z.object({
@@ -159,6 +166,10 @@ merchantAgentRouter.post("/machines/:id/agent/commands", async (c) => {
     case "kiosk.create":
       action = "host.agent.kiosk.create";
       payload = { revision: cmd.revision, account: cmd.account, apps: cmd.apps, overwrite: cmd.overwrite };
+      break;
+    case "quiet.set":
+      action = "host.agent.quiet.set";
+      payload = { items: cmd.items };
       break;
     default:
       action = `host.agent.${cmd.action}`;

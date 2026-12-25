@@ -94,7 +94,13 @@ pub fn uninstall() -> Res<()> {
         .map_err(|e| format!("打开服务失败: {e}"))?;
     stop_service(&service)?;
     service.delete().map_err(|e| format!("删除服务失败: {e}"))?;
-    crate::firewall::reset(&Layout::installed().agent_data());
+    let data = Layout::installed().agent_data();
+    if let Err(e) = crate::firewall::allow(&[], &data) {
+        println!("没能删除 kiosk 程序的防火墙规则: {e}");
+    }
+    for left in crate::quiet::Quiet::load(&data).undo_everything() {
+        println!("没能恢复 Windows 弹窗设置: {left}");
+    }
     println!(
         "PRiSM 后台服务已删除，kiosk 配置保持不变。\n要让 Launcher 恢复自行更新，请运行 prism-setup.exe 并选择普通机台。\n服务的配置和备份仍在 {}，不再需要时可手动删除。",
         Layout::installed().agent_dir.display()

@@ -276,6 +276,8 @@ Agent 节点固定为 `ag_<machineId>`，随节点 ID 绑定机台，要求机�
 | `kiosk.accounts` | `agent.kiosk.accounts` | 无 | `{ items: [{ name, autoLogon }] }` |
 | `kiosk.relocate` | `agent.kiosk.apply` | `{ revision }`（下发时带 `relocateLauncher: true`） | `{ changed, watched? }` |
 | `kiosk.create` | `agent.kiosk.create` | `{ revision, account, apps?, overwrite? }`，`account` 为 `null` 时由 Windows 新建账号并自动登录 | `{ changed, watched? }` |
+| `quiet.get` | `agent.quiet.get` | 无 | `{ items: [{ id, on, waiting, error, changes: [{ place, account, name, before, after, at }] }], history: [{ at, item, text }], error }` |
+| `quiet.set` | `agent.quiet.set` | `{ items: { [id]: boolean } }`，`true` 为屏蔽 | 同 `quiet.get` |
 
 平台连接时及主机配置变化时向 Agent 推送 `node.setConfig`：`{ allowedRoots?, updateSource? }`，取自机台的 `host` 能力。
 

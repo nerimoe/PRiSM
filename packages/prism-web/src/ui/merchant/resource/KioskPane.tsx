@@ -4,6 +4,7 @@ import { Api, type HostProgram } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { isAllowed } from "../kiosk-programs";
 import { gamesOf } from "./items";
+import { QuietSection } from "./QuietSection";
 import { Confirm, Notice, PaneTitle, Row, Section, TaskResult, field, plainButton, primaryButton, quietButton } from "./ui";
 import type { PaneContext } from "./use-actions";
 import type { Kiosk } from "./use-kiosk";
@@ -138,6 +139,8 @@ export function KioskPane({ context, kiosk, onInstall }: {
           )}
         </Section>
       )}
+
+      {status?.online && <QuietSection machineId={device.id} disabled={off} />}
 
       {status?.provisioned && (
         <Section title="管理服务">

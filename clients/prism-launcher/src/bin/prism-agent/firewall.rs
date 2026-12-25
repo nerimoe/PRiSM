@@ -1,5 +1,5 @@
 //! Windows asks over the game whether a program may be reached from the network, and a kiosk has
-//! no mouse to answer with. The installer turns the question off; without an answer Windows
+//! no mouse to answer with. `quiet` turns the question off; without an answer Windows
 //! refuses, so every program the kiosk allows is let through here.
 use crate::kiosk::run_script;
 use crate::kiosk_xml::expand_env;
@@ -21,22 +21,34 @@ try {
   foreach ($rule in @(Get-NetFirewallRule -Group '__GROUP__' -ErrorAction SilentlyContinue)) {
     $program = [string]($rule | Get-NetFirewallApplicationFilter).Program
     if ($wanted -contains $program) { $have += $program; continue }
-    "remove $program"
+    "删除放行 $program"
     if ($apply) { $rule | Remove-NetFirewallRule }
   }
   foreach ($program in $wanted) {
     foreach ($rule in @(Get-NetFirewallApplicationFilter -Program $program -ErrorAction SilentlyContinue | Get-NetFirewallRule)) {
       if ($rule.Direction -eq 'Inbound' -and $rule.Action -eq 'Block' -and $rule.Enabled -eq 'True') {
-        "unblock $program"
-        if ($apply) { $rule | Disable-NetFirewallRule }
+        "停用阻止规则 $program"
+        if ($apply) {
+          [IO.File]::AppendAllText('__REFUSED__', $rule.Name + "`r`n")
+          $rule | Disable-NetFirewallRule
+        }
       }
     }
     if ($have -notcontains $program) {
-      "allow $program"
+      "放行 $program"
       if ($apply) {
         $null = New-NetFirewallRule -DisplayName ('PRiSM Kiosk: ' + [IO.Path]::GetFileName($program)) -Group '__GROUP__' -Direction Inbound -Action Allow -Profile Any -Program $program
       }
     }
+  }
+  if (-not $wanted -and (Test-Path -LiteralPath '__REFUSED__')) {
+    foreach ($name in [IO.File]::ReadAllLines('__REFUSED__')) {
+      foreach ($rule in @(Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue)) {
+        "恢复阻止规则 $($rule.DisplayName)"
+        if ($apply) { $rule | Enable-NetFirewallRule }
+      }
+    }
+    if ($apply) { Remove-Item -LiteralPath '__REFUSED__' }
   }
   # Finding no rule would otherwise count as a failure of the whole script.
   exit 0
@@ -68,26 +80,18 @@ fn run(apps: &[String], work_dir: &Path, apply: bool) -> Result<Vec<String>, Str
     let script = SCRIPT
         .replace("__APPLY__", if apply { "true" } else { "false" })
         .replace("__GROUP__", GROUP)
+        // The refusing rules that were switched off, to be switched on again.
+        .replace("__REFUSED__", &work_dir.join("kiosk-unblocked.txt").to_string_lossy().replace('\'', "''"))
         .replace("__FILE__", &file.to_string_lossy().replace('\'', "''"));
     let out = run_script(&script, work_dir, 120_000);
     let _ = fs::remove_file(&file);
     Ok(out?.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
-/// Make the rules match the kiosk's programs. A failure only costs the game its network play.
-pub fn allow(apps: &[String], work_dir: &Path) {
-    match run(apps, work_dir, true) {
-        Ok(changes) => changes.iter().for_each(|change| ::log::info!("防火墙: {change}")),
-        Err(e) => ::log::warn!("放行 kiosk 程序失败: {e}"),
-    }
-}
-
-/// Undo all of it when the service is removed.
-pub fn reset(work_dir: &Path) {
-    allow(&[], work_dir);
-    if let Err(e) = crate::admin::set_firewall_questions(true) {
-        println!("没能恢复 Windows 防火墙的询问弹窗: {e}");
-    }
+/// Make the rules match the kiosk's programs; without any, everything is put back as it was.
+/// Returns what changed.
+pub fn allow(apps: &[String], work_dir: &Path) -> Result<Vec<String>, String> {
+    run(apps, work_dir, true)
 }
 
 #[cfg(test)]
@@ -107,7 +111,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prism-fw-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let game = r"D:\No Such\音ゲー's\game.exe".to_string();
-        assert_eq!(run(std::slice::from_ref(&game), &dir, false).unwrap(), [format!("allow {game}")]);
+        assert_eq!(run(std::slice::from_ref(&game), &dir, false).unwrap(), [format!("放行 {game}")]);
         assert!(run(&[], &dir, false).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }

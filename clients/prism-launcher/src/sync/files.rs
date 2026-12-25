@@ -131,10 +131,26 @@ pub fn folder_id(root: &Path) -> String {
     hex::encode(&Sha256::digest(key(&root.to_string_lossy()).as_bytes())[..12])
 }
 
+/// Let the disk serve the game first. The processor is not left to it the same way: any lower
+/// priority hardly runs at all while every core is busy, and this takes up one at most.
+fn read_politely(file: &File) {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_IO_PRIORITY_HINT_INFO, FileIoPriorityHintInfo, IoPriorityHintLow, SetFileInformationByHandle};
+    let hint = FILE_IO_PRIORITY_HINT_INFO { PriorityHint: IoPriorityHintLow };
+    let _ = unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle() as isize), FileIoPriorityHintInfo, &hint as *const _ as *const _,
+            size_of::<FILE_IO_PRIORITY_HINT_INFO>() as u32,
+        )
+    };
+}
+
 /// Hash a file, reporting how many bytes were read. Fails if it is written to meanwhile.
 pub fn hash(path: &Path, read: &mut dyn FnMut(u64) -> Result<(), String>) -> Result<(Stamp, String), String> {
     let fail = |e: std::io::Error| format!("读取文件失败: {e}");
     let mut file = File::open(path).map_err(fail)?;
+    read_politely(&file);
     let before = Stamp::of(&file.metadata().map_err(fail)?);
     let mut digest = Sha256::new();
     let mut buffer = vec![0u8; 1024 * 1024];

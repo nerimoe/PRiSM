@@ -200,12 +200,17 @@ describe("PRiSM Agent", () => {
     await send({ action: "kiosk.relocate", revision });
     await send({ action: "kiosk.create", revision, account: null });
     expect((await send({ action: "kiosk.create", revision })).status).toBe(422);
+    await send({ action: "quiet.get" });
+    await send({ action: "quiet.set", items: { crash: false } });
+    for (const items of [{}, { "a b": true }, { crash: "no" }]) expect((await send({ action: "quiet.set", items })).status).toBe(422);
     expect(f.calls.slice(1).map((call) => [call.method, call.params])).toEqual([
       ["agent.kiosk.apply", { revision, add: ["D:\\Games\\a.exe"], remove: [] }],
       ["agent.kiosk.apply", { revision, xml: "<AssignedAccessConfiguration/>" }],
       ["agent.kiosk.restore", {}],
       ["agent.kiosk.apply", { revision, relocateLauncher: true }],
       ["agent.kiosk.create", { revision, account: null, apps: [], overwrite: false }],
+      ["agent.quiet.get", {}],
+      ["agent.quiet.set", { items: { crash: false } }],
     ]);
 
     const stored = JSON.stringify([
@@ -213,6 +218,7 @@ describe("PRiSM Agent", () => {
       f.sqlite.query("SELECT * FROM device_operations").all(),
     ]);
     expect(stored).toContain(script);
+    expect(stored).toContain('crash');
     expect(stored).not.toContain("open sesame");
     expect(stored).not.toContain("secret output");
   });
