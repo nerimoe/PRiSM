@@ -331,7 +331,7 @@ const AGENT_TTL_MS = 60_000;
 function agentRunner(
   runtime: DeviceRuntime,
   method: "agent.exec" | "agent.kiosk.get" | "agent.kiosk.apply" | "agent.kiosk.restore" | "agent.kiosk.blocked"
-    | "agent.kiosk.accounts" | "agent.kiosk.create" | "agent.quiet.get" | "agent.quiet.set"
+    | "agent.kiosk.accounts" | "agent.kiosk.create" | "agent.quiet.get" | "agent.quiet.set" | "agent.self.get" | "agent.self.update"
     | "agent.update.check" | "agent.update.apply" | "agent.reboot",
   ttlMsOf: (payload: Record<string, unknown>) => number = () => AGENT_TTL_MS,
 ): ActionRunner {
@@ -606,6 +606,9 @@ export function createRuntimeBus(runtime: DeviceRuntime) {
     "host.agent.kiosk.accounts": agentRunner(runtime, "agent.kiosk.accounts"),
     "host.agent.quiet.get": agentRunner(runtime, "agent.quiet.get"),
     "host.agent.quiet.set": agentRunner(runtime, "agent.quiet.set"),
+    "host.agent.self.get": agentRunner(runtime, "agent.self.get"),
+    // Downloads the new version before it answers.
+    "host.agent.self.update": agentRunner(runtime, "agent.self.update", () => 90_000),
     "host.agent.kiosk.create": agentRunner(runtime, "agent.kiosk.create", () => 120_000),
     "host.download.inspect": hostRunner(
       runtime,

@@ -82,6 +82,7 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 | 安装内容 | 只有 Launcher | Launcher 与后台服务 PRiSM Agent |
 | `C:\Program Files\PRiSM\Launcher` | 普通用户可写 | 普通用户只读 |
 | 更新 Launcher | Launcher 自己 | Agent |
+| 更新 Agent | — | Agent 自己（0.3.17） |
 | 开机启动 | 当前账号的登录启动项（安装时询问） | kiosk 配置自动启动 |
 
 Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连平台，**不接受来自 Launcher 或 kiosk 会话的任何指令**，Launcher 没有运行时也能使用。它在网页上不是另一个产品：机台仍只有一个启动器，在线时由平台把重启和更新交给它，其余操作仍由 Launcher 执行。
@@ -97,7 +98,7 @@ Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连�
 
 已有的 `launcher.json` 会自动沿用（依次查找安装目录、正在运行的 Launcher 所在目录，或用 `--import <路径>` 指定），旧目录不会被删除。Agent 的平台地址只取自命令行、管理员输入或已有的 `agent.json`，不采用 kiosk 账号可能改过的文件。
 
-再次运行新版安装程序即为升级 Agent，保留全部配置；由 Agent 维护的 Launcher 不会被安装包里的版本覆盖。Agent 目前不会自动更新。普通机台改为 kiosk 时，原 `Launcher` 目录会改名为 `Launcher.old-<时间>` 并新建只读目录，因此需要先退出 Launcher 与游戏。改回普通机台：先运行 `prism-agent.exe uninstall`，再运行安装程序。
+再次运行新版安装程序即为升级 Agent，保留全部配置；由 Agent 维护的 Launcher 不会被安装包里的版本覆盖。0.3.17 起 Agent 会自动更新（见下文），更早的版本需要这样升级一次。安装程序会先取消进行中的自动更新。普通机台改为 kiosk 时，原 `Launcher` 目录会改名为 `Launcher.old-<时间>` 并新建只读目录，因此需要先退出 Launcher 与游戏。改回普通机台：先运行 `prism-agent.exe uninstall`，再运行安装程序。
 
 `Agent\data` 存放令牌、口令哈希（PBKDF2-SHA256）、日志 `agent.log` 和 kiosk 备份，只有 SYSTEM 与管理员可读。
 
@@ -140,6 +141,20 @@ Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连�
 
 更新源、验签、下载和回滚规则与下文的自更新相同，更新源与允许目录由平台下发。新版的 `--self-check` 以已登录账号的身份运行，不会以 SYSTEM 执行刚下载的文件；没有账号登录时更新失败，稍后重试。`launcher.json` 中的 `managed_by_agent` 由安装程序写入，Launcher 据此关闭自己的更新。
 
+### Agent 自动更新（0.3.17）
+
+Agent 启动 1 分钟后检查一次，之后每 6 小时检查，更新源与 Launcher 相同；`launcher.json` 的 `auto_update: false` 同样关闭定期检查。负责人也可以在「Kiosk」页的「管理服务」点「检查更新」。代码在 `src/bin/prism-agent/selfupdate.rs`。
+
+- **必须有签名**：只接受与编译时内置公钥相符的 `agent-update.json`，不采用 `launcher.json` 的 `update_public_key`；没有内置公钥的构建不能自动更新。签名内容以 `prism-agent-update-v1` 开头，与 Launcher 的签名不能互换。只接受更高的版本。
+- **准备**：下载并核对签名、SHA-256 与 PE 头后写入 `prism-agent.next.exe`，以 SYSTEM 执行 `--self-check`（kiosk 账号的白名单会拦截它，因此不能用登录账号）；再把当前版本复制为 `prism-agent.previous.exe` 并同样试运行。任何一步失败都不改动正在运行的服务。
+- **替换**：等进行中的指令结束后，登记开机任务 `PRiSM Agent Update`，写入记录 `data\update.json`，启动旧版副本（`watch-update`）。由副本换入新版并重启服务；服务断开几秒，Launcher 与游戏不受影响，期间收到的指令会被拒绝。
+- **确认**：新版连上平台并保持 15 秒即完成，副本删除记录与任务后退出。5 分钟内没有连上（包括断网），或更新期间机台重启超过 3 次，副本换回旧版并重启服务。
+- **断电**：进行到哪一步由文件的 SHA-256 判断，开机任务会接着完成或换回旧版。
+- 失败原因显示在网页上，并记入 `data\update-history.json`；同一版本 6 小时后重试，连续失败 3 次后只能手动触发。副本的日志是 `data\agent-update.log`。
+- 新版改动 `data` 中的文件格式时，旧版必须仍能读取，否则换回旧版后无法工作。
+
+CI 的 `agent-update` 任务在一次性的 Windows 机器上安装真正的服务，实际走一遍更新成功和自动换回（`scripts/agent-update-check.mjs`）。
+
 ### SYSTEM 命令
 
 负责人可在 PowerShell 标签页选择「以 SYSTEM 执行」。每次都要输入维护口令；口令只能由机台管理员用 `prism-agent.exe set-passphrase` 设置，平台无法开启或重置，连续输错 5 次锁定 15 分钟。完整脚本写入平台操作审计，口令和输出不写入。超时上限 120 秒，结束时会终止整棵子进程树。
@@ -171,12 +186,12 @@ cargo build --release --features setup --bin prism-setup
 
 - **默认平台中转（推荐，无需直连 GitHub）**：未设置本地 `update_url` 时，Launcher 默认从 `launcher.json` 的 `url` 推导出同源平台端点：
   - `GET /node/launcher/update.json`（带节点 `Bearer token` 鉴权）：服务端代拉 GitHub Release `launcher-updates/launcher-update.json`，并将清单内 `url` 改写为 `/node/launcher/download/<version>/prism-launcher.exe`。
-  - `GET /node/launcher/download/<version>/prism-launcher.exe`（带节点 `Bearer token` 鉴权）：流式代理 GitHub Release EXE 资产，支持 Cloudflare Cache API 缓存及 `Range` / `If-Range` 断点续传。国内自建服务端可通过环境变量 `LAUNCHER_UPDATE_MIRROR_PREFIX` 为上游追加镜像前缀，`LAUNCHER_UPDATE_REPO` 可覆写上游仓库（默认 `nerimoe/PRiSM`）。
+  - `GET /node/launcher/download/<version>/prism-launcher.exe`（带节点 `Bearer token` 鉴权）：流式代理 GitHub Release EXE 资产（Agent 对应 `GET /node/launcher/agent.json` 与 `/node/launcher/download/<version>/prism-agent.exe`，两种节点的令牌都可使用），支持 Cloudflare Cache API 缓存及 `Range` / `If-Range` 断点续传。国内自建服务端可通过环境变量 `LAUNCHER_UPDATE_MIRROR_PREFIX` 为上游追加镜像前缀，`LAUNCHER_UPDATE_REPO` 可覆写上游仓库（默认 `nerimoe/PRiSM`）。
 - **后台动态切换更新源（`updateSource`）**：可在资源编辑页或主机控制台「更新管理」配置并经 `node.setConfig` 实时下发：
   - `platform`（默认）：走 PRiSM 平台 `/node/launcher/*` 中转；
   - `github`：直连 GitHub Releases；
   - `mirror`：为 GitHub Release 清单与资产自动拼接自定义 HTTPS 镜像前缀（覆盖 `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`）；
-  - `custom`：自定义 HTTPS 清单 JSON 地址（支持相对资产路径）。
+  - `custom`：自定义 HTTPS 清单 JSON 地址（支持相对资产路径）；Agent 读取同目录的 `agent-update.json`。
 - **本地覆写**：`launcher.json` 可配置 `auto_update: false` 关闭定期检查（仍允许店家主动检查），`update_url` 指定 HTTPS（或本机回环 HTTP）清单地址（优先级高于远端 `updateSource`），`update_public_key` 可选覆盖 64 位十六进制 Ed25519 验签公钥。Bearer 节点令牌仅在与 `launcher.json` `url` 同源时附带，绝不泄露给第三方或镜像源。
 
 ### 抗断流下载、签名与防砖自检
@@ -198,7 +213,7 @@ cargo build --release --features setup --bin prism-setup
 
 ### 发布与签名
 
-修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。若仓库配置了 `LAUNCHER_UPDATE_SIGNING_KEY` Secret（64 位十六进制 Ed25519 私钥种子或 PEM 私钥），工作流会自动派生公钥写入编译期 `PRISM_LAUNCHER_UPDATE_PUBKEY` 并在 `launcher-update.json` 中生成 `signature`；未配置时则以兼容模式构建无签名发布包。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe`、`prism-setup.exe` 与 `launcher-update.json`；固定预发布 Release `launcher-updates` 同步更新稳定清单和最新的 `prism-setup.exe`，不抢占 PRiSM 主产品的 latest。
+修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。发布必须签名：仓库 Secret `LAUNCHER_UPDATE_SIGNING_KEY`（64 位十六进制 Ed25519 私钥种子或 PEM 私钥）用于派生编译期公钥 `PRISM_LAUNCHER_UPDATE_PUBKEY`，并为 `launcher-update.json` 与 `agent-update.json` 生成 `signature`（`scripts/update-manifest.mjs`）；main 上没有配置时构建失败，PR 构建不读取私钥。**0.3.17 起的 Launcher 与 Agent 只接受这把私钥签名的更新**：私钥要离线备份，丢失或更换后，已安装的机台都要重新运行一次安装程序。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe`、`prism-agent.exe`、`prism-setup.exe` 与两份更新清单；固定预发布 Release `launcher-updates` 同步更新稳定清单和最新的 `prism-setup.exe`，不抢占 PRiSM 主产品的 latest。
 
 ## 游戏退出自动拉起
 

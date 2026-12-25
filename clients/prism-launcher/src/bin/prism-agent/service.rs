@@ -1,5 +1,5 @@
 //! Windows service entry point, and what a local administrator can do to it afterwards.
-use crate::admin::{Layout, Res, SERVICE_NAME, ask_passphrase, manager, stop_service};
+use crate::admin::{Layout, Res, SERVICE_NAME, ask_passphrase, cancel_update, manager, stop_service};
 use crate::config;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -92,6 +92,7 @@ pub fn uninstall() -> Res<()> {
     let service = manager()?
         .open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)
         .map_err(|e| format!("打开服务失败: {e}"))?;
+    cancel_update(&Layout::installed())?;
     stop_service(&service)?;
     service.delete().map_err(|e| format!("删除服务失败: {e}"))?;
     let data = Layout::installed().agent_data();

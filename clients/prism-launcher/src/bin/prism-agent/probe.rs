@@ -1,9 +1,11 @@
-//! Self-checking a Launcher as the account that will run it.
+//! Self-checking a program as the account that will run it.
 //!
-//! The Agent is LocalSystem, so it must never start a file it has just downloaded itself.
+//! The Agent is LocalSystem, so it never starts a downloaded Launcher itself. Its own next
+//! version it does, after checking the signature: a kiosk's allow list would stop that one
+//! for the account signed in, and SYSTEM is who will run it.
 use crate::admin::LAUNCHER_EXE;
 use crate::sessions;
-use crate::updater::{ProbeError, SelfCheckInfo, is_policy_block, parse_self_check_output};
+use crate::updater::{ProbeError, SelfCheckInfo, LAUNCHER_APP, is_policy_block, parse_self_check_output};
 use std::fs::File;
 use std::io::Read as _;
 use std::mem::size_of;
@@ -41,7 +43,16 @@ pub fn probe(exe: &Path) -> Result<SelfCheckInfo, ProbeError> {
         .map_err(|()| ProbeError::Failed("机台上没有登录的账号，无法检查 Launcher，请稍后重试".into()))?;
     let token = Owned(token);
     let output = self_check(exe, Some(token.0))?;
-    parse_self_check_output(&output).map_err(ProbeError::Failed)
+    parse_self_check_output(&output, LAUNCHER_APP).map_err(ProbeError::Failed)
+}
+
+pub const AGENT_APP: &str = "prism-agent";
+
+/// For this program's own versions, whose origin has been established.
+pub fn probe_agent(exe: &Path) -> Result<SelfCheckInfo, String> {
+    self_check(exe, None)
+        .and_then(|output| parse_self_check_output(&output, AGENT_APP).map_err(ProbeError::Failed))
+        .map_err(ProbeError::into_message)
 }
 
 /// Run `exe --self-check` as `token`'s account (the caller's own without one) and return its output.
@@ -93,7 +104,7 @@ fn self_check(exe: &Path, token: Option<HANDLE>) -> Result<String, ProbeError> {
     unsafe { DeleteProcThreadAttributeList(attributes) };
     drop(write);
     created.map_err(|e| {
-        let message = format!("无法启动 Launcher 自检: {e}");
+        let message = format!("无法启动自检: {e}");
         let code = std::io::Error::from_raw_os_error(e.code().0 & 0xffff);
         if is_policy_block(&code) { ProbeError::BlockedByPolicy(message) } else { ProbeError::Failed(message) }
     })?;
@@ -115,12 +126,12 @@ fn self_check(exe: &Path, token: Option<HANDLE>) -> Result<String, ProbeError> {
     }
     let output = output.join().unwrap_or_default();
     if !exited {
-        return Err(ProbeError::Failed("Launcher 自检超时".into()));
+        return Err(ProbeError::Failed("自检超时".into()));
     }
     if code != 0 {
-        return Err(ProbeError::Failed(format!("Launcher 自检退出异常 ({code})")));
+        return Err(ProbeError::Failed(format!("自检退出异常 ({code})")));
     }
-    String::from_utf8(output).map_err(|_| ProbeError::Failed("Launcher 自检输出编码无效".into()))
+    String::from_utf8(output).map_err(|_| ProbeError::Failed("自检输出编码无效".into()))
 }
 
 #[cfg(test)]
@@ -135,7 +146,7 @@ mod tests {
         let missing = self_check(Path::new(r"C:\no\such.exe"), None);
         assert!(matches!(missing, Err(ProbeError::Failed(ref e)) if e.contains("无法启动")), "{missing:?}");
         if let Some(launcher) = std::env::var_os("PRISM_TEST_LAUNCHER") {
-            let info = parse_self_check_output(&self_check(Path::new(&launcher), None).unwrap()).unwrap();
+            let info = parse_self_check_output(&self_check(Path::new(&launcher), None).unwrap(), LAUNCHER_APP).unwrap();
             assert_eq!(info.version.to_string(), env!("CARGO_PKG_VERSION"));
         }
     }

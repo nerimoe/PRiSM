@@ -1285,6 +1285,8 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "host.agent.kiosk.accounts": { label: "读取本机账号" },
   "host.agent.quiet.get": { label: "读取弹窗设置" },
   "host.agent.quiet.set": { label: "修改弹窗设置" },
+  "host.agent.self.get": { label: "读取后台服务状态" },
+  "host.agent.self.update": { label: "更新后台服务" },
   "host.agent.kiosk.create": { label: "生成 kiosk 配置" },
   "checkout.archived": {
     label: "归档账单",

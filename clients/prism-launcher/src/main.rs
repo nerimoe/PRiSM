@@ -776,7 +776,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--self-check") {
         use std::io::Write as _;
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{}", updater::self_check_json());
+        let _ = writeln!(out, "{}", updater::self_check_json(updater::LAUNCHER_APP));
         let _ = out.flush();
         return;
     }

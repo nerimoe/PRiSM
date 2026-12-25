@@ -12,6 +12,13 @@ use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 pub const SERVICE_NAME: &str = "PRiSMAgent";
 pub const LAUNCHER_EXE: &str = "prism-launcher.exe";
 
+/// An update of the service by itself (`selfupdate.rs`): its copy of the old version, the task that
+/// runs that copy when Windows starts, and in `data` the record of the update and the copy's lock.
+pub const PREVIOUS_EXE: &str = "prism-agent.previous.exe";
+pub const UPDATE_TASK: &str = "PRiSM Agent Update";
+pub const UPDATE_RECORD: &str = "update.json";
+pub const UPDATE_LOCK: &str = "update.lock";
+
 pub type Res<T> = Result<T, String>;
 
 /// `C:\Program Files\PRiSM`: ordinary accounts cannot create or replace anything there.
@@ -108,6 +115,38 @@ pub fn stop_service(service: &Service) -> Res<()> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+    Ok(())
+}
+
+/// Taken by one process at a time and released when that ends, however it does.
+pub fn try_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(path).ok()
+}
+
+pub fn remove_update_task() {
+    let _ = run_tool("schtasks.exe", &["/delete", "/f", "/tn", UPDATE_TASK].map(OsStr::new));
+}
+
+/// Call off an update under way, so that nothing touches the service's files behind the caller's back.
+pub fn cancel_update(layout: &Layout) -> Res<()> {
+    let data = layout.agent_data();
+    if !data.exists() {
+        return Ok(());
+    }
+    let record = data.join(UPDATE_RECORD);
+    if record.exists() {
+        std::fs::remove_file(&record).map_err(|e| format!("取消进行中的更新失败: {e}"))?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while try_lock(&data.join(UPDATE_LOCK)).is_none() {
+        if Instant::now() > deadline {
+            return Err("后台服务正在更新，请几分钟后重试".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    remove_update_task();
+    let _ = std::fs::remove_file(layout.agent_dir.join(PREVIOUS_EXE));
     Ok(())
 }
 

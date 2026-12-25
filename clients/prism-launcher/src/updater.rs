@@ -109,9 +109,11 @@ pub fn current_target() -> String {
     format!("{}-pc-windows-msvc", std::env::consts::ARCH)
 }
 
-pub fn self_check_json() -> String {
+pub const LAUNCHER_APP: &str = "prism-launcher";
+
+pub fn self_check_json(app: &str) -> String {
     json!({
-        "app": "prism-launcher",
+        "app": app,
         "version": env!("CARGO_PKG_VERSION"),
         "target": current_target(),
     })
@@ -693,7 +695,7 @@ pub enum ProbeError {
 }
 
 impl ProbeError {
-    fn into_message(self) -> String {
+    pub fn into_message(self) -> String {
         match self {
             Self::BlockedByPolicy(msg) | Self::Failed(msg) => msg,
         }
@@ -862,6 +864,107 @@ pub fn verify_pe_arch(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// A newer version of the background service, its signature checked against the key built into this one.
+#[allow(dead_code)] // For the Agent.
+pub struct AgentRelease {
+    pub version: semver::Version,
+    pub bytes: Vec<u8>,
+}
+
+/// Where the background service asks for its own updates.
+#[allow(dead_code)] // For the Agent.
+pub struct AgentSource {
+    pub endpoint: String,
+    pub token: String,
+    pub local_update_url: Option<String>,
+}
+
+/// The key the background service accepts updates of itself from: only the one compiled in.
+#[allow(dead_code)] // For the Agent.
+pub fn builtin_public_key() -> Option<[u8; 32]> {
+    parse_public_key(BUILTIN_UPDATE_PUBLIC_KEY?).ok()
+}
+
+/// The service's manifest lies beside the Launcher's, whatever the source.
+#[allow(dead_code)] // For the Agent.
+fn agent_manifest_url(launcher_manifest: &str, mode: &ResolvedSource) -> Result<String, String> {
+    if let ResolvedSource::Platform(origin) = mode {
+        let mut url = origin.clone();
+        url.set_path("/node/launcher/agent.json");
+        return Ok(url.to_string());
+    }
+    if let Some(base) = launcher_manifest.strip_suffix("launcher-update.json") {
+        return Ok(format!("{base}agent-update.json"));
+    }
+    Url::parse(launcher_manifest)
+        .and_then(|url| url.join("agent-update.json"))
+        .map(|url| url.to_string())
+        .map_err(|e| format!("更新地址无效: {e}"))
+}
+
+/// Download the background service's own update, if there is one newer than `current`.
+/// It runs as SYSTEM, so nothing unsigned is accepted, whatever the source.
+#[allow(dead_code)] // For the Agent.
+pub async fn fetch_agent(
+    source: &AgentSource,
+    key: &[u8; 32],
+    current: &semver::Version,
+    wanted: impl FnOnce(&semver::Version) -> Result<(), String>,
+) -> Result<Option<AgentRelease>, String> {
+    let origin = platform_origin_from_endpoint(&source.endpoint);
+    let remote_source = stored_remote_source().lock().ok().and_then(|g| g.clone());
+    let (launcher_manifest, mode) =
+        resolve_manifest_target(source.local_update_url.as_deref(), remote_source.as_ref(), origin.as_ref())?;
+    let get = |raw: String, max: usize, checksummed: bool, attempts: usize| {
+        let origin = origin.clone();
+        async move {
+            let (url, https_only) = validate_remote_url(&raw)?;
+            let client = reqwest::Client::builder()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .https_only(https_only)
+                .build()
+                .map_err(|e| e.to_string())?;
+            let token = origin.filter(|origin| same_origin(&url, origin)).map(|_| source.token.as_str());
+            download_update_bytes(&client, url.as_str(), token, max, None, checksummed, attempts).await
+        }
+    };
+
+    let manifest_url = agent_manifest_url(&launcher_manifest, &mode)?;
+    let raw = get(manifest_url.clone(), MAX_MANIFEST, false, MAX_MANIFEST_ATTEMPTS).await?;
+    let manifest: Manifest = serde_json::from_slice(&raw).map_err(|e| format!("更新清单无效: {e}"))?;
+    let version = semver::Version::parse(manifest.version.trim_start_matches('v')).map_err(|e| format!("更新版本号无效: {e}"))?;
+    if version <= *current || !version.pre.is_empty() {
+        return Ok(None);
+    }
+    if manifest.target != current_target() {
+        return Err("更新架构不匹配".into());
+    }
+    let sha = manifest.sha256.trim().to_ascii_lowercase();
+    let signature = manifest.signature.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or("更新清单缺少数字签名")?;
+    verify_payload(key, &agent_sign_payload(&version.to_string(), &manifest.target, &sha), signature)?;
+    wanted(&version)?;
+
+    let bytes = get(resolve_binary_url(&manifest_url, &manifest.url, &mode)?, MAX_DOWNLOAD, true, MAX_BINARY_ATTEMPTS).await?;
+    verify(&bytes, &sha)?;
+    verify_pe_arch(&bytes)?;
+    Ok(Some(AgentRelease { version, bytes }))
+}
+
+/// Keeps the Launcher's files from being swapped while this process is about to be stopped.
+#[allow(dead_code)] // For the Agent.
+pub async fn hold() -> Option<tokio::sync::OwnedMutexGuard<impl Sized>> {
+    match UPDATER.get() {
+        Some(updater) => Some(updater.clone().lock_owned().await),
+        None => None,
+    }
+}
+
+/// Signed apart from the Launcher's, so that one program can never be passed off as the other.
+#[allow(dead_code)] // For the Agent.
+fn agent_sign_payload(version: &str, target: &str, sha256_lower: &str) -> String {
+    format!("prism-agent-update-v1\n{version}\n{target}\n{sha256_lower}")
+}
+
 pub fn canonical_sign_payload(version: &str, target: &str, sha256_lower: &str) -> String {
     format!("prism-launcher-update-v1\n{version}\n{target}\n{sha256_lower}")
 }
@@ -885,20 +988,23 @@ pub fn verify_signature(
     sha256_lower: &str,
     sig_str: &str,
 ) -> Result<(), String> {
+    verify_payload(pubkey, &canonical_sign_payload(version, target, &sha256_lower.to_ascii_lowercase()), sig_str)
+}
+
+fn verify_payload(pubkey: &[u8; 32], payload: &str, sig_str: &str) -> Result<(), String> {
     let verifying_key = VerifyingKey::from_bytes(pubkey).map_err(|_| "更新公钥无效".to_string())?;
     let sig_bytes = decode_signature_bytes(sig_str)?;
     let signature = Signature::from_bytes(&sig_bytes);
-    let payload = canonical_sign_payload(version, target, &sha256_lower.to_ascii_lowercase());
     verifying_key
         .verify_strict(payload.as_bytes(), &signature)
         .map_err(|_| "更新数字签名校验失败".to_string())
 }
 
-pub fn parse_self_check_output(raw: &str) -> Result<SelfCheckInfo, String> {
+pub fn parse_self_check_output(raw: &str, app: &str) -> Result<SelfCheckInfo, String> {
     let info: RawSelfCheckInfo =
         serde_json::from_str(raw.trim()).map_err(|e| format!("新版自检输出无效: {e}"))?;
-    if info.app != "prism-launcher" {
-        return Err("更新程序并非 PRiSM Launcher".to_string());
+    if info.app != app {
+        return Err(format!("更新程序并非 {app}"));
     }
     if info.target != current_target() {
         return Err(format!("更新架构不匹配 ({})", info.target));
@@ -988,7 +1094,7 @@ fn wait_self_check(mut child: std::process::Child) -> Result<SelfCheckInfo, Stri
         return Err("新版自检输出过大".to_string());
     }
     let text = String::from_utf8(output).map_err(|_| "新版自检输出编码无效".to_string())?;
-    parse_self_check_output(&text)
+    parse_self_check_output(&text, LAUNCHER_APP)
 }
 
 fn quarantine_staged(staged: &Path) {
@@ -1354,6 +1460,55 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_agent_manifest_beside_the_launchers() {
+        let origin = Url::parse("https://p.example").unwrap();
+        let of = |local: Option<&str>, remote: UpdateSource| {
+            let (url, mode) = resolve_manifest_target(local, Some(&remote), Some(&origin)).unwrap();
+            agent_manifest_url(&url, &mode).unwrap()
+        };
+        let github = "https://github.com/nerimoe/PRiSM/releases/download/launcher-updates/agent-update.json";
+        assert_eq!(of(None, UpdateSource::Platform), "https://p.example/node/launcher/agent.json");
+        assert_eq!(of(None, UpdateSource::Github), github);
+        assert_eq!(of(None, UpdateSource::Mirror { prefix: "https://m.example/?u=".into() }), format!("https://m.example/?u={github}"));
+        assert_eq!(of(Some("https://cdn.example/a/latest.json"), UpdateSource::Github), "https://cdn.example/a/agent-update.json");
+    }
+
+    #[tokio::test]
+    async fn agent_updates_need_their_own_signature() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let public = key.verifying_key().to_bytes();
+        let exe = build_minimal_pe(0x8664);
+        let sha = hex::encode(Sha256::digest(&exe));
+        let sign = |payload: String| hex::encode(key.sign(payload.as_bytes()).to_bytes());
+        let (version, target) = ("9.0.0", current_target());
+        let serve = |signature: Option<String>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let manifest = json!({ "version": version, "url": "prism-agent.exe", "sha256": sha, "target": target, "signature": signature }).to_string();
+            let exe = exe.clone();
+            std::thread::spawn(move || for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let body = if request[..read].starts_with(b"GET /agent-update.json") { manifest.as_bytes() } else { &exe[..] };
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(body);
+            });
+            AgentSource { endpoint: String::new(), token: String::new(), local_update_url: Some(format!("http://{address}/latest.json")) }
+        };
+        let old = semver::Version::new(1, 0, 0);
+        let good = sign(agent_sign_payload(version, &target, &sha));
+        let release = fetch_agent(&serve(Some(good.clone())), &public, &old, |_| Ok(())).await.unwrap().unwrap();
+        assert_eq!((release.version.to_string().as_str(), release.bytes), (version, exe.clone()));
+        assert!(fetch_agent(&serve(Some(good.clone())), &public, &semver::Version::new(9, 0, 0), |_| Ok(())).await.unwrap().is_none());
+        assert!(fetch_agent(&serve(Some(good)), &public, &old, |_| Err("以后再说".into())).await.is_err());
+        // Neither unsigned nor signed as the Launcher.
+        for signature in [None, Some(sign(canonical_sign_payload(version, &target, &sha)))] {
+            assert!(fetch_agent(&serve(signature), &public, &old, |_| Ok(())).await.is_err());
+        }
+    }
+
+    #[test]
     fn verifies_ed25519_manifest_signatures() {
         let signing_key = SigningKey::from_bytes(&[7u8; 32]);
         let pubkey = signing_key.verifying_key().to_bytes();
@@ -1376,17 +1531,17 @@ mod tests {
     fn parses_self_check_output_and_rejects_invalid_candidates() {
         let target = current_target();
         let valid = json!({"app": "prism-launcher", "version": "0.3.8", "target": target}).to_string();
-        let parsed = parse_self_check_output(&valid).unwrap();
+        let parsed = parse_self_check_output(&valid, LAUNCHER_APP).unwrap();
         assert_eq!(parsed.version, semver::Version::new(0, 3, 8));
 
         let wrong_app = json!({"app": "other", "version": "0.3.8", "target": current_target()}).to_string();
-        assert!(parse_self_check_output(&wrong_app).is_err());
+        assert!(parse_self_check_output(&wrong_app, LAUNCHER_APP).is_err());
 
         let wrong_target = json!({"app": "prism-launcher", "version": "0.3.8", "target": "unknown-target"}).to_string();
-        assert!(parse_self_check_output(&wrong_target).is_err());
+        assert!(parse_self_check_output(&wrong_target, LAUNCHER_APP).is_err());
 
         let bad_ver = json!({"app": "prism-launcher", "version": "nope", "target": current_target()}).to_string();
-        assert!(parse_self_check_output(&bad_ver).is_err());
+        assert!(parse_self_check_output(&bad_ver, LAUNCHER_APP).is_err());
 
         let dir = std::env::temp_dir().join(format!("prism-probe-bad-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

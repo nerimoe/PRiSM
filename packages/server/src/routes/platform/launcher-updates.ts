@@ -67,13 +67,13 @@ function publicOrigin(c: Context<AppBindings>): string {
   return url.origin;
 }
 
-async function requireLauncherNode(c: Context<AppBindings>): Promise<boolean> {
+async function requireMachineNode(c: Context<AppBindings>): Promise<boolean> {
   const token = c.req.header("Authorization")?.match(/^Bearer\s+(.+)$/)?.[1]?.trim();
   if (!token) return false;
   const tokenHash = await sha256Hex(token);
   try {
     const row = await c.env.DB.prepare(
-      `SELECT id FROM shop_nodes WHERE credential_hash = ? AND enabled = 1 AND kind = 'launcher'`,
+      `SELECT id FROM shop_nodes WHERE credential_hash = ? AND enabled = 1 AND kind IN ('launcher', 'agent')`,
     )
       .bind(tokenHash)
       .first<{ id: string }>();
@@ -118,23 +118,26 @@ export function copyBinaryHeaders(source: Headers, status: number): Headers {
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 /**
- * Authenticated edge-node update relay for PRiSM Launcher.
+ * Authenticated edge-node update relay for PRiSM Launcher and the Agent beside it.
  *
  * Machines in restricted network environments already maintain an active
  * connection to the PRiSM platform, so relaying the official release manifest
  * and executable through `/node/launcher/*` lets updates work out of the box
- * while restricting bandwidth to valid launcher node credentials.
+ * while restricting bandwidth to valid launcher and agent node credentials.
  */
 export function createLauncherUpdatesRouter(fetchImpl: FetchLike = fetch): Hono<AppBindings> {
   const router = new Hono<AppBindings>();
 
-  router.get("/update.json", async (c) => {
-    if (!await requireLauncherNode(c)) {
+  for (const [route, file, exe] of [
+    ["/update.json", "launcher-update.json", "prism-launcher.exe"],
+    ["/agent.json", "agent-update.json", "prism-agent.exe"],
+  ] as const) router.get(route, async (c) => {
+    if (!await requireMachineNode(c)) {
       return c.json({ error: "unauthorized" }, 401);
     }
     const repo = resolveRepo(c.env);
     const upstreamUrl = applyMirrorPrefix(
-      `https://github.com/${repo}/releases/download/launcher-updates/launcher-update.json`,
+      `https://github.com/${repo}/releases/download/launcher-updates/${file}`,
       c.env.LAUNCHER_UPDATE_MIRROR_PREFIX,
     );
     const cache = defaultCache();
@@ -184,7 +187,7 @@ export function createLauncherUpdatesRouter(fetchImpl: FetchLike = fetch): Hono<
     return c.json(
       {
         version: manifest.version,
-        url: `${origin}/node/launcher/download/${manifest.version}/prism-launcher.exe`,
+        url: `${origin}/node/launcher/download/${manifest.version}/${exe}`,
         sha256: manifest.sha256,
         target: manifest.target,
         ...(manifest.signature ? { signature: manifest.signature } : {}),
@@ -194,8 +197,8 @@ export function createLauncherUpdatesRouter(fetchImpl: FetchLike = fetch): Hono<
     );
   });
 
-  router.get("/download/:version/prism-launcher.exe", async (c) => {
-    if (!await requireLauncherNode(c)) {
+  for (const exe of ["prism-launcher.exe", "prism-agent.exe"]) router.get(`/download/:version/${exe}`, async (c) => {
+    if (!await requireMachineNode(c)) {
       return c.json({ error: "unauthorized" }, 401);
     }
     const version = c.req.param("version")?.trim() ?? "";
@@ -204,7 +207,7 @@ export function createLauncherUpdatesRouter(fetchImpl: FetchLike = fetch): Hono<
     }
     const repo = resolveRepo(c.env);
     const upstreamUrl = applyMirrorPrefix(
-      `https://github.com/${repo}/releases/download/launcher-v${version}/prism-launcher.exe`,
+      `https://github.com/${repo}/releases/download/launcher-v${version}/${exe}`,
       c.env.LAUNCHER_UPDATE_MIRROR_PREFIX,
     );
 

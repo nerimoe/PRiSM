@@ -1,5 +1,5 @@
 use crate::admin::{
-    LAUNCHER_EXE, Layout, Res, SERVICE_NAME, ask_passphrase, manager, prompt, run_tool, stop_service,
+    LAUNCHER_EXE, Layout, Res, SERVICE_NAME, ask_passphrase, cancel_update, manager, prompt, run_tool, stop_service,
 };
 use crate::config::{self, AgentConfig};
 use crate::ws::resolve_endpoint;
@@ -289,6 +289,7 @@ fn install_kiosk(layout: &Layout, options: Options, url: String, known: Option<A
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START | ServiceAccess::CHANGE_CONFIG;
     let existing = manager.open_service(SERVICE_NAME, access).ok();
     if let Some(service) = &existing {
+        cancel_update(layout)?;
         stop_service(service)?;
     }
     let data = layout.agent_data();

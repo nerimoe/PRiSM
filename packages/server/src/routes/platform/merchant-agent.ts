@@ -115,6 +115,9 @@ const agentCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("kiosk.blocked") }),
   z.object({ action: z.literal("kiosk.accounts") }),
   z.object({ action: z.literal("quiet.get") }),
+  /** The service's own version: how its updates went, and looking for one now. */
+  z.object({ action: z.literal("self.get") }),
+  z.object({ action: z.literal("self.update") }),
   /** Which of Windows' own dialogs stay away; the Agent knows the list and what was set before. */
   z.object({
     action: z.literal("quiet.set"),

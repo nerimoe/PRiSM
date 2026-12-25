@@ -5,6 +5,7 @@ import { useI18n } from "../../../i18n";
 import { isAllowed } from "../kiosk-programs";
 import { gamesOf } from "./items";
 import { QuietSection } from "./QuietSection";
+import { ServiceSection } from "./ServiceSection";
 import { Confirm, Notice, PaneTitle, Row, Section, TaskResult, field, plainButton, primaryButton, quietButton } from "./ui";
 import type { PaneContext } from "./use-actions";
 import type { Kiosk } from "./use-kiosk";
@@ -142,19 +143,7 @@ export function KioskPane({ context, kiosk, onInstall }: {
 
       {status?.online && <QuietSection machineId={device.id} disabled={off} />}
 
-      {status?.provisioned && (
-        <Section title="管理服务">
-          <Row label={t("后台服务")} note={status.version ? `v${status.version}` : undefined}>
-            <button type="button" className={plainButton} disabled={off} onClick={() => onInstall("choose")}>{t("重新安装")}</button>
-            <Confirm className={quietButton} label={t("停用")} disabled={off} question={t("平台将不再管理这台机台的 kiosk，机台上的服务要另外卸载。")} confirm="停用"
-              onConfirm={() => void kiosk.run("remove", async () => {
-                await Api.agentRemove(device.id);
-                kiosk.setKiosk(null);
-                kiosk.setStatus({ provisioned: false, online: false, version: null });
-              })} />
-          </Row>
-        </Section>
-      )}
+      {status?.provisioned && <ServiceSection machineId={device.id} kiosk={kiosk} disabled={off} onInstall={() => onInstall("choose")} />}
     </div>
   );
 }

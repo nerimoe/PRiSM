@@ -472,6 +472,18 @@ export type KioskState = {
   launcherMoved: boolean;
 };
 
+/** How the background service keeps itself up to date (0.3.17 on). */
+export type AgentSelf = {
+  version: string;
+  /** Without the key built in, it cannot check updates of itself. */
+  supported: boolean;
+  auto: boolean;
+  updating: string | null;
+  updatedFrom: string | null;
+  updatedAt: number | null;
+  failure: { version: string; reason: string; at: number; count: number } | null;
+};
+
 /** Windows' own dialogs on the machine, one switch each, with what was changed for it. */
 export type QuietState = {
   items: Array<{
@@ -499,6 +511,8 @@ export type AgentCommandInput =
   | { action: "kiosk.restore" }
   | { action: "kiosk.blocked" }
   | { action: "kiosk.accounts" }
+  | { action: "self.get" }
+  | { action: "self.update" }
   | { action: "quiet.get" }
   | { action: "quiet.set"; items: Record<string, boolean> }
   | { action: "kiosk.relocate"; revision: string }
