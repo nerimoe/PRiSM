@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -100,6 +100,27 @@ const withPrice = (config: any, yuan: number) => ({
   ...config,
   provider: { ...config.provider, rules: config.provider.rules.map((rule: any) => ({ ...rule, pricing: { ...rule.pricing, unitPrice: yuan } })) },
 });
+const withMonthlyTier = (config: any, price: number) => ({
+  ...config,
+  provider: { ...config.provider, identityTiers: [{
+    id: "monthly", name: "Monthly", identityGroupIds: ["monthly"],
+    rules: withPrice(config, price).provider.rules,
+  }] },
+});
+function seedMonthlyGroup(sqlite: Database) {
+  sqlite.run("INSERT INTO identity_groups(shop_id,id,name,assets_json,created_at,updated_at) VALUES ('shop','monthly','Monthly','[]',?,?)", [NOW, NOW]);
+}
+function failIdentityGroupReads(env: Env) {
+  const prepare = env.DB.prepare.bind(env.DB);
+  return spyOn(env.DB, "prepare").mockImplementation((sql) => {
+    const statement = prepare(sql);
+    if (!sql.includes("FROM identity_groups")) return statement;
+    return { bind: (...values) => ({
+      ...statement.bind(...values),
+      async all() { throw new Error("D1_ERROR: query timed out"); },
+    }) };
+  });
+}
 const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString();
 
 describe("price list history", () => {
@@ -133,6 +154,215 @@ describe("price list history", () => {
       expect(items).toContainEqual({ kind: "binding-changed", target: "group", targetId: "music", from: "base", to: "night" });
       expect(body.names.groups.music).toBe("音游区");
     } finally { sqlite.close(); }
+  });
+
+  it.each(["start", "end"] as const)("rejects an array in tier timeRange.%s on edit and schedule", async (field) => {
+    const { sqlite, call, editable } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const config = withMonthlyTier(await editable("base"), 6);
+      config.provider.identityTiers[0].rules[0].timeRange[field] = ["00:00"];
+      const invalid = { status: 400, body: { error: { code: "INVALID_PRICING_TIER_RULES" } } };
+      expect(await call("PATCH", `${BASE}/base`, config)).toMatchObject(invalid);
+      expect(await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [config] })).toMatchObject(invalid);
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+    } finally { sqlite.close(); }
+  });
+
+  async function dueTierChange({ sqlite, call, editable, timePasses, told }: Awaited<ReturnType<typeof fixture>>) {
+    seedMonthlyGroup(sqlite);
+    const plans = [withMonthlyTier(await editable("base"), 6)];
+    const { body } = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans });
+    expect(body.status).toBe("pending");
+    told();
+    timePasses();
+    return body.id as string;
+  }
+
+  it.each(["entry", "sweep"])("retries a due tier change after an identity group read times out during %s", async (trigger) => {
+    const shop = await fixture();
+    const { sqlite, env, enter, activePlan, editable, told } = shop;
+    try {
+      const id = await dueTierChange(shop);
+      const status = () => sqlite.query("SELECT status, error_code FROM pricing_changes WHERE id=?").get(id);
+      const outage = failIdentityGroupReads(env);
+      try {
+        if (trigger === "entry") expect((await enter()).status).toBe(500);
+        else await applyAllDuePricingChanges(env);
+      } finally { outage.mockRestore(); }
+      expect(status()).toEqual({ status: "pending", error_code: null });
+      expect(activePlan()).toBeNull();
+      expect(told()).toEqual([]);
+
+      if (trigger === "entry") await applyAllDuePricingChanges(env);
+      expect((await enter()).status).toBe(200);
+      expect(status()).toEqual({ status: "applied", error_code: null });
+      expect((await editable("base")).provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+      expect(told().map(event => event.name)).toEqual(["pricing_change.applied"]);
+    } finally { sqlite.close(); }
+  });
+
+  it.each(["missing group", "invalid rules"])("fails a due tier change once and allows entry for %s", async (problem) => {
+    const shop = await fixture();
+    const { sqlite, enter, editable } = shop;
+    try {
+      const id = await dueTierChange(shop);
+      if (problem === "missing group") {
+        sqlite.run("UPDATE identity_groups SET id='retired' WHERE id='monthly'");
+      } else {
+        const broken = { rules: [], identityTiers: [{ id: "monthly", identityGroupIds: ["monthly"], rules: null }] };
+        sqlite.run("UPDATE pricing_changes SET target_json=json_set(target_json,'$.configs[0].provider_json',?) WHERE id=?",
+          [JSON.stringify(broken), id]);
+      }
+      expect((await enter()).status).toBe(200);
+      expect(sqlite.query("SELECT status, error_code FROM pricing_changes WHERE id=?").get(id)).toEqual({
+        status: "failed", error_code: problem === "missing group" ? "IDENTITY_GROUP_NOT_FOUND" : "PRICING_CHANGE_INVALID",
+      });
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+    } finally { sqlite.close(); }
+  });
+
+  it("preserves tier prices through a scheduled change, history and restore", async () => {
+    const { sqlite, call, editable, timePasses } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const base = await editable("base");
+      const schedule = await call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [withMonthlyTier(base, 6)] });
+      expect(schedule.status).toBe(201);
+      expect((await editable("base")).provider.identityTiers).toBeUndefined();
+      const blocked = await call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/monthly");
+      expect(blocked.body.error.code).toBe("IDENTITY_GROUP_IN_USE");
+      timePasses();
+      const history = await call("GET", `${BASE}/changes`);
+      const earlier = history.body.applied.find((entry: { id: string }) => entry.id === schedule.body.id);
+      expect(earlier.items).toContainEqual({ kind: "tiers-changed", planId: "base", name: base.name });
+      expect((await editable("base")).provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+      expect((await call("PATCH", `${BASE}/base`, withMonthlyTier(base, 4))).status).toBe(200);
+      const changed = await call("GET", `${BASE}/changes`);
+      expect(changed.body.applied[0].items).toContainEqual({ kind: "tiers-changed", planId: "base", name: base.name });
+      const draft = await call("GET", `${BASE}/changes/${schedule.body.id}/restore-draft`);
+      const restored = await call("POST", `${BASE}/changes`, {
+        effectiveAt: null, plans: draft.body.snapshot.configs, bindings: draft.body.snapshot.bindings,
+        restoredFrom: schedule.body.id,
+      });
+      expect(restored.body.status).toBe("applied");
+      expect((await editable("base")).provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+    } finally { sqlite.close(); }
+  });
+
+  it("retains omitted tiers when publishing a default rate and clears an explicitly empty tier list", async () => {
+    const { sqlite, call, editable } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const cached = await editable("base");
+      const tiered = withMonthlyTier(cached, 6);
+      expect((await call("PATCH", `${BASE}/base`, tiered)).status).toBe(200);
+
+      const published = await call("POST", `${BASE}/changes`, { effectiveAt: null, plans: [withPrice(cached, 15)] });
+      expect(published.body.status).toBe("applied");
+      const { provider } = await editable("base");
+      expect(provider.rules[0].pricing.unitPrice).toBe(15);
+      expect(provider.identityTiers).toEqual(tiered.provider.identityTiers);
+
+      const cleared = await call("POST", `${BASE}/changes`, {
+        effectiveAt: null, plans: [{ ...cached, provider: { ...provider, identityTiers: [] } }],
+      });
+      expect(cleared.body.status).toBe("applied");
+      expect((await editable("base")).provider.identityTiers ?? []).toEqual([]);
+    } finally { sqlite.close(); }
+  });
+
+  it("inherits omitted tiers from the effective price list or the saved target being edited", async () => {
+    const { sqlite, call, editable } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      const cached = await editable("base");
+      const earlier = await call("POST", `${BASE}/changes`, {
+        effectiveAt: inAnHour(), plans: [withMonthlyTier(cached, 6)],
+      });
+      expect(earlier.body.status).toBe("pending");
+
+      const laterAt = new Date(Date.now() + 7_200_000).toISOString();
+      const later = await call("POST", `${BASE}/changes`, { effectiveAt: laterAt, plans: [withPrice(cached, 15)] });
+      expect(later.body.status).toBe("pending");
+      const laterPath = `${BASE}/changes/${later.body.id}`;
+      const savedProvider = async () => (
+        (await call("GET", laterPath)).body.snapshot.configs.find((config: any) => config.id === "base").provider
+      );
+      expect((await savedProvider()).identityTiers[0].rules[0].pricing.unitPrice).toBe(6);
+
+      expect((await call("PATCH", laterPath, {
+        effectiveAt: laterAt, plans: [withMonthlyTier(withPrice(cached, 15), 4)],
+      })).status).toBe(200);
+      expect((await call("PATCH", laterPath, { effectiveAt: laterAt, plans: [withPrice(cached, 16)] })).status).toBe(200);
+      const provider = await savedProvider();
+      expect(provider.rules[0].pricing.unitPrice).toBe(16);
+      expect(provider.identityTiers[0].rules[0].pricing.unitPrice).toBe(4);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    ["direct", "delete"],
+    ["direct", "save"],
+    ["scheduled", "delete"],
+    ["scheduled", "save"],
+  ] as const)("keeps tier references valid for a %s edit when %s commits first", async (mode, first) => {
+    const { sqlite, env, call, editable } = await fixture();
+    seedMonthlyGroup(sqlite);
+    const tiered = withMonthlyTier(await editable("base"), 6);
+    const deleteGroup = () => call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/monthly");
+    const save = () => mode === "direct"
+      ? call("PATCH", `${BASE}/base`, tiered)
+      : call("POST", `${BASE}/changes`, { effectiveAt: inAnHour(), plans: [tiered] });
+    let reachedWrite!: () => void;
+    let resumeWrite!: () => void;
+    const atWrite = new Promise<void>((resolve) => { reachedWrite = resolve; });
+    const resume = new Promise<void>((resolve) => { resumeWrite = resolve; });
+    const pausedSql = first === "save" ? "DELETE FROM identity_groups" : mode === "direct"
+      ? "UPDATE pricing_configs" : "INSERT INTO pricing_changes";
+    const writesToPause = new WeakSet<object>();
+    const prepare = env.DB.prepare.bind(env.DB);
+    const trackWrites = spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (!sql.startsWith(pausedSql)) return statement;
+      return { ...statement, bind(...values) {
+        const bound = statement.bind(...values);
+        writesToPause.add(bound);
+        return bound;
+      } };
+    });
+    const batch = env.DB.batch.bind(env.DB);
+    const pause = spyOn(env.DB, "batch").mockImplementation(async (statements) => {
+      if (statements.some((statement) => writesToPause.has(statement))) {
+        reachedWrite();
+        await resume;
+      }
+      return batch(statements);
+    });
+    const waiting = first === "save" ? deleteGroup() : save();
+    try {
+      // Both requests pass their preflight reads before the paused write attempts to commit.
+      await Promise.race([atWrite, waiting.then(() => { throw new Error("Expected the request to reach its write batch"); })]);
+      const winner = await (first === "save" ? save() : deleteGroup());
+      expect(winner.status).toBe(first === "save" && mode === "scheduled" ? 201 : 200);
+      resumeWrite();
+      const rejected = await waiting;
+      expect(rejected.status).toBe(first === "save" ? 409 : 400);
+      expect(rejected.body.error.code).toBe(first === "save" ? "IDENTITY_GROUP_IN_USE" : "IDENTITY_GROUP_NOT_FOUND");
+
+      expect(sqlite.query("SELECT id FROM identity_groups WHERE shop_id='shop'").all())
+        .toEqual(first === "save" ? [{ id: "monthly" }] : []);
+      expect((await editable("base")).provider.identityTiers ?? [])
+        .toEqual(first === "save" && mode === "direct" ? tiered.provider.identityTiers : []);
+      expect(sqlite.query("SELECT 1 FROM pricing_changes WHERE shop_id='shop' AND status='pending'").all())
+        .toHaveLength(first === "save" && mode === "scheduled" ? 1 : 0);
+    } finally {
+      resumeWrite();
+      await waiting;
+      pause.mockRestore();
+      trackWrites.mockRestore();
+      sqlite.close();
+    }
   });
 
   it("refuses to give a period an absolute start and end", async () => {
@@ -303,6 +533,32 @@ describe("scheduled price changes", () => {
     } finally { sqlite.close(); }
   });
 
+  it("keeps a resource group on its new plan when identity group reads time out during a direct edit", async () => {
+    const { sqlite, env, call, enter, activePlan, editable, timePasses } = await fixture();
+    try {
+      seedMonthlyGroup(sqlite);
+      expect((await call("PATCH", `${BASE}/base`, withMonthlyTier(await editable("base"), 6))).status).toBe(200);
+      const scheduled = await call("POST", `${BASE}/changes`, {
+        effectiveAt: inAnHour(), plans: [withPrice(await editable("night"), 10)],
+      });
+      expect(scheduled.body.status).toBe("pending");
+
+      const outage = failIdentityGroupReads(env);
+      try {
+        const edit = await call("PATCH", "/api/v1/merchant/resource-groups/music", { shopId: "shop", defaultPricingConfigId: "night" });
+        expect(edit.status).toBe(200);
+        expect(edit.body.resourceGroup.defaultPricingConfigId).toBe("night");
+      } finally { outage.mockRestore(); }
+
+      const future = await call("GET", `${BASE}/changes/${scheduled.body.id}`);
+      expect(future.body.snapshot.bindings.groups.music).toBe("night");
+      timePasses();
+      expect((await enter()).status).toBe(200);
+      expect(activePlan()).toBe("night");
+      expect((await editable("night")).provider.rules[0].pricing.unitPrice).toBe(10);
+    } finally { sqlite.close(); }
+  });
+
   it("carries a direct edit into a schedule that left the plan alone, and reports one that changes it", async () => {
     const { sqlite, call, editable, timePasses } = await fixture();
     try {
@@ -386,12 +642,13 @@ describe("scheduled price changes", () => {
     } finally { sqlite.close(); }
   });
 
-  it("restores an earlier price list", async () => {
+  it("restores an earlier price list without inheriting tiers from the current plan", async () => {
     const { sqlite, call, editable } = await fixture();
     try {
       await call("PATCH", `${BASE}/base`, withPrice(await editable("base"), 30));
       sqlite.run("UPDATE pricing_changes SET applied_at='2000-01-01T00:00:00.000Z'");
-      await call("PATCH", `${BASE}/base`, withPrice(await editable("base"), 40));
+      seedMonthlyGroup(sqlite);
+      expect((await call("PATCH", `${BASE}/base`, withMonthlyTier(withPrice(await editable("base"), 40), 6))).status).toBe(200);
       const { body } = await call("GET", `${BASE}/changes`);
       const earlier = body.applied.find((entry: any) => entry.items.some((item: any) =>
         item.kind === "period-changed" && item.fields.some((field: any) => field.to === 30)));
@@ -402,7 +659,9 @@ describe("scheduled price changes", () => {
         effectiveAt: null, plans: [restoredBase], bindings: draft.body.snapshot.bindings, restoredFrom: earlier.id,
       });
       expect(applied.body.status).toBe("applied");
-      expect((await editable("base")).provider.rules[0].pricing.unitPrice).toBe(30);
+      const { provider } = await editable("base");
+      expect(provider.rules[0].pricing.unitPrice).toBe(30);
+      expect(provider.identityTiers).toBeUndefined();
       const after = await call("GET", `${BASE}/changes`);
       expect(after.body.applied[0]).toMatchObject({ source: "restore", restoredFrom: earlier.id });
     } finally { sqlite.close(); }
@@ -486,4 +745,6 @@ describe("scheduled price changes", () => {
       expect((await editable("base")).provider.rules[0].pricing.unitPrice).toBe(12);
     } finally { sqlite.close(); }
   });
+
+
 });

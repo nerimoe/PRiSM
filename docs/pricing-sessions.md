@@ -10,6 +10,22 @@
 - 已结账的历史多方案 Session（线上只有导入遗留与短暂误配，共二十余条）保持原样，没有 `pricingConfigId`。
 - 迁移 `0039_session_single_plan.sql` 建立部分唯一索引 `idx_sessions_active_plan`：同一店铺、同一玩家、同一方案最多一条 active Session。迁移带守卫：只要还有 active 或未付款的多方案 Session，迁移就中止，不会悄悄把它归到其中一个方案。
 
+### 方案内身份档位与开场确认
+
+按时方案可在 `provider.identityTiers` 中声明有序档位。每档有方案内唯一的 `id`、可选显示名称 `name`、匹配的 `identityGroupIds` 和该档完整的时段 `rules`。例如，街机区的默认规则每小时 20 元，月卡档每小时 12 元，员工档每小时 0 元。三个价格共用街机区的方案编号。
+
+核心函数 `selectPricingTierId` 接受玩家当前的身份组，返回第一条命中任一身份组的档位编号。缺少档位配置或没有命中时返回 `null`。`resolveEffectivePricing` 只返回指定方案版本和档位对应的规则，`null` 对应该版本的默认规则，指定编号在该版本中缺失会报错。零元档使用单价为零的时段规则。
+
+预览和确认使用同一个开场编排器。玩家有多个有效身份时，按该计时方案中的顺序匹配。主方案和新开的依赖方案各自决定档位，营业时段也以所选档位为准。确认时重新匹配，档位或对应方案版本变化会返回 `409 PRICING_STATE_REVISION_MISMATCH`，玩家需查看新价格后再次确认。普通价和零元档都可以开场。
+
+新开按时方案时，确认凭据 `revision` 还包含该玩家计费版本中所有启用且未归档的跨方案封顶（`time.cap`）版本，包括稍后才进入计费时段的封顶。增删、启停封顶或变更金额、时段后，旧报价确认会收到 `409 PRICING_STATE_REVISION_MISMATCH`，需要查看新报价并重新确认。修改无关的计费方案不会使报价失效。尚未结账的玩家加开方案时沿用已锁定的发布版本。
+
+新开的分档场次在 `metadata.pricingTierId` 记录档位编号，命中普通价时写入 `null`。所有有版本的新开方案（包括没有档位的依赖方案）都在 `metadata.pricingTierVersionId` 记录版本编号。如果调价与开场同时发生，绑定时发现版本已改变，本次写入整笔回滚。已有会话继续使用开场记录，包括复用其他资源已开启的同方案会话。旧会话没有档位记录时按普通价展示。
+
+商户可以在「计费 → 编辑按时计费方案 → 计费档位」中新增、调整顺序、删除身份档位，或切回普通价编辑默认时段。每个档位可以选择多个身份组。选中的档位使用自己的整套时段，时段有空档时该空档不计费。员工和扫码预览显示选中的档位。
+
+服务端结账、浏览器本地账单和 Live Activity 都按锁定版本与档位取规则。浏览器计费快照只附带未结账场次选中的身份档位规则，省略身份组匹配条件。Live Activity 的下一次计费、营业时段和时段名称也使用该档。一个方案的各档分别累计方案内时段封顶，跨方案封顶继续汇总所有档位在内的实际计时费用。零元档正常建立会话、记录时长并按零元结算。
+
 ## 2. 方案关系
 
 关系只能声明在 `time.priority` 方案上，也只能指向按时计费方案；固定收费方案可以单独开始，但不参与依赖与冲突（`PRICING_RELATION_UNSUPPORTED_TARGET`）。关系存放在方案 `provider_json` 的 `relations` 字段里，因此由现有版本触发器一起进入不可变版本，未结账的玩家始终按锁定版本里的关系编排。没有关系的方案不写这个字段，保存时存储字节不变，不会凭空产生新版本。
@@ -40,7 +56,7 @@ deactivate({ playerId, pricingConfigId, expectedRevision?, at? })
 - 规划是纯函数（`packages/core/src/session-transition.ts`、`pricing-relations.ts`）。写入前先检查结束后的活跃集合满足关系，不满足就不写。
 - 一次转换的全部变化使用同一时间点：被结束的 `endedAt = T`，新开始的 `startedAt = T`，被保留的方案不受影响。结束只改 `status` 与 `endedAt`，`paymentStatus` 保持 `unpaid`。
 - 重复开始已在计费的方案返回原 Session，`changed: false`，不写数据库。
-- `preview*` 不写任何数据。`expectedRevision` 是活跃集合的指纹，与提交时不一致返回 `409 PRICING_STATE_REVISION_MISMATCH`。
+- `preview*` 不写任何数据。确认时用 `expectedRevision` 核对活跃场次，开场还会核对新开方案的版本、身份档位和适用的跨方案封顶版本。若报价已变，服务端返回 `409 PRICING_STATE_REVISION_MISMATCH`，扫码页通过玩家提示的 `refresh` 动作展示最新报价，供玩家重新确认。
 - 目标已在计费、但活跃集合违反关系（例如计费途中新增了互斥）时，普通重复开始返回 `PRICING_STATE_INCONSISTENT`；带着预览的 `expectedRevision` 确认才会执行修复。
 - 计划外的时段（方案规则此刻不计费）返回 `PLAYER_SESSION_OUTSIDE_BILLABLE_TIME`。
 

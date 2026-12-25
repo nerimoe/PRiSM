@@ -99,6 +99,7 @@ const PLAYER_NOTICES: Record<string, Entry> = {
   INSUFFICIENT_BALANCE: { display: "dialog", title: t("余额不足", "Insufficient balance"), body: t("余额不足，请充值后再结账，计费会继续", "Not enough balance. Top up and check out again; billing continues."), level: "error" },
   PLAYER_HAS_NO_UNSETTLED_SESSIONS: { presentation: "toast", flow: "refresh", body: t("没有需要结账的场次", "Nothing to check out."), level: "info", display: "inline" },
   ACTIVE_SESSION_NOT_FOUND: { presentation: "toast", flow: "refresh", body: t("没有进行中的场次", "No visit in progress."), level: "info", display: "inline" },
+  PRICING_STATE_REVISION_MISMATCH: { presentation: "toast", flow: "refresh", body: t("计费信息已变化，请查看最新价格后重新确认。", "Pricing has changed. Review the updated price and confirm again."), level: "info", display: "inline" },
   SESSION_NOT_ACTIVE: { presentation: "toast", flow: "refresh", body: t("这个场次已经结束", "This visit has ended."), level: "info", display: "inline" },
   // Why a scanned device cannot bill now: shown in place of its pricing rules. Each is the shop's to fix.
   PRICING_PLAN_NOT_FOUND: { presentation: "status", body: t("暂时无法开始计费，请联系店员", "Billing cannot start right now. Please ask the staff."), level: "error", display: "inline" },
