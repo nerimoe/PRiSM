@@ -22,6 +22,7 @@ import { rateLimitMiddleware } from "../middleware/rate-limit.js";
 import { clientIp, jsonError } from "../http.js";
 import { registerShopReadTools } from "./mcp-tools.js";
 import { registerShopWriteTools } from "./mcp-write-tools.js";
+import { registerShopMachineTools } from "./mcp-machine-tools.js";
 import {
   listAccessibleShopsForUser,
   parseStoredShopIds,
@@ -114,6 +115,7 @@ export function createShopMcpServer(
   );
 
   registerShopReadTools(server, shopContext, c, familyId, permissions);
+  registerShopMachineTools(server, c, shopContext, permissions);
   if (hasWritePermission(permissions)) {
     registerShopWriteTools(server, c, shopContext, permissions);
   }
