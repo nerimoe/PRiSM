@@ -4,6 +4,7 @@ import {
   deviceActionMessage,
   deviceStatesMessage,
   errorReply,
+  receiptMarkdown,
   receiptMessage,
   settledAsPreview,
   walletAdjustedMessage,
@@ -46,6 +47,35 @@ describe("what a bot says for a bill", () => {
     };
     expect(text(receiptMessage(settledAsPreview(settled), { title: "✅ 退场成功 · 结算账单", preview: false, currency: "猫粮", who, timeZone: "Asia/Shanghai" })))
       .toBe("✅ 退场成功 · 结算账单\n玩家：Tester（onebot:123456）\n⏰ 游玩时间：15:28–20:42（UTC+08:00）\n\n🎵 音乐游戏\n游玩时段：15:28-20:42\n游玩时长：5小时14分钟｜计价：66猫粮\n\n🀄️ 麻将\n游玩时段：19:25-20:19\n游玩时长：54分钟｜计价：3猫粮\n\n封顶：\n- 07-10 日间：81 → 42猫粮（上限69，已计27）\n- 07-11 夜间：30 → 25猫粮（上限79，已计54）\n\n计费总价：67猫粮\n扣款后余额：185猫粮");
+  });
+
+  it("lays a bill out as Markdown without a heading, for a card that titles itself", () => {
+    const bill = {
+      settlementPreview: { playerId: "player-1", subtotal: 64, total: 48 },
+      sessionPreviews: [{ label: "标准区间", startedAt: "2026-12-26T07:21:00.000Z", endedAt: "2026-12-26T14:57:00.000Z", status: "closed", total: 64, adjustments: [] }],
+      checkoutAdjustments: [],
+      pricingCapAdjustments: [{ id: "time-cap:day", amount: -16 }],
+      globalCapWindows: [{ ruleLabel: "日间", windowStartedAt: "2026-12-26T02:00:00.000Z", currentAmount: 56, amountApplied: 40, priceCap: 40, paidBefore: 0 }],
+      wallet: { balanceBefore: 50, balanceAfter: 2 },
+    };
+    const options = { preview: false, currency: "月饼", who: { player: who.player }, timeZone: "Asia/Shanghai" };
+    const body = [
+      "玩家：Tester",
+      // What was paid leads, beside the price before the cap; one session's hours are said once, in its own line.
+      "本次实付：**`48 月饼`**（原价 `64 月饼`）",
+      "",
+      "**计费明细**",
+      "- **标准区间** · `15:21–22:57`（7小时36分钟）· **`64 月饼`**",
+      "",
+      "**封顶优惠**",
+      "- 12-26 日间：`56` → **`40 月饼`**（上限 40）",
+      "",
+      "**余额变动**",
+      "- 扣款前余额：`50 月饼`",
+      "- 扣款后余额：**`2 月饼`**",
+    ].join("\n");
+    expect(text(receiptMarkdown(bill, options))).toBe(body);
+    expect(text(receiptMarkdown(bill, { ...options, title: "退场成功" }))).toBe(`### ✅ 退场成功\n${body}`);
   });
 
   it("says when nothing was charged", () => {

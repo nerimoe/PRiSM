@@ -32,7 +32,7 @@ import {
 } from "@prism/core";
 import { resolveEffectLabelContext } from "./effect-context.js";
 import { announce, eventPlayer } from "../resources/shop-events.js";
-import { receiptMessage } from "../resources/bot-replies.js";
+import { receiptMarkdown, receiptMessage } from "../resources/bot-replies.js";
 import { shopCurrencyName } from "../resources/bot.js";
 import { capabilities } from "../resources/capabilities/catalog.js";
 import type { IdleSignal } from "../resources/capabilities/idle-power.js";
@@ -132,6 +132,21 @@ function paymentLines(payments: unknown): string {
   ].join(" · ")}\n`).join("");
 }
 
+/**
+ * The same transfers for a Markdown card. A phone shows about one transfer's amount, platform and
+ * time on a line. The order number fills most of a line by itself (32 digits for WeChat), so it goes
+ * under them bare: any label or code styling beside it wraps it onto a third line.
+ */
+function paymentMarkdown(payments: unknown): string {
+  const list = Array.isArray(payments) ? payments as Array<Record<string, unknown>> : [];
+  if (!list.length) return "";
+  return `\n\n**付款记录**（${list.length} 笔，各附交易单号）\n${list.map((payment) => `- ${[
+    ...(typeof payment.amountCents === "number" ? [`**\`${payment.amountCents / 100} 元\`**`] : []),
+    payment.platform === "wechat" ? "微信" : payment.platform === "alipay" ? "支付宝" : "平台未识别",
+    typeof payment.paymentTime === "string" ? payment.paymentTime.replace("T", " ") : "时间未识别",
+  ].join(" · ")}\n  · ${payment.orderNumber ?? "交易单号未识别"}`).join("\n")}`;
+}
+
 async function shopWords(context: EventContext): Promise<{ currency: string; timeZone: string }> {
   const [currency, row] = await Promise.all([
     shopCurrencyName(context.db, context.shopId),
@@ -192,15 +207,25 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         via: event.via?.channel ?? null,
         effects: describedEffects,
       });
+      // A bill is many lines: a bot that draws Markdown cards is given it laid out as one.
+      const markdownValues: Record<string, BotMessage> = {};
       if (key === "gift.purchased" || key === "gift.purchase.refused") {
         const bought = key === "gift.purchased";
         const proofsId = bought ? payload.orderId : payload.proofsId;
+        // The event names its receipts, which are too big to be kept in it.
+        const proofs = typeof proofsId === "string" ? await readGiftOrderProofs(context.db, context.shopId, proofsId) : [];
+        const price = `${Number(payload.price) / 100} 元`;
         values.bill = [
           ...botMessage(bought ? "充值购买（已发放）\n" : `⛔ 充值购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
-            `\n项目：${payload.presentName}\n金额：${Number(payload.price) / 100} 元\n${bought ? `订单：${payload.orderId}\n` : ""}${paymentLines(payload.payments)}`),
-          // The event names its receipts, which are too big to be kept in it.
-          ...(typeof proofsId === "string" ? await readGiftOrderProofs(context.db, context.shopId, proofsId) : []).map((image) => ({ image })),
+            `\n项目：${payload.presentName}\n金额：${price}\n${bought ? `订单：${payload.orderId}\n` : ""}${paymentLines(payload.payments)}`),
+          ...proofs.map((image) => ({ image })),
         ];
+        markdownValues.bill = botMessage(
+          bought ? "" : `原因：**${values.reason ?? ""}**\n`,
+          ...(who ? ["玩家：", who, "\n"] : []),
+          `项目：${payload.presentName}\n金额：**\`${price}\`** · ${bought ? "已发放" : "未发放"}`
+            + `${bought ? `\n订单：${payload.orderId}` : ""}${paymentMarkdown(payload.payments)}`,
+        );
       }
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.
@@ -215,6 +240,12 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
           : key === "checkout.settled"
             ? botMessage("🧾 ", ...(who ? [who] : [anonymousActor]), ` 结账 ${values.amount ?? ""}`)
             : botMessage("⛔ ", ...(who ? [who] : [anonymousActor]), ` 结账失败：${values.reason ?? ""}`);
+        if (bill) {
+          markdownValues.bill = botMessage(
+            key === "checkout.refused" ? `原因：**${values.reason ?? ""}**\n` : "",
+            receiptMarkdown(bill, { preview: key === "checkout.refused", who: { player: who }, ...await (shop ??= shopWords(context)) }),
+          );
+        }
       }
       const ids = key.startsWith("power.changed.") && event.deviceId
         ? together.get(`${key}@${event.occurredAt.toISOString()}`) ?? [event.deviceId]
@@ -234,6 +265,7 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
             }
           : {}),
         ...(Object.keys(values).length ? { values } : {}),
+        ...(Object.keys(markdownValues).length ? { markdownValues } : {}),
       }, context.hub, event.occurredAt);
     }
   },

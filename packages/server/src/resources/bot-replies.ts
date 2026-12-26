@@ -195,10 +195,13 @@ export function receiptMessage(view: R, options: { title: string; preview: boole
 /**
  * Rich Markdown version of `receiptMessage` as a structured `BotMessage` (embedding the
  * subject player as a `BotMessagePlayer` segment so each adapter formats their name cleanly).
+ *
+ * Without `title` it has no heading of its own: an announcement card brings one
+ * (`formatQqAnnouncementMarkdown`), and so may a shop's template around `{bill}`.
  */
 export function receiptMarkdown(
   view: R,
-  options: { shopName: string; title: string; preview: boolean; currency: string; timeZone: string; who?: Addressee; now?: Date },
+  options: { shopName?: string; title?: string; preview: boolean; currency: string; timeZone: string; who?: Addressee; now?: Date },
 ): BotMessage {
   const { currency, preview: isPreview } = options;
   const time = clock(options.timeZone);
@@ -210,11 +213,11 @@ export function receiptMarkdown(
   const balanceAfter = toNumber(view.wallet?.balanceAfter);
   const nowIso = (options.now ?? new Date()).toISOString();
 
-  const header = `### ${isPreview ? "🧾" : "✅"} ${options.title}`;
+  const header = options.title ? `### ${isPreview ? "🧾" : "✅"} ${options.title}\n` : "";
   const playerParts: Array<string | BotMessagePlayer> = options.who?.player
-    ? ["\n玩家：", options.who.player]
+    ? ["玩家：", options.who.player, "\n"]
     : options.who?.subject
-      ? [`\n玩家：\`${options.who.subject}\``]
+      ? [`玩家：\`${options.who.subject}\`\n`]
       : [];
   const charged = sessions.some((session) => toNumber(session.total) !== 0);
   const adjusted = checkoutAdjustments.some((adjustment) => toNumber(adjustment.amount) !== 0)
@@ -224,7 +227,7 @@ export function receiptMarkdown(
     return botMessage(
       header,
       ...playerParts,
-      `\n本次未产生费用 · 当前余额 **\`${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}\`**`,
+      `本次未产生费用 · 当前余额 **\`${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}\`**`,
     );
   }
 
@@ -237,12 +240,15 @@ export function receiptMarkdown(
   const shown = checkoutAdjustments.filter((adjustment) => toNumber(adjustment.amount) !== 0 && !isOverride(adjustment));
   const cappedTotal = Math.max(0, toNumber(preview.subtotal) + capAdjustments.reduce((sum, adjustment) => sum + toNumber(adjustment.amount), 0));
   const finalPrice = adjusted ? toNumber(preview.total) : cappedTotal;
+  // Before caps and discounts: what the sessions below add up to, so the lines under it explain the difference.
+  const listPrice = Math.max(0, toNumber(preview.subtotal));
 
   const summaryLines: string[] = [
     `${isPreview ? "预计合计" : "本次实付"}：**\`${amount(finalPrice)} ${currency}\`**` +
-      (cappedTotal !== finalPrice ? `（原价 \`${amount(cappedTotal)} ${currency}\`）` : ""),
+      (listPrice !== finalPrice ? `（原价 \`${amount(listPrice)} ${currency}\`）` : ""),
   ];
-  if (starts.length) {
+  // One session says its own hours in the line below; the span is only news when there are several.
+  if (starts.length && sessions.length > 1) {
     const start = starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b));
     const end = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : nowIso;
     summaryLines.push(`游玩时段：\`${time.hm(start)}–${time.hm(end)}\``);
@@ -302,7 +308,7 @@ export function receiptMarkdown(
     bodyLines.push(`- 扣款后余额：**\`${amount(balanceAfter)} ${currency}\`**`);
   }
 
-  return botMessage(header, ...playerParts, `\n${summaryLines.join("\n")}\n\n${bodyLines.join("\n")}`);
+  return botMessage(header, ...playerParts, `${summaryLines.join("\n")}\n\n${bodyLines.join("\n")}`);
 }
 
 /** Sums paid, free, other, and total currency balances from wallet asset rows. */

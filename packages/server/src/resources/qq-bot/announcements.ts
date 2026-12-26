@@ -58,6 +58,8 @@ async function deliverMessageToDestinations(options: {
   client: QqBotOpenApiClient;
   destinations: readonly string[];
   message: BotMessage;
+  /** The same message worded for a Markdown card (`Announcement.markdownValues`); `message` stays the plain-text fallback and carries the images. */
+  markdownMessage?: BotMessage;
   title?: string;
   announcementKey?: string;
   logKey: string;
@@ -68,7 +70,7 @@ async function deliverMessageToDestinations(options: {
   buttonConfig?: BotSceneButtonConfig;
   buttonContext?: Record<string, string>;
 }): Promise<void> {
-  const { env, loaded, client, destinations, message, title, announcementKey, logKey, staffOpenIds, adminGroupIds, shopName, shopCode, staffPlayer, customMarkdown, buttonConfig, buttonContext } = options;
+  const { env, loaded, client, destinations, message, markdownMessage, title, announcementKey, logKey, staffOpenIds, adminGroupIds, shopName, shopCode, staffPlayer, customMarkdown, buttonConfig, buttonContext } = options;
   const useRich = loaded.qqOfficial.richMessages !== false;
   const attachQuickActions = useRich && loaded.qqOfficial.broadcastQuickActions !== false;
 
@@ -89,7 +91,7 @@ async function deliverMessageToDestinations(options: {
     if (!content && images.length === 0) continue;
 
     if (content) {
-      const mdContent = renderQqBotMessage(message, { ...renderOpts, markdown: true }).trim() || content;
+      const mdContent = renderQqBotMessage(markdownMessage ?? message, { ...renderOpts, markdown: true }).trim() || content;
       const activeStaffPlayer = isStaffChannel ? staffPlayer : undefined;
 
       const prefixRows = useRich && activeStaffPlayer && shopCode
@@ -264,11 +266,14 @@ export async function deliverQqOfficialAnnouncements(
       const destinations = filterQqDestinations(to, rejectedGroupIds, rejectedPrivateIds, skip);
       if (!destinations.length) continue;
 
-      const rawMessage = announcementMessage(announcement, templates);
       const masked = privacyActive && !ignorePrivacyMode && Boolean(announcement.player);
-      const message = masked && announcement.player
-        ? maskBotMessagePlayers(rawMessage, (player) => player.playerId === announcement.player!.playerId)
-        : rawMessage;
+      const worded = (raw: BotMessage) => masked && announcement.player
+        ? maskBotMessagePlayers(raw, (player) => player.playerId === announcement.player!.playerId)
+        : raw;
+      const message = worded(announcementMessage(announcement, templates));
+      const markdownMessage = announcement.markdownValues
+        ? worded(announcementMessage(announcement, templates, { markdown: true }))
+        : undefined;
       const staffPlayer: StaffPlayerRef | undefined = !masked && announcement.player
         ? {
             playerId: announcement.player.playerId,
@@ -299,6 +304,7 @@ export async function deliverQqOfficialAnnouncements(
         client,
         destinations,
         message,
+        ...(markdownMessage ? { markdownMessage } : {}),
         announcementKey: announcement.key,
         logKey: announcement.key,
         staffOpenIds,

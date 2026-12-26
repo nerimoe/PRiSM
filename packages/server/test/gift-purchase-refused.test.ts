@@ -99,6 +99,12 @@ test("a refused receipt leaves a record with why and the picture, and tells the 
     // What the model read off the receipt goes with the refusal, for staff to look up.
     expect(JSON.stringify(announced[0]!.values.bill)).toContain("订单号 11111111111111111111");
     expect(announced[0]!.values.bill.at(-1)).toEqual({ image: PROOF });
+    // A Markdown card gets the same facts laid out: why first, the bare order number under its transfer, the picture left to `values`.
+    const card = announced[0]!.markdownValues.bill as Array<{ text?: string; image?: string }>;
+    expect(card.some((part) => part.image)).toBe(false);
+    const cardText = card.map((part) => part.text ?? "<玩家>").join("");
+    expect(cardText).toStartWith("原因：**金额不符：识别到合计 ¥5.00，目标 ¥20.00**\n玩家：<玩家>\n项目：充值 ×2\n金额：**`20 元`** · 未发放\n\n**付款记录**（1 笔，各附交易单号）\n- **`5 元`** · 微信 · ");
+    expect(cardText).toEndWith("\n  · 11111111111111111111");
 
     // Nothing was sold, and the transfer can still pay for something.
     expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
