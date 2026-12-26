@@ -49,6 +49,12 @@ export type Announcement = {
   botChannel?: string;
   botChannelName?: string;
   values?: Record<string, string | BotMessage>;
+  /**
+   * Values worded again as Markdown, for a bot that draws Markdown cards (QQ Official).
+   * Only what reads badly as plain text has one (a bill); the rest is taken from `values`.
+   * They carry no heading and no images: the card titles itself and the images ride with `values`.
+   */
+  markdownValues?: Record<string, string | BotMessage>;
 };
 
 /** Who a fact without a known player is about: an unbound card, an unlinked scan-page user ("玩家"), or staff ("店员"). */
@@ -110,9 +116,10 @@ export { attemptReason };
 /**
  * An announcement in a bot's words: the shop's own for its key when it wrote
  * one, otherwise the catalog's default. Unknown placeholders in a shop template
- * fall back to the default, never to an empty message.
+ * fall back to the default, never to an empty message. `markdown` words it for a
+ * Markdown card, with `markdownValues` in place of their plain counterparts.
  */
-export function announcementMessage(announcement: Announcement, templates?: Record<string, string>): BotMessage {
+export function announcementMessage(announcement: Announcement, templates?: Record<string, string>, options: { markdown?: boolean } = {}): BotMessage {
   const entry = announcementEntry(announcement.key);
   const template = `announce.${announcement.key}.message`;
   const values = {
@@ -120,6 +127,7 @@ export function announcementMessage(announcement: Announcement, templates?: Reco
     device: announcement.resourceName || announcement.resourceId,
     where: announcementWhere(announcement.via, announcement.botChannelName),
     ...announcement.values,
+    ...(options.markdown ? announcement.markdownValues : {}),
   };
   const fallback = renderBotReplyTemplate(template, { [template]: entry?.text ?? announcement.key }, botMessage(entry?.text ?? announcement.key), values);
   return renderBotReplyTemplate(template, templates, fallback, values);

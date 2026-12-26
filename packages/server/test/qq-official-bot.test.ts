@@ -25,6 +25,7 @@ import {
   deliverQqOfficialIdleReminders,
   deliverQqOfficialMaintenance,
   deriveQqEd25519Seed,
+  formatQqAnnouncementMarkdown,
   formatQqStaffEnrichedMarkdown,
   isQqWebhookTimestampFresh,
   packQqButtonsIntoRows,
@@ -810,6 +811,18 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(visible(staffCard(cardBody, false))).toContain("🛠️ **店员操作**：加赠送 · 加付费 · 扣余额");
     expect(visible(staffCard(cardBody, false))).not.toContain("调价结账");
     expect(visible(staffCard("操作成功", true))).toContain("**店员操作**（**蓝鲸鱼** f14783b1）：");
+
+    // An ID that URI-encoding changes is still found in the body, so the footer does not name the player twice.
+    const legacyPlayer = { player: { playerId: "legacy:user:262", displayName: "_C20", identities: [] } };
+    const legacyCard = formatQqAnnouncementMarkdown({
+      content: renderQqBotMessage([{ text: "玩家：" }, legacyPlayer, { text: "\n本次实付：**`48 月饼`**" }, { image: "https://prism.test/proof.png" }], { markdown: true, includePlayerId: true }),
+      announcementKey: "checkout.settled",
+      staffPlayer: { playerId: "legacy:user:262", displayName: "_C20", inShop: false },
+    });
+    // The image is a media message of its own and leaves no placeholder in the card.
+    expect(visible(legacyCard)).toBe(
+      "### 🧾 结账完成\n玩家：**_C20** (legacy:user:262)\n本次实付：**`48 月饼`**\n\n🛠️ **店员操作**：加赠送 · 加付费 · 扣余额",
+    );
 
     const staffLabels = (inShop: boolean | undefined, extra: { mode?: "broadcast"; announcementKey?: string } = {}) => {
       const prefixRows = buildQqStaffPlayerRows(
@@ -2839,8 +2852,12 @@ describe("QQ Official Bot Webhook adapter", () => {
           { image: `data:image/png;base64,${proofBase64}` },
         ],
       },
+      markdownValues: { bill: "项目：**100币**\n金额：**`100 元`** · 已发放" },
     });
     const imgCalls = calls.slice(beforeImg);
+    // The card is drawn from the Markdown wording under its own title, with no placeholder for the image that follows it.
+    const proofCard = imgCalls.find((c) => c.url.endsWith("/v2/groups/GRP_PROOF/messages") && c.body?.msg_type === 2);
+    expect(proofCard?.body.markdown.content).toBe("### 💳 充值购买\n项目：**100币**\n金额：**`100 元`** · 已发放");
     expect(imgCalls.some((c) => c.url.endsWith("/v2/groups/GRP_PROOF/files") && c.body?.file_type === 1 && c.body?.file_data === proofBase64)).toBe(true);
     expect(imgCalls.some((c) => c.url.endsWith("/v2/groups/GRP_PROOF/messages") && c.body?.msg_type === 7 && c.body?.media?.file_info)).toBe(true);
     expect(imgCalls.some((c) => c.url.endsWith("/v2/users/USER_C2C_OK/files") && c.body?.file_type === 1)).toBe(true);

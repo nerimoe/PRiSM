@@ -373,6 +373,7 @@ describe("shop facts", () => {
     const bill2 = said(told[1]!);
     expect(bill2.startsWith("⛔ 结账失败：余额不足\n玩家：<小明>\n")).toBe(true);
     expect(bill2).toContain("还差 5");
+    expect(JSON.stringify(told[1]!.markdownValues.bill)).toContain("原因：**余额不足**\\n玩家：");
     sqlite.close();
   });
 
@@ -405,6 +406,23 @@ describe("shop facts", () => {
     // Each bot renders its own words over it.
     expect(said(told[0]!, { "announce.checkout.settled.message": "{player} 付了 {amount}" })).toBe("<小明> 付了 25");
     expect(said(told[0]!, { "announce.checkout.settled.message": "收银台：\n{bill}" })).toBe(`收银台：\n${receipt}`);
+    // A bot that draws Markdown cards is handed the bill laid out as one, without a heading of its own.
+    const card = (announcementMessage(told[0] as Announcement, undefined, { markdown: true }) as Array<{ text?: string; player?: { displayName: string } }>)
+      .map((part) => part.text ?? `<${part.player?.displayName}>`).join("");
+    expect(card).toBe([
+      "玩家：<小明>",
+      "本次实付：**`25 余额`**（原价 `30 余额`）",
+      "",
+      "**计费明细**",
+      "- **畅玩** · `14:00–15:30`（1小时30分钟）· **`30 余额`**",
+      "",
+      "**优惠与调整**",
+      "- 会员折扣：`-5 余额`",
+      "",
+      "**余额变动**",
+      "- 扣款前余额：`100 余额`",
+      "- 扣款后余额：**`75 余额`**",
+    ].join("\n"));
     sqlite.close();
   });
 

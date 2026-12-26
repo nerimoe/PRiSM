@@ -81,7 +81,8 @@ export function renderQqBotMessage(
   return message
     .map((segment) => {
       if ("text" in segment) return segment.text;
-      if ("image" in segment) return "[图片]";
+      // Images go out as media messages of their own (`extractQqBotImages`), after this text.
+      if ("image" in segment) return "";
       const canonicalId = segment.player.playerId;
       const qqIdentity = segment.player.identities?.find((id) => id.provider === QQ_BOT_PROVIDER);
       const qqNames = qqIdentity?.names ?? (qqIdentity?.name ? { default: qqIdentity.name } : undefined);
@@ -178,7 +179,9 @@ function formatStaffPlayerActionFooter(
     ...(player.inShop !== false ? [input("overwrite", "调价结账"), input("table.join", "代上桌")] : []),
   ];
   const name = player.displayName && player.displayName !== targetId ? `**${player.displayName}** ` : "";
-  const target = options.body.includes(targetId) ? "" : `（${name}${playerIdTag(targetId)}）`;
+  // The body carries the ID inside a `<qqbot-cmd-input text="…">`, where it is URI-encoded.
+  const named = options.body.includes(targetId) || options.body.includes(encodeURIComponent(targetId));
+  const target = named ? "" : `（${name}${playerIdTag(targetId)}）`;
   return `🛠️ **店员操作**${target}：${actions.join(" · ")}`;
 }
 
