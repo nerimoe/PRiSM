@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { getOrCreateShopDependencies, readTenantShop } from "../src/middleware/tenant.js";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
-import { MCP_TOOL_PERMISSION_MAP } from "../src/mcp-permissions.js";
+import { MCP_PERMISSION_DEFINITIONS, MCP_TOOL_PERMISSION_MAP } from "../src/mcp-permissions.js";
 import { purgeExpiredPlatformState } from "../src/tasks/cron-handlers.js";
 
 let db: Database;
@@ -611,9 +611,11 @@ test("permission catalog maps every MCP tool; opt-in ones stay out of a default 
     (await listed.json()) as { result: { tools: Array<{ name: string }> } }
   ).result.tools.map((t) => t.name);
   const catalog = Object.entries(MCP_TOOL_PERMISSION_MAP);
-  expect(catalog.length).toBe(45);
+  expect(catalog.length).toBe(61);
+  const optIn = new Set<string>(MCP_PERMISSION_DEFINITIONS.filter((def) => def.optIn).map((def) => def.id));
+  expect([...optIn].sort()).toEqual(["write:files", "write:kiosk", "write:shell"]);
   expect(tools.slice().sort()).toEqual(
-    catalog.filter(([, permission]) => permission !== "write:files").map(([name]) => name).sort(),
+    catalog.filter(([, permission]) => !optIn.has(permission)).map(([name]) => name).sort(),
   );
 });
 
@@ -1042,7 +1044,7 @@ test("user account OAuth session management supports cross-shop listing, live sh
       availableShops: Array<{ id: string; publicId: string }>;
     };
   };
-  expect(listPayload.data.permissionsCatalog.length).toBe(13);
+  expect(listPayload.data.permissionsCatalog.length).toBe(15);
   expect(listPayload.data.availableShops.map((s) => s.id).sort()).toEqual(["a", "b"]);
   expect(listPayload.data.authorizations.length).toBe(2);
   const authA = listPayload.data.authorizations.find((a) => a.shopIds.includes("a"))!;

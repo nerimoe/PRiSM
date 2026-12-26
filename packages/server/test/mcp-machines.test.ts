@@ -15,7 +15,7 @@ const machinePermissions = ["read:machines", "write:machines", "write:files"];
 let db: Database;
 let app: ReturnType<typeof createApp>;
 let files: Map<string, Uint8Array>;
-let calls: Array<{ method: string; params: Record<string, unknown> }>;
+let calls: Array<{ channel: string; method: string; params: Record<string, unknown> }>;
 let program: string | null;
 let online: boolean;
 let failWrites: boolean;
@@ -33,8 +33,8 @@ async function syncNode(channel: string, method: string, params: Record<string, 
 }
 
 /** A Launcher with its files in memory, answering the way host_ops.rs does. */
-async function callNode(method: string, params: Record<string, unknown>) {
-  calls.push({ method, params });
+async function callNode(channel: string, method: string, params: Record<string, unknown>) {
+  calls.push({ channel, method, params });
   const fail = (error: string) => ({ ok: false, error });
   const path = String(params.path ?? "");
   switch (method) {
@@ -65,6 +65,27 @@ async function callNode(method: string, params: Record<string, unknown>) {
       return { ok: true, result: { tasks: [], maintenance: false, program } };
     case "host.log.read":
       return { ok: true, result: { content: "INFO start\nERROR crash one\nINFO ok\nerror crash two\n", truncated: false } };
+    case "host.fs.mkdir":
+      return { ok: true, result: { path, created: true } };
+    case "host.update.check":
+      return { ok: true, result: { status: "current", version: "0.3.17" } };
+    case "host.download.inspect":
+      return { ok: true, result: { kind: "https", title: "mod.zip", destDir: params.destDir, files: [{ id: "f1", name: "mod.zip" }] } };
+    case "host.download.start":
+      return { ok: true, result: { task: { taskId: "dl_1", status: "downloading" } } };
+    case "host.download.status":
+      return { ok: true, result: { task: { taskId: "dl_1", status: "completed" } } };
+    case "host.powershell":
+      return { ok: true, result: { stdout: "printed by the script", stderr: "", exitCode: 0, timedOut: false, durationMs: 5 } };
+    case "agent.exec":
+      return { ok: true, result: { stdout: "nt authority\\system", stderr: "", exitCode: 0, timedOut: false, durationMs: 9 } };
+    case "agent.kiosk.get":
+      return { ok: true, result: { configured: true, hidden: false, revision: "r".repeat(64), xml: "<x/>", profiles: [] } };
+    case "agent.kiosk.apply":
+    case "agent.kiosk.create":
+      return { ok: true, result: { changed: true, watched: true } };
+    case "agent.self.update":
+      return { ok: true, result: { status: "updating", version: "0.3.18" } };
     case "host.screenshot":
       return { ok: true, result: { mime: "image/jpeg", data: "/9j/", width: 1080, height: 1920, monitor: null, monitors: [] } };
     default:
@@ -79,8 +100,9 @@ function request(path: string, init: RequestInit = {}) {
     MACHINE_RELAY: {
       getByName: (channel: string) => ({
         nodeStatus: async () => ({ online, program, version: "0.3.14", session: "s" }),
+        pushConfig: async () => ({ delivered: true }),
         callNode: (method: string, params: Record<string, unknown>) =>
-          method.startsWith("host.sync.") ? syncNode(channel, method, params) : callNode(method, params),
+          method.startsWith("host.sync.") ? syncNode(channel, method, params) : callNode(channel, method, params),
       }),
     },
   } as unknown as Env);
@@ -338,4 +360,213 @@ test("a sync names the machine a problem is on and never crosses shops", async (
   expect((await mcp.write("apply_machine_sync", { compareTaskId: "syn_1" })).structuredContent.status).toBe(404);
   expect(syncs.map((call) => call.method)).toEqual(["host.sync.status"]);
   expect(await (await connect(["read:machines"])).tools()).not.toContain("get_machine_sync");
+});
+
+const everything = [...machinePermissions, "write:shell", "write:kiosk"];
+const logged = () =>
+  JSON.stringify([db.query("SELECT * FROM shop_events").all(), db.query("SELECT * FROM player_operations").all()]);
+
+/** The kiosk background service of pc-a. */
+function addService() {
+  db.run(`INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+    VALUES ('a','ag_pc-a','agent','PC',1,'chan-ag-a','hash-ag-a','{}','2026-01-01','2026-01-01')`);
+}
+
+test("commands and kiosk settings have to be chosen on the consent page too", async () => {
+  const byDefault = await connect();
+  for (const permission of ["write:shell", "write:kiosk"]) {
+    expect(byDefault.page).toContain(`value="${permission}"`);
+    expect(byDefault.page).not.toMatch(new RegExp(`value="${permission}"[^>]*\\bchecked\\b`));
+  }
+  const tools = await byDefault.tools();
+  expect(tools).toContain("send_machine_input");
+  expect(tools).not.toContain("download_to_machine");
+  expect(tools).not.toContain("run_machine_powershell");
+  expect(tools).not.toContain("change_machine_kiosk");
+  const chosen = await (await connect(everything)).tools();
+  for (const name of ["download_to_machine", "run_machine_powershell", "run_machine_system_command", "set_machine_setup", "change_machine_kiosk"]) {
+    expect(chosen).toContain(name);
+  }
+});
+
+test("sends input, looks for an update and shuts the machine down", async () => {
+  const mcp = await connect(machinePermissions);
+  await mcp.write("send_machine_input", { key: 13, count: 2 });
+  expect(calls.at(-1)).toMatchObject({ method: "key.press", params: { key: 13, count: 2 } });
+  await mcp.write("send_machine_input", { text: "玩家一号" });
+  expect(calls.at(-1)).toMatchObject({ method: "host.text", params: { text: "玩家一号" } });
+  const sent = calls.length;
+  expect((await mcp.write("send_machine_input", { key: 13, text: "x" })).structuredContent.status).toBe(422);
+  expect((await mcp.write("send_machine_input", {})).structuredContent.status).toBe(422);
+  expect(calls.length).toBe(sent);
+  expect((await mcp.write("check_machine_update")).structuredContent.data).toEqual({ ok: true, status: "current", version: "0.3.17" });
+  await mcp.write("control_machine", { action: "shutdown" });
+  expect(calls.at(-1)!.method).toBe("host.shutdown");
+});
+
+test("manages files and folders, but not the Launcher's own settings", async () => {
+  const mcp = await connect(machinePermissions);
+  const copy = "D:\\Games\\copy.ini";
+  await mcp.write("manage_machine_files", { action: "make_folder", path: "D:\\Games\\Mods" });
+  expect(calls.at(-1)).toMatchObject({ method: "host.fs.mkdir", params: { path: "D:\\Games\\Mods", recursive: true } });
+  expect((await mcp.write("manage_machine_files", { action: "copy", path: INI, to: copy })).isError).not.toBe(true);
+  expect(files.get(copy)).toEqual(files.get(INI));
+  expect((await mcp.write("manage_machine_files", { action: "copy", path: INI, to: copy })).isError).toBe(true);
+  await mcp.write("manage_machine_files", { action: "rename", path: copy, to: "D:\\Games\\moved.ini" });
+  expect([...files.keys()]).toEqual([INI, "D:\\Games\\moved.ini"]);
+  await mcp.write("manage_machine_files", { action: "delete", path: "D:\\Games\\moved.ini" });
+  expect(calls.at(-1)).toMatchObject({ method: "host.fs.delete", params: { path: "D:\\Games\\moved.ini", recursive: false } });
+  expect([...files.keys()]).toEqual([INI]);
+
+  const sent = calls.length;
+  expect((await mcp.write("manage_machine_files", { action: "rename", path: INI })).structuredContent.status).toBe(422);
+  for (const args of [
+    { action: "delete", path: "C:\\PRiSM\\launcher.json" },
+    { action: "copy", path: "C:\\PRiSM\\agent.json", to: "D:\\Games\\a.txt" },
+    { action: "rename", path: INI, to: "C:\\PRiSM\\launcher.json" },
+  ]) {
+    expect((await mcp.write("manage_machine_files", args)).structuredContent.status).toBe(403);
+  }
+  expect(calls.length).toBe(sent);
+});
+
+test("downloads and unpacks in the background, and keeps an archive's password to itself", async () => {
+  const mcp = await connect(machinePermissions);
+  const source = "https://example.com/mod.zip";
+  const inspected = (await mcp.write("download_to_machine", { action: "inspect", source, folder: "D:\\Games" })).structuredContent.data;
+  expect(inspected).toMatchObject({ ok: true, kind: "https", files: [{ id: "f1", name: "mod.zip" }], filesTotal: 1 });
+  const started = await mcp.write("download_to_machine", { action: "start", source, folder: "D:\\Games", conflict: "overwrite", fileIds: ["f1"] });
+  expect(started.structuredContent.data).toEqual({ ok: true, task: { taskId: "dl_1", status: "downloading" } });
+  expect(calls.at(-1)).toMatchObject({
+    method: "host.download.start", params: { source, destDir: "D:\\Games", conflict: "overwrite", fileIds: ["f1"] },
+  });
+  expect((await mcp.read("get_machine_transfer", { kind: "download", taskId: "dl_1" })).structuredContent).toEqual({
+    task: { taskId: "dl_1", status: "completed" },
+  });
+  expect(calls.at(-1)).toMatchObject({ method: "host.download.status", params: { taskId: "dl_1" } });
+  expect((await mcp.write("download_to_machine", { action: "start", source })).structuredContent.status).toBe(422);
+  await mcp.write("download_to_machine", { action: "cancel" });
+  expect(calls.at(-1)!.method).toBe("host.download.cancel");
+
+  await mcp.write("extract_machine_archive", { action: "extract", path: "D:\\Games\\mod.zip", password: "zip-password", smart: true });
+  expect(calls.at(-1)).toMatchObject({
+    method: "host.archive.extract", params: { path: "D:\\Games\\mod.zip", conflict: "skip", password: "zip-password", smart: true },
+  });
+  const placements = [{ packageId: "pkg_0", destDir: "D:\\Games\\ongeki\\option" }];
+  await mcp.write("extract_machine_archive", { action: "place", taskId: "ar_1", placements });
+  expect(calls.at(-1)).toMatchObject({ method: "host.archive.smartApply", params: { taskId: "ar_1", placements, cleanup: true } });
+  expect((await mcp.write("extract_machine_archive", { action: "place", taskId: "ar_1" })).structuredContent.status).toBe(422);
+  await mcp.read("get_machine_transfer", { kind: "archive" });
+  expect(calls.at(-1)!.method).toBe("host.archive.status");
+  await mcp.write("manage_machine_task", { action: "remove", taskId: "dl_1" });
+  expect(calls.at(-1)).toMatchObject({ method: "host.tasks.remove", params: { taskId: "dl_1" } });
+  expect(logged()).toContain("host.download.start");
+  expect(logged()).not.toContain("zip-password");
+});
+
+test("a command's output is shown once and not kept", async () => {
+  const mcp = await connect(everything);
+  const operationId = crypto.randomUUID();
+  const args = { script: "Get-Process", folder: "D:\\Games", timeoutSeconds: 30, operationId };
+  const ran = (await mcp.write("run_machine_powershell", args)).structuredContent;
+  expect(ran.data).toEqual({ ok: true, exitCode: 0, timedOut: false, durationMs: 5, outputKept: false, stdout: "printed by the script", stderr: "" });
+  expect(calls.at(-1)).toMatchObject({
+    method: "host.powershell", params: { script: "Get-Process", cwd: "D:\\Games", timeoutMs: 30_000, shell: "powershell" },
+  });
+  const sent = calls.length;
+  const again = (await mcp.write("run_machine_powershell", args)).structuredContent;
+  expect(again).toMatchObject({ replayed: true, data: { ok: true, exitCode: 0, outputKept: false } });
+  expect(again.data).not.toHaveProperty("stdout");
+  expect(calls.length).toBe(sent);
+  expect(logged()).toContain("host.powershell");
+  expect(logged()).not.toContain("printed by the script");
+  expect(await (await connect(machinePermissions)).tools()).not.toContain("run_machine_powershell");
+});
+
+test("a SYSTEM command needs the owner and the passphrase, which is never written down", async () => {
+  addService();
+  const mcp = await connect(everything);
+  const ran = await mcp.write("run_machine_system_command", { script: "whoami", passphrase: "open sesame 123" });
+  expect(ran.structuredContent.data).toMatchObject({ ok: true, exitCode: 0, stdout: "nt authority\\system" });
+  expect(calls.at(-1)).toMatchObject({
+    channel: "chan-ag-a", method: "agent.exec", params: { script: "whoami", passphrase: "open sesame 123", timeoutMs: 15_000 },
+  });
+  const kept = logged();
+  expect(kept).toContain("host.agent.exec");
+  expect(kept).toContain("whoami");
+  expect(kept).not.toContain("open sesame");
+  expect(kept).not.toContain("nt authority");
+
+  db.run("UPDATE shop_members SET role='staff', permissions_json='[\"resources.read\",\"resources.manage\"]' WHERE shop_id='a'");
+  const sent = calls.length;
+  const refused = await mcp.write("run_machine_system_command", { script: "whoami", passphrase: "open sesame 123" });
+  expect(refused.structuredContent.status).toBe(403);
+  expect(calls.length).toBe(sent);
+  const tools = await mcp.tools();
+  expect(tools).toContain("run_machine_powershell");
+  expect(tools).not.toContain("read_machine_kiosk");
+  expect(tools).not.toContain("change_machine_kiosk");
+  expect((await mcp.read("read_machine_kiosk", { what: "kiosk" })).isError).toBe(true);
+  expect(calls.length).toBe(sent);
+});
+
+test("reads and changes the games, leaving alone what is not named", async () => {
+  const mcp = await connect(everything);
+  const game = { name: "ongeki", path: "D:\\Games\\start.bat" };
+  expect((await mcp.read("get_machine_setup")).structuredContent).toMatchObject({
+    defaultGame: "ongeki", games: [game], allowedFolders: ["D:\\Games"], updateSource: null,
+  });
+  const chuni = { name: "chuni", path: "E:\\chuni\\start.bat", title: "中二" };
+  const saved = await mcp.write("set_machine_setup", { games: [game, chuni] });
+  expect(saved.isError).not.toBe(true);
+  const stored = () => JSON.parse(
+    db.query<{ config_json: string }, []>("SELECT config_json FROM device_capabilities WHERE device_id='pc-a' AND capability='host'").get()!.config_json,
+  );
+  expect(stored()).toMatchObject({ defaultProgram: "ongeki", programs: [game, chuni], allowedRoots: ["D:\\Games"] });
+  await mcp.write("set_machine_setup", { allowedFolders: ["D:\\Games", "E:\\chuni"], updateSource: { mode: "github" } });
+  expect(stored()).toMatchObject({
+    defaultProgram: "ongeki", programs: [game, chuni], allowedRoots: ["D:\\Games", "E:\\chuni"], updateSource: { mode: "github" },
+  });
+  expect((await mcp.write("set_machine_setup", {})).structuredContent.status).toBe(422);
+  expect((await mcp.write("set_machine_setup", { defaultGame: "nope" })).isError).toBe(true);
+  expect(stored().defaultProgram).toBe("ongeki");
+
+  await mcp.write("install_machine_update", { url: "https://example.com/prism-launcher.exe", sha256: "a".repeat(64) });
+  expect(calls.at(-1)).toMatchObject({ method: "host.update.apply", params: { url: "https://example.com/prism-launcher.exe", sha256: "a".repeat(64) } });
+  expect((await mcp.write("install_machine_update", {})).isError).toBe(true);
+});
+
+test("reads and changes the kiosk, the popups and the service through the background service", async () => {
+  addService();
+  const mcp = await connect(everything);
+  const revision = "r".repeat(64);
+  expect((await mcp.read("read_machine_kiosk", { what: "kiosk" })).structuredContent).toMatchObject({ configured: true, revision });
+  for (const [what, method] of [["blocked_programs", "agent.kiosk.blocked"], ["accounts", "agent.kiosk.accounts"], ["popups", "agent.quiet.get"], ["service", "agent.self.get"]]) {
+    await mcp.read("read_machine_kiosk", { what });
+    expect(calls.at(-1)).toMatchObject({ channel: "chan-ag-a", method });
+  }
+  const sent = calls.length;
+  expect((await mcp.write("change_machine_kiosk", { action: "edit_programs", add: ["D:\\Games\\new.exe"] })).structuredContent.status).toBe(422);
+  expect((await mcp.write("change_machine_kiosk", { action: "edit_programs", revision })).structuredContent.status).toBe(422);
+  expect(calls.length).toBe(sent);
+
+  const edited = await mcp.write("change_machine_kiosk", { action: "edit_programs", revision, add: ["D:\\Games\\new.exe"] });
+  expect(edited.structuredContent.data).toEqual({ ok: true, changed: true, watched: true });
+  expect(calls.at(-1)).toMatchObject({ method: "agent.kiosk.apply", params: { revision, add: ["D:\\Games\\new.exe"], remove: [] } });
+  await mcp.write("change_machine_kiosk", { action: "replace_xml", revision, xml: "<AssignedAccessConfiguration/>" });
+  expect(calls.at(-1)).toMatchObject({ method: "agent.kiosk.apply", params: { revision, xml: "<AssignedAccessConfiguration/>" } });
+  await mcp.write("change_machine_kiosk", { action: "create", revision, apps: ["D:\\Games\\a.exe"] });
+  expect(calls.at(-1)).toMatchObject({ method: "agent.kiosk.create", params: { revision, account: null, apps: ["D:\\Games\\a.exe"], overwrite: false } });
+  await mcp.write("change_machine_kiosk", { action: "relocate_launcher", revision });
+  expect(calls.at(-1)).toMatchObject({ method: "agent.kiosk.apply", params: { revision, relocateLauncher: true } });
+  await mcp.write("change_machine_kiosk", { action: "restore" });
+  expect(calls.at(-1)!.method).toBe("agent.kiosk.restore");
+
+  await mcp.write("set_machine_popups", { items: { firewall: false, crash: true } });
+  expect(calls.at(-1)).toMatchObject({ method: "agent.quiet.set", params: { items: { firewall: false, crash: true } } });
+  expect((await mcp.write("update_machine_service")).structuredContent.data).toEqual({ ok: true, status: "updating", version: "0.3.18" });
+  expect(logged()).not.toContain("AssignedAccessConfiguration");
+
+  db.run("DELETE FROM shop_nodes WHERE id='ag_pc-a'");
+  expect((await mcp.read("read_machine_kiosk", { what: "service" })).isError).toBe(true);
 });
