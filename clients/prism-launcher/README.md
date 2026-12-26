@@ -82,6 +82,7 @@ Windows 机台无界面原生主机节点客户端（Rust 单文件 EXE，复用
 | 安装内容 | 只有 Launcher | Launcher 与后台服务 PRiSM Agent |
 | `C:\Program Files\PRiSM\Launcher` | 普通用户可写 | 普通用户只读 |
 | 更新 Launcher | Launcher 自己 | Agent |
+| 更新 Agent | — | Agent 自己（0.3.17） |
 | 开机启动 | 当前账号的登录启动项（安装时询问） | kiosk 配置自动启动 |
 
 Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连平台，**不接受来自 Launcher 或 kiosk 会话的任何指令**，Launcher 没有运行时也能使用。它在网页上不是另一个产品：机台仍只有一个启动器，在线时由平台把重启和更新交给它，其余操作仍由 Launcher 执行。
@@ -97,7 +98,7 @@ Agent（服务名 `PRiSMAgent`）以 LocalSystem 运行，用独立令牌直连�
 
 已有的 `launcher.json` 会自动沿用（依次查找安装目录、正在运行的 Launcher 所在目录，或用 `--import <路径>` 指定），旧目录不会被删除。Agent 的平台地址只取自命令行、管理员输入或已有的 `agent.json`，不采用 kiosk 账号可能改过的文件。
 
-再次运行新版安装程序即为升级 Agent，保留全部配置；由 Agent 维护的 Launcher 不会被安装包里的版本覆盖。Agent 目前不会自动更新。普通机台改为 kiosk 时，原 `Launcher` 目录会改名为 `Launcher.old-<时间>` 并新建只读目录，因此需要先退出 Launcher 与游戏。改回普通机台：先运行 `prism-agent.exe uninstall`，再运行安装程序。
+再次运行新版安装程序即为升级 Agent，保留全部配置；由 Agent 维护的 Launcher 不会被安装包里的版本覆盖。0.3.17 起 Agent 会自动更新（见 [`docs/nodes-protocol.md`](../../docs/nodes-protocol.md) 的「Agent 自动更新」），更早的版本需要这样升级一次。普通机台改为 kiosk 时，原 `Launcher` 目录会改名为 `Launcher.old-<时间>` 并新建只读目录，因此需要先退出 Launcher 与游戏。改回普通机台：先运行 `prism-agent.exe uninstall`，再运行安装程序。
 
 `Agent\data` 存放令牌、口令哈希（PBKDF2-SHA256）、日志 `agent.log` 和 kiosk 备份，只有 SYSTEM 与管理员可读。
 
@@ -198,7 +199,7 @@ cargo build --release --features setup --bin prism-setup
 
 ### 发布与签名
 
-修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。若仓库配置了 `LAUNCHER_UPDATE_SIGNING_KEY` Secret（64 位十六进制 Ed25519 私钥种子或 PEM 私钥），工作流会自动派生公钥写入编译期 `PRISM_LAUNCHER_UPDATE_PUBKEY` 并在 `launcher-update.json` 中生成 `signature`；未配置时则以兼容模式构建无签名发布包。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe`、`prism-setup.exe` 与 `launcher-update.json`；固定预发布 Release `launcher-updates` 同步更新稳定清单和最新的 `prism-setup.exe`，不抢占 PRiSM 主产品的 latest。
+修改 `Cargo.toml` 的版本并同步 `Cargo.lock`，推送 main 即可，无需手动创建 tag。`.github/workflows/launcher-release.yml` 在 Launcher / 工作流改动的 PR 和 main 推送时执行 Windows 测试与 x64 构建、运行 `staging/prism-launcher.exe --self-check` 冒烟校验并上传 Actions artifact。发布必须签名：仓库 Secret `LAUNCHER_UPDATE_SIGNING_KEY`（64 位十六进制 Ed25519 私钥种子或 PEM 私钥）用于派生编译期公钥 `PRISM_LAUNCHER_UPDATE_PUBKEY`，并为 `launcher-update.json` 与 `agent-update.json` 生成 `signature`；main 上没有配置时构建失败，PR 构建不读取私钥。**0.3.17 起的 Launcher 与 Agent 只接受这把私钥签名的更新**：私钥要离线备份，丢失或更换后，已安装的机台都要重新运行一次安装程序。main 上若 `launcher-v<版本>` Release 尚不存在，自动创建该 tag 和本仓库 Release，附带 `prism-launcher.exe`、`prism-agent.exe`、`prism-setup.exe` 与两份更新清单；固定预发布 Release `launcher-updates` 同步更新稳定清单和最新的 `prism-setup.exe`，不抢占 PRiSM 主产品的 latest。
 
 ## 游戏退出自动拉起
 
