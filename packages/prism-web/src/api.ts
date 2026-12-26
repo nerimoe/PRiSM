@@ -30,7 +30,9 @@ export type McpPermission =
   | "write:resources"
   | "write:devices"
   | "write:machines"
-  | "write:files";
+  | "write:files"
+  | "write:shell"
+  | "write:kiosk";
 
 export type McpPermissionRisk = "low" | "medium" | "high" | "critical";
 

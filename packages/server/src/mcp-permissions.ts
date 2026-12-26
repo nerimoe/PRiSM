@@ -17,6 +17,8 @@ export const MCP_WRITE_PERMISSIONS = [
   "write:devices",
   "write:machines",
   "write:files",
+  "write:shell",
+  "write:kiosk",
 ] as const;
 
 export const ALL_MCP_PERMISSIONS = [
@@ -215,10 +217,10 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
     risk: "high",
     title: { zh: "机台启停与维护", en: "Machine games & maintenance" },
     description: {
-      zh: "启动、停止、重开游戏，开关维护模式，重启主机。需要设备管理权限。",
-      en: "Start, stop, or restart games, switch maintenance mode, and reboot the computer. Needs device management permission.",
+      zh: "启动、停止、重开游戏，开关维护模式，重启或关闭主机，向游戏发送按键和文字，检查启动器更新。需要设备管理权限。",
+      en: "Start, stop, or restart games, switch maintenance mode, reboot or shut down the computer, send keys and text to the game, and check for Launcher updates. Needs device management permission.",
     },
-    tools: ["control_machine"],
+    tools: ["control_machine", "send_machine_input", "check_machine_update"],
   },
   {
     id: "write:files",
@@ -227,8 +229,8 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
     risk: "critical",
     title: { zh: "机台文件读写", en: "Machine files" },
     description: {
-      zh: "读取、修改和新建机台上的文本文件，在两台机台之间对比和同步游戏目录，改前自动备份。默认不勾选；没有给机台设置允许目录时，范围是启动器能访问的所有文件。",
-      en: "Read, edit, and create text files on machines, and compare and sync game folders between two machines, with a backup before each change. Off by default. Without allowed folders on the machine, this covers every file the Launcher can reach.",
+      zh: "读取、修改和新建机台上的文本文件，新建、改名、复制、删除文件和文件夹，从链接下载文件，解压压缩包，在两台机台之间对比和同步游戏目录。默认不勾选；没有给机台设置允许目录时，范围是启动器能访问的所有文件。",
+      en: "Read, edit, and create text files on machines; create, rename, copy, and delete files and folders; download files from links; extract archives; compare and sync game folders between two machines. Off by default. Without allowed folders on the machine, this covers every file the Launcher can reach.",
     },
     tools: [
       "list_machine_files",
@@ -241,6 +243,48 @@ export const MCP_PERMISSION_DEFINITIONS: readonly McpPermissionDefinition[] = [
       "apply_machine_sync",
       "restore_machine_sync",
       "cancel_machine_sync",
+      "manage_machine_files",
+      "download_to_machine",
+      "extract_machine_archive",
+      "get_machine_transfer",
+      "manage_machine_task",
+    ],
+    optIn: true,
+  },
+  {
+    id: "write:shell",
+    group: "write",
+    requiredScope: "prism:write",
+    risk: "critical",
+    title: { zh: "机台命令与启动配置", en: "Machine commands & game setup" },
+    description: {
+      zh: "在机台上执行任意 PowerShell 命令，修改游戏列表、启动路径和允许目录，从文件或链接安装启动器。等于完全控制这台电脑上的游戏账号，目录限制对它不起作用。以 SYSTEM 执行还需要负责人身份和机台的维护口令。默认不勾选。",
+      en: "Run any PowerShell command on a machine, change its game list, start paths, and allowed folders, and install a Launcher from a file or link. This is full control of the machine's game account, and folder limits do not apply to it. Running as SYSTEM also needs the shop owner and the machine's maintenance passphrase. Off by default.",
+    },
+    tools: [
+      "run_machine_powershell",
+      "run_machine_system_command",
+      "get_machine_setup",
+      "set_machine_setup",
+      "install_machine_update",
+    ],
+    optIn: true,
+  },
+  {
+    id: "write:kiosk",
+    group: "write",
+    requiredScope: "prism:write",
+    risk: "critical",
+    title: { zh: "Kiosk、系统弹窗与后台服务", en: "Kiosk, Windows popups & background service" },
+    description: {
+      zh: "查看和修改机台的 Windows kiosk 配置（允许运行的程序、kiosk 账号），屏蔽或恢复 Windows 弹窗，查看和更新后台服务。配置错误可能让机台开机后进不了游戏。只有店铺负责人可用，默认不勾选。",
+      en: "Read and change a machine's Windows kiosk configuration (allowed programs, kiosk account), block or restore Windows popups, and read and update the background service. A wrong configuration can keep the machine from reaching its game after start. Shop owner only. Off by default.",
+    },
+    tools: [
+      "read_machine_kiosk",
+      "change_machine_kiosk",
+      "set_machine_popups",
+      "update_machine_service",
     ],
     optIn: true,
   },
@@ -378,9 +422,12 @@ export function deriveEffectiveScope(
   return formatScopes(scopes);
 }
 
-/** Fine-grained shop permissions that unlock each MCP permission (OR semantics within each entry). */
+/**
+ * Fine-grained shop permissions that unlock each MCP permission (OR semantics within each entry).
+ * `owner` is for what only the shop's owner may do on the web as well.
+ */
 export const MCP_REQUIRED_SHOP_PERMISSIONS: Readonly<
-  Record<McpPermission, readonly ShopPermission[] | "any">
+  Record<McpPermission, readonly ShopPermission[] | "any" | "owner">
 > = Object.freeze({
   "read:players": ["players.read", "sessions.read"],
   "read:billing": ["pricing.read", "assets.read"],
@@ -395,7 +442,9 @@ export const MCP_REQUIRED_SHOP_PERMISSIONS: Readonly<
   "write:devices": ["resources.operate"],
   "write:machines": ["resources.manage"],
   "write:files": ["resources.manage"],
-} as const satisfies Record<McpPermission, readonly ShopPermission[] | "any">);
+  "write:shell": ["resources.manage"],
+  "write:kiosk": "owner",
+} as const satisfies Record<McpPermission, readonly ShopPermission[] | "any" | "owner">);
 
 export function mcpPermissionAllowedForShop(
   mcpPermission: McpPermission,
@@ -404,6 +453,7 @@ export function mcpPermissionAllowedForShop(
   if (shop.isOwner) return true;
   const set = shop.permissions instanceof Set ? shop.permissions : new Set(shop.permissions);
   const req = MCP_REQUIRED_SHOP_PERMISSIONS[mcpPermission];
+  if (req === "owner") return false;
   if (req === "any") return set.size > 0;
   return req.some((perm) => set.has(perm));
 }

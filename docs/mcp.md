@@ -16,7 +16,7 @@ Worker 部署前应用 `0068_mcp_oauth.sql` 与 `0070_mcp_oauth_sessions.sql`，
 
 ## 细粒度权限与用户页会话管理
 
-PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度权限分类（6 项只读 / 自管理权限 + 7 项写入 / 设备控制权限）：
+PRiSM 将 61 个 MCP 工具划分为 1 个基础入口工具与 15 项细粒度权限分类（6 项只读 / 自管理权限 + 9 项写入 / 设备控制权限）：
 
 | 权限标识 | 所属 Scope | 说明 | 覆盖工具数 |
 | --- | --- | --- | --- |
@@ -32,10 +32,12 @@ PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 | `write:billing` | `prism:write` | 资产定义、计费效果、计费规则与调价、礼物与兑换码管理 | 4 |
 | `write:resources` | `prism:write` | 店铺与报表设置、资源及资源组增删改 | 2 |
 | `write:devices` | `prism:write` | 实体设备控制（`request_device_action`） | 1 |
-| `write:machines` | `prism:write` | 启动、停止、重开游戏，维护模式，重启主机（需要店铺的设备管理权限） | 1 |
-| `write:files` | `prism:write` | 读取、修改、新建机台上的文本文件，在两台机台之间对比和同步目录（需要店铺的设备管理权限，**默认不勾选**） | 10 |
+| `write:machines` | `prism:write` | 启动、停止、重开游戏，维护模式，重启或关闭主机，向游戏发送按键和文字，检查启动器更新（需要店铺的设备管理权限） | 3 |
+| `write:files` | `prism:write` | 读取、修改、新建机台上的文本文件，新建、改名、复制、删除文件和文件夹，从链接下载，解压压缩包，在两台机台之间对比和同步目录（需要店铺的设备管理权限，**默认不勾选**） | 15 |
+| `write:shell` | `prism:write` | 在机台上执行 PowerShell，修改游戏列表、启动路径和允许目录，从文件或链接安装启动器；以 SYSTEM 执行还需要负责人身份和机台的维护口令（需要店铺的设备管理权限，**默认不勾选**） | 5 |
+| `write:kiosk` | `prism:write` | 查看和修改 Windows kiosk 配置，屏蔽或恢复 Windows 弹窗，查看和更新后台服务（**只有店铺负责人可用，默认不勾选**） | 4 |
 
-授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 45 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
+授予任一 `write:*` 权限时会自动开放 `get_operation_status`（合计 61 个工具）。未授予的权限分类不会出现在 `tools/list` 中，调用也会被拒绝。
 
 登录用户可在网页端「账号设置」（`/settings`）的 **OAuth 授权与会话** 面板统一复制 `/mcp` 接入地址并管理名下所有 MCP OAuth 会话：
 - 查看活跃/可续期会话与已过期/已撤销的历史记录，包含客户端名称、授权店铺标签与各店实时角色、已授权时间、最近使用时间（`lastUsedAt`）、最近续期时间（`lastRefreshedAt`）、回调地址、撤销原因及令牌有效期；
@@ -50,7 +52,7 @@ PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 - **多店会话显式指定**：当前会话授权 2 家及以上店铺时，调用店铺作用域工具必须传入 `shopCode`；若省略会直接返回 `SHOP_CODE_REQUIRED` 错误并提示先调用 `list_authorized_shops`，避免 AI 误操作其他店铺。
 - **严格隔离**：传入不在当前会话已授权列表中的 `shopCode` 会立即被 `SHOP_NOT_AUTHORIZED` 拒绝；对混合授权中的只读成员店铺发起写调用会被目标店铺的实时权限检查拦截。
 
-完整权限下，只读授权提供 `list_authorized_shops`、16 个只读工具与 2 个本人授权管理自查工具（共 19 个）；写授权额外提供 14 个领域聚合操作工具、11 个机台工具及 `get_operation_status`，合计 45 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
+完整权限下，只读授权提供 `list_authorized_shops`、16 个只读工具与 2 个本人授权管理自查工具（共 19 个）；写授权额外提供 14 个领域聚合操作工具、27 个机台工具及 `get_operation_status`，合计 61 个工具。列表默认每页 50 条、上限 100 条，支持的分页参数由各工具 schema 指定。列表中的 `items`/`page`/`hasMore` 供客户端继续取页。
 
 | 功能 | 工具 |
 | --- | --- |
@@ -85,9 +87,12 @@ PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 | 礼物与兑换码 | `manage_presents`（`create_present`/`archive_present`/`restore_present`/`create_code`/`create_code_batch`/`revoke_code`） |
 | 店铺与资源 | `update_shop_settings`（`target`: `shop`/`report`）、`manage_resource`（`target`: `resource`/`group`, `action`: `create`/`update`/`delete`） |
 | 设备 | `request_device_action` |
-| 机台启停 | `control_machine`（`start_game`/`restart_game`/`stop_game`/`set_maintenance`/`reboot`） |
+| 机台启停与输入 | `control_machine`（`start_game`/`restart_game`/`stop_game`/`set_maintenance`/`reboot`/`shutdown`）、`send_machine_input`、`check_machine_update` |
 | 机台文件 | `list_machine_files`、`read_machine_file`（只读）、`edit_machine_file`、`create_machine_file`、`restore_machine_file` |
 | 机台间同步 | `compare_machine_folders`、`get_machine_sync`（只读）、`apply_machine_sync`、`restore_machine_sync`、`cancel_machine_sync` |
+| 机台文件管理与下载 | `manage_machine_files`（`make_folder`/`rename`/`copy`/`delete`）、`download_to_machine`（`inspect`/`start`/`cancel`）、`extract_machine_archive`（`extract`/`place`/`discard`/`cancel`）、`get_machine_transfer`（只读）、`manage_machine_task`（`remove`/`retry`） |
+| 机台命令与启动配置 | `run_machine_powershell`、`run_machine_system_command`、`get_machine_setup`（只读）、`set_machine_setup`、`install_machine_update` |
+| Kiosk 与后台服务 | `read_machine_kiosk`（只读）、`change_machine_kiosk`（`edit_programs`/`replace_xml`/`relocate_launcher`/`create`/`restore`）、`set_machine_popups`、`update_machine_service` |
 
 写工具使用固定的现有商家 API 入口，继承员工角色校验、计费与资产规则、资源能力限制、事件发布和操作记录。资源创建和更新覆盖身份、启停、别名、容量和计费绑定。`request_device_action` 覆盖电源、门禁、投币、读卡、按键、空调及桌游入座动作。`manage_presents` 的 `create_code` 和 `create_code_batch` 会返回本次生成的可用兑换码，需写授权。
 
@@ -101,8 +106,9 @@ PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
 
 ## 机台工具
 
-机台工具（`routes/mcp-machine-tools.ts`）针对绑定了 PRiSM Launcher 的机台，走与商户后台相同的 `/machines/:id/host*` 接口：设备管理权限检查、目录限制与操作审计都沿用，机台上不需要另外安装 MCP。机台间同步要求两台启动器都在 0.3.15 以上，其余工具不要求更新启动器。已有授权不会自动得到新权限，在「账号设置 → OAuth 授权与会话」里勾选即可。
+机台工具（`routes/mcp-machine-tools.ts`）针对绑定了 PRiSM Launcher 的机台，走与商户后台相同的 `/machines/:id/host*` 与 `/machines/:id/agent/commands` 接口：设备管理权限与负责人检查、目录限制与操作审计都沿用，机台上不需要另外安装 MCP。机台间同步要求两台启动器都在 0.3.15 以上，其余工具不要求更新启动器。已有授权不会自动得到新权限（`write:shell`、`write:kiosk`），在「账号设置 → OAuth 授权与会话」里勾选即可；但权限里新增的工具会直接可用：已勾选 `write:machines` 的授权会多出关机、按键输入和检查更新，已勾选 `write:files` 的会多出删除、下载和解压。
 
+- **启停与输入**：`control_machine` 另有 `shutdown`（关机后无法再从这里开机）；`send_machine_input` 向当前焦点窗口发送一个按键（Windows 虚拟键码，可重复）或一段文字；`check_machine_update` 让启动器立刻检查更新，新版在启动器下次启动时生效。
 - **查看**：`read_machine_log` 返回启动器日志末尾，可按文字筛选；`capture_machine_screen` 直接返回图片。
 - **启停**：`restart_game` 重开当前正在运行的游戏，没有游戏在运行时报错。
 - **文件**：
@@ -119,7 +125,22 @@ PRiSM 将 45 个 MCP 工具划分为 1 个基础入口工具与 13 项细粒度�
   3. `apply_machine_sync` 默认带走全部新增和不同的文件，不删除任何东西；`include`、`exclude` 缩小范围，`overwriteKept` 逐个点名覆盖保留的文件，`deleteExtra` 删除只在本机有的文件。保留的配置用 `read_machine_file` 各读一份，再用 `edit_machine_file` 合并。
   4. `restore_machine_sync` 整批还原最近一次同步，可以连续往回退，每个目录留最近 3 次。
   - 传输地址与一次性密钥只在平台和两台机台之间传递，不返回给 AI，也不写入审计。细节见 [Launcher README](../clients/prism-launcher/README.md)。
-- 没有提供 PowerShell、单独删除文件、kiosk 设置与启动器更新。
+- **文件管理、下载与解压**（`write:files`）：
+  - `manage_machine_files` 新建文件夹、改名或移动、复制、删除。删除不留备份，无法还原。`launcher.json`、`agent.json` 同样不能作为来源或目标。
+  - `download_to_machine` 让启动器从 HTTPS 直链或 QQ 闪传下载到机台目录：`inspect` 只列出文件和同名冲突（最多列 300 个，`filesTotal` 为总数），`start` 在后台下载，`cancel` 取消。任务状态为 `captcha_required` 时需要有人在网页的机台下载页完成滑块验证，MCP 不转发验证结果。
+  - `extract_machine_archive` 在后台解压机台上的压缩包；带 `smart` 时启动器识别其中的游戏数据包，任务停在 `awaiting_confirm`，再用 `place` 指定各包的位置或 `discard` 放弃。压缩包密码不写入操作记录。
+  - `get_machine_transfer` 查下载或解压的进度；`manage_machine_task` 从任务列表移除任务或重试失败的任务。
+- **命令与启动配置**（`write:shell`，默认不勾选）：
+  - `run_machine_powershell` 以启动器所在账号执行脚本（kiosk 机台上是 kiosk 账号，没有管理员权限），超时 1 到 120 秒，默认 15 秒。目录限制对脚本不起作用。
+  - `run_machine_system_command` 经后台服务以 SYSTEM 执行，只有店铺负责人可用，每次都要带机台的维护口令；口令只能在机台本地设置，连续输错 5 次锁定 15 分钟。
+  - 两者的输出只在当次调用返回，超过约 4 万字符时只保留末尾。操作记录只保存退出码、是否超时和耗时，用同一 `operationId` 重试不会再得到输出。SYSTEM 命令的完整脚本写入店铺审计，口令既不保存，也不计入判断重试是否相同的摘要。
+  - `get_machine_setup` 返回游戏列表（含启动路径和选项）、默认游戏、允许目录和更新源；`set_machine_setup` 只改传入的项，`games` 是整份替换。改启动路径等于指定机台运行哪个程序，改允许目录会放宽文件工具的范围，所以归在这项权限里。
+  - `install_machine_update` 从机台上的文件或 HTTPS 直链安装启动器（`update.apply`），用于连不上正常更新源的机台。
+- **Kiosk、弹窗与后台服务**（`write:kiosk`，只有店铺负责人可用，默认不勾选）：
+  - `read_machine_kiosk` 按 `what` 读取 kiosk 配置（XML、`revision`、各配置的允许程序）、最近被 Windows 拦下的程序、可用账号、弹窗屏蔽状态与修改记录、后台服务版本与更新情况。读取同样经过后台服务并写入审计。
+  - `change_machine_kiosk` 增删允许的程序、替换整份 XML、把配置指向安装程序放好的启动器、新建 kiosk 或还原上一次修改。除还原外都要带 `revision`。整份 XML 不写入操作记录。
+  - `set_machine_popups` 逐项屏蔽或恢复 Windows 弹窗；`update_machine_service` 让后台服务检查并安装自己的新版（0.3.17 起）。
+- 没有通过 MCP 提供的：安装或卸载后台服务（会重新签发机台令牌）、QQ 闪传的滑块验证、节点的创建与删除。
 
 ## OAuth 端点与账号管理端点
 
