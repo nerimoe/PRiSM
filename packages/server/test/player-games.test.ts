@@ -61,7 +61,20 @@ async function fixture(programs: unknown[] = PROGRAMS) {
      VALUES ('shop','cab',?,?,?,'observed',?)`, [capabilityId, key, JSON.stringify(value), NOW]);
   setState("hinata_io", "link", "online");
 
-  const launcher = { online: true, program: "maimai" as string | null, reads: 0, calls: [] as Array<[string, Record<string, unknown>]>, configs: [] as any[] };
+  // What the launcher's relay stored of it (`node_presence`): setting either writes the row, as the relay does.
+  const stored = { online: true, program: "maimai" as string | null };
+  const store = () => sqlite.run(
+    "INSERT OR REPLACE INTO node_presence(channel,shop_id,online,e2ee,program,updated_at) VALUES ('ln_channel','shop',?,0,?,?)",
+    [stored.online ? 1 : 0, stored.program, NOW]);
+  store();
+  const launcher = {
+    get online() { return stored.online; },
+    set online(value: boolean) { stored.online = value; store(); },
+    get program() { return stored.program; },
+    set program(value: string | null) { stored.program = value; store(); },
+    /** How often the relay itself was asked: pages read what it stored instead. */
+    reads: 0, calls: [] as Array<[string, Record<string, unknown>]>, configs: [] as any[],
+  };
   const relay = {
     getByName: () => ({
       async nodeStatus() { launcher.reads++; return { online: launcher.online, program: launcher.program }; },

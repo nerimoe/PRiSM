@@ -166,7 +166,10 @@ export function useSetupStatus(
   }, [enabled, reload]);
   useEffect(() => {
     if (!enabled || !status?.botIssued || status.botConnected) return;
-    const timer = setInterval(() => void reload(), 15_000);
+    // Waiting for the bot to connect is only worth a read while someone is looking.
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "hidden") void reload();
+    }, 15_000);
     return () => clearInterval(timer);
   }, [enabled, status?.botIssued, status?.botConnected, reload]);
   return { status, loaded: !enabled || loaded, reload };

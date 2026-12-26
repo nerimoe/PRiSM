@@ -305,6 +305,8 @@ export const sqliteSchema = [
   )`,
   ...deviceEventSchema,
   `CREATE INDEX IF NOT EXISTS idx_sessions_player_status ON sessions(shop_id, player_id, status)`,
+  // A shop's active sessions alone: counting or listing them must not read every session it ever had.
+  `CREATE INDEX IF NOT EXISTS idx_sessions_shop_active ON sessions(shop_id, player_id) WHERE status = 'active'`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_active_plan
     ON sessions(shop_id, player_id, json_extract(pricing_config_ids_json, '$[0]'))
     WHERE status = 'active' AND json_array_length(pricing_config_ids_json) = 1 AND pricing_config_ids_json != '["default"]'`,

@@ -383,6 +383,11 @@ describe("MachineRelay Home Assistant watch", () => {
         async relayOnline(...args: unknown[]) { calls.push(["online", ...args]); },
         async relayOffline(...args: unknown[]) { calls.push(["offline", ...args]); },
         async haReport(...args: unknown[]) { calls.push(["report", ...args]); },
+        // A beat is one call: that the node is here, then each thing it reports.
+        async relayBeat(shopId: string, key: string, channel: string, options: unknown, reports: unknown[]) {
+          calls.push(["online", shopId, key, channel, options]);
+          for (const report of reports) calls.push(["report", shopId, key, report]);
+        },
       }),
     };
     return { ...ctx, calls };
@@ -418,6 +423,60 @@ describe("MachineRelay Home Assistant watch", () => {
     await relay.webSocketMessage(ws as any, beat);
     const session = (ws.deserializeAttachment() as { session: string }).session;
     expect(calls).toEqual([["online", "shop-1", "machine-1", "m_chan", { session, restart: true }]]);
+  });
+
+  it("tells the hub of a standby once and then keeps quiet, until its watch changes hands or five minutes pass", async () => {
+    const { relay, sockets, calls } = withHub();
+    await relay.fetch(upgradeWithChannel());
+    const ws = sockets[0]!;
+    await relay.webSocketMessage(ws as any, JSON.stringify({ action: "CLIENT_HELLO", body: { auth: "bearer", events: [], features: ["ha.watch"] } }));
+    const session = (ws.deserializeAttachment() as { session: string }).session;
+    const standby = JSON.stringify({ jsonrpc: "2.0", method: "io.heartbeat", params: { ha: [] } });
+    const offered = ["online", "shop-1", "machine-1", "m_chan", { session, restart: true }];
+    calls.length = 0;
+    // The hub knows its candidates: a node with no watch has nothing new to say a minute later.
+    for (let beat = 0; beat < 5; beat++) await relay.webSocketMessage(ws as any, standby);
+    expect(calls).toEqual([offered]);
+    // The hub hands it the watch and it still reports none: that is news at once.
+    expect((await relay.watchHa({ term: 1, connections: [] })).ok).toBe(true);
+    await relay.webSocketMessage(ws as any, standby);
+    await relay.webSocketMessage(ws as any, standby);
+    expect(calls).toEqual([offered, offered]);
+    // Five minutes on it says so again, which is what brings back a candidate the hub let go of.
+    ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), standbyToldAt: Date.now() - 5 * 60_000 });
+    await relay.webSocketMessage(ws as any, standby);
+    await relay.webSocketMessage(ws as any, standby);
+    expect(calls).toEqual([offered, offered, offered]);
+  });
+
+  it("makes one call to the hub for a watching beat, with every connection's health, at every beat", async () => {
+    const { relay, sockets, calls } = withHub();
+    const beats: unknown[][] = [];
+    const hub = (relay as any).env.SHOP_HUB.getByName();
+    (relay as any).env.SHOP_HUB = { getByName: () => ({ ...hub, async relayBeat(...args: unknown[]) { beats.push(args); return hub.relayBeat(...args); } }) };
+    await relay.fetch(upgradeWithChannel());
+    const ws = sockets[0]!;
+    await relay.webSocketMessage(ws as any, JSON.stringify({ action: "CLIENT_HELLO", body: { auth: "bearer", events: [], features: ["ha.watch"] } }));
+    const session = (ws.deserializeAttachment() as { session: string }).session;
+    const health = [{ term: 3, connection: "ha_1", connected: true, error: null }, { term: 3, connection: "ha_2", connected: false, error: "refused" }];
+    const watching = JSON.stringify({ jsonrpc: "2.0", method: "io.heartbeat", params: { ha: health } });
+    calls.length = 0;
+    await relay.webSocketMessage(ws as any, watching);
+    expect(beats).toHaveLength(1);
+    // What the hub hears is what it heard as separate calls, in the same order.
+    expect(calls).toEqual([
+      ["online", "shop-1", "machine-1", "m_chan", { session, restart: false }],
+      ["report", "shop-1", "machine-1", { method: "ha.status", params: health[0] }],
+      ["report", "shop-1", "machine-1", { method: "ha.status", params: health[1] }],
+    ]);
+    // A lease is renewed by every beat: a watching node is never kept quiet.
+    await relay.webSocketMessage(ws as any, watching);
+    await relay.webSocketMessage(ws as any, watching);
+    expect(beats).toHaveLength(3);
+    // It loses its watch: the first beat without one is heard at once.
+    await relay.webSocketMessage(ws as any, JSON.stringify({ jsonrpc: "2.0", method: "io.heartbeat", params: { ha: [] } }));
+    expect(beats).toHaveLength(4);
+    expect(calls.at(-1)).toEqual(["online", "shop-1", "machine-1", "m_chan", { session, restart: true }]);
   });
 
   it("uses the same heartbeat expiry to mark the IO offline and withdraw its HA assignment without a page refresh", async () => {

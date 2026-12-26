@@ -43,6 +43,7 @@ import {
   type BoardStates,
   type BoardWatchers,
 } from "./board-state";
+import { useCurrentOccupancy, useFallbackReads, useRefresher } from "./board-refresh";
 import { DeltaBadge } from "./DashboardCharts";
 import {
   deltaIndicator,
@@ -58,6 +59,9 @@ import { button, money, segment, useMerchant, useResource } from "./shared";
 import { useBoardLive } from "./use-board-live";
 
 type DeviceFilter = "all" | "running" | "occupied" | "alert";
+
+/** The least time between two reads the hub's changes ask for, however busy the shop is. */
+const CHANGE_READ_MS = 15_000;
 
 export function DashboardPage() {
   const { t } = useI18n();
@@ -152,7 +156,7 @@ export function DashboardPage() {
       );
       setPowerOffAt(r.powerOffAt ?? {});
     } catch {
-      // Keep last known occupancy until the next poll.
+      // Keep last known occupancy until the next read.
     }
   }, [shopId]);
 
@@ -160,11 +164,20 @@ export function DashboardPage() {
     if (!canResources) return;
     void loadDevices();
     void readOccupancy();
-    const timer = setInterval(() => {
-      void readOccupancy();
-    }, 30_000);
-    return () => clearInterval(timer);
   }, [canResources, loadDevices, readOccupancy]);
+
+  // No timer reads who is on a resource: the hub says when it changed. A burst of changes is one
+  // read, and a tab nobody looks at reads when it is shown again.
+  const askDevices = useRefresher(() => void loadDevices(), CHANGE_READ_MS);
+  const askOccupancy = useRefresher(() => void readOccupancy(), CHANGE_READ_MS);
+  /** Whether the hub can be reached: null until the connection has opened or failed once. */
+  const [linked, setLinked] = useState<boolean | null>(null);
+  const wasLinked = useRef<boolean | null>(null);
+  useEffect(() => {
+    setLinked(null);
+    wasLinked.current = null;
+  }, [shopId]);
+  const hasDevices = canResources && (devices?.length ?? 0) > 0;
 
   const hasStateDevices =
     canResources &&
@@ -175,17 +188,35 @@ export function DashboardPage() {
 
   useBoardLive(
     shopId,
-    hasStateDevices,
+    hasDevices,
     useCallback((frame: BoardFrame) => {
       if (frame.type === "watchers") {
         setWatchers(frame);
         return;
       }
+      if (frame.type === "changed") {
+        if (frame.what === "occupancy") askOccupancy();
+        else askDevices();
+        return;
+      }
       const now = Date.now();
       for (const id of framedDevices(frame)) pushedAt.current[id] = now;
       setStates((previous) => applyBoardFrame(previous, frame));
-    }, []),
+    }, [askDevices, askOccupancy]),
+    useCallback((open: boolean) => {
+      // What changed while the hub could not be reached was never said. The first
+      // connection follows the reads made when the page opened.
+      if (open && wasLinked.current !== null) {
+        askDevices();
+        askOccupancy();
+      }
+      wasLinked.current = open;
+      setLinked(open);
+    }, [askDevices, askOccupancy]),
   );
+  // Only while the hub cannot be reached is there anything to read on a timer.
+  useFallbackReads(hasDevices && linked === false, () => void readOccupancy());
+  const currentOccupancy = useCurrentOccupancy(occupancy);
 
   const unread = states === null;
   const awaiting =
@@ -209,12 +240,12 @@ export function DashboardPage() {
       summarizeDashboardDevices(
         devices ?? [],
         states,
-        occupancy,
+        currentOccupancy,
         powerOffAt,
         statesFailed && states === null,
         bots,
       ),
-    [devices, states, occupancy, powerOffAt, statesFailed, bots],
+    [devices, states, currentOccupancy, powerOffAt, statesFailed, bots],
   );
 
   const filteredDevices = useMemo(() => {

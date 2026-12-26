@@ -35,7 +35,9 @@ class SqliteD1 implements D1DatabaseLike {
   }
 }
 
-function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" } = {}) {
+function fixture(options: { relay?: "online" } = {}) {
+  /** How often a relay was asked how its node is doing. */
+  const relayAsks = { count: 0 };
   const sqlite = new Database(":memory:");
   sqlite.exec(`
     CREATE TABLE shops(
@@ -76,14 +78,18 @@ function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" }
     ...(options.relay
       ? {
           MACHINE_RELAY: {
+            // The listing reads what relays stored (`node_presence`); it asks none of them.
             getByName: () => ({
               async getCapabilities() {
-                if (options.relay === "throwing") throw new Error("durable object unreachable");
-                return {
-                  online: options.relay !== "offline",
-                  e2ee: options.relay === "e2ee",
-                  agents: [],
-                };
+                relayAsks.count++;
+                throw new Error("the listing must not ask a relay");
+              },
+              async nodeStatus() {
+                relayAsks.count++;
+                throw new Error("the listing must not ask a relay");
+              },
+              async pushConfig() {
+                return { delivered: false };
               },
             }),
           },
@@ -96,7 +102,17 @@ function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" }
     await next();
   });
   app.route("/api/v1/merchant", merchantResourceRouter);
-  return { app, env, sqlite };
+  return { app, env, sqlite, relayAsks };
+}
+
+/** What the IO's relay stored of its connection, as `MachineRelay` writes it. */
+function storePresence(sqlite: Database, presence: { online: boolean; e2ee?: boolean }) {
+  const node = sqlite.query<{ channel: string }, []>("SELECT channel FROM shop_nodes WHERE shop_id='shop-1' AND kind='hinata_io'").get();
+  if (!node) throw new Error("the machine has no IO node");
+  sqlite.run(
+    "INSERT OR REPLACE INTO node_presence(channel,shop_id,online,e2ee,updated_at) VALUES (?,'shop-1',?,?,'2026-01-01T00:00:00.000Z')",
+    [node.channel, presence.online ? 1 : 0, presence.e2ee ? 1 : 0],
+  );
 }
 
 async function create(app: Hono<AppBindings>, env: Env, body: Record<string, unknown>) {
@@ -262,40 +278,49 @@ describe("embedded relay machine configuration", () => {
 });
 
 describe("embedded relay connection status", () => {
-  async function listStatus(fixtureOptions: Parameters<typeof fixture>[0]) {
-    const { app, env } = fixture(fixtureOptions);
+  async function listStatus(
+    fixtureOptions: Parameters<typeof fixture>[0],
+    presence?: { online: boolean; e2ee?: boolean },
+  ) {
+    const { app, env, sqlite, relayAsks } = fixture(fixtureOptions);
     await create(app, env, { relayConnection: "embedded" });
+    if (presence) storePresence(sqlite, presence);
+    relayAsks.count = 0;
     const listed = await app.fetch(
       new Request("https://prism.test/api/v1/merchant/machines?shopId=shop-1"),
       env,
     );
-    return ((await listed.json()) as any).machines[0];
+    return { machine: ((await listed.json()) as any).machines[0], relayAsks: relayAsks.count };
   }
 
   it("reports a connected IO as online", async () => {
-    expect((await listStatus({ relay: "online" })).relayOnline).toBe(true);
+    expect((await listStatus({ relay: "online" }, { online: true })).machine.relayOnline).toBe(true);
   });
 
   it("reports a disconnected IO as offline", async () => {
-    // A machine with a valid token whose IO is not connected is genuinely
-    // offline, which is different from "we could not ask".
-    expect((await listStatus({ relay: "offline" })).relayOnline).toBe(false);
+    expect((await listStatus({ relay: "online" }, { online: false })).machine.relayOnline).toBe(false);
   });
 
-  it("reports unknown, not offline, when the relay cannot be reached", async () => {
-    // Blanking the board or claiming offline would both mislead the store.
-    const machine = await listStatus({ relay: "throwing" });
-    expect(machine.relayOnline).toBeNull();
+  it("reports an IO that never connected as offline", async () => {
+    // No relay has written about it: nothing ever connected.
+    expect((await listStatus({ relay: "online" })).machine.relayOnline).toBe(false);
+  });
+
+  it("lists the shop without asking any relay", async () => {
+    // A board that lists the shop must not wake one object per node.
+    const listed = await listStatus({ relay: "online" }, { online: true });
+    expect(listed.machine.relayOnline).toBe(true);
+    expect(listed.relayAsks).toBe(0);
   });
 
   it("reports unknown when no relay binding is configured", async () => {
-    expect((await listStatus({})).relayOnline).toBeNull();
+    expect((await listStatus({})).machine.relayOnline).toBeNull();
   });
 
   it("surfaces that the IO is still encrypting", async () => {
     // Embedded mode cannot read E2EE payloads, so the editor must be able to
     // tell the store to clear remotePassword.
-    expect((await listStatus({ relay: "e2ee" })).relayE2ee).toBe(true);
+    expect((await listStatus({ relay: "online" }, { online: true, e2ee: true })).machine.relayE2ee).toBe(true);
   });
 
   it("leaves an external machine without a direct connection status", async () => {

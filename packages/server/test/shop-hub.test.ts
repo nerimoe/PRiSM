@@ -881,9 +881,11 @@ describe("ShopHub device pages", () => {
   class PageSocket {
     /** Everything sent to it, in order. */
     readonly all: any[] = [];
-    /** What it was sent about devices. The board's watcher list is asserted on its own, in `watchers`. */
-    get sent() { return this.all.filter((frame) => frame.type !== "watchers"); }
+    /** What it was sent about devices. The board's watcher list and its word to read again are asserted on their own. */
+    get sent() { return this.all.filter((frame) => frame.type !== "watchers" && frame.type !== "changed"); }
     get watchers() { return this.all.filter((frame) => frame.type === "watchers"); }
+    /** What a board was told to read again, in order. */
+    get changed(): string[] { return this.all.filter((frame) => frame.type === "changed").map((frame) => frame.what); }
     attachment: unknown = null;
     tags: string[] = [];
     send(data: string) { this.all.push(JSON.parse(data)); }
@@ -1163,6 +1165,30 @@ describe("ShopHub device pages", () => {
     await hub.haReport(SHOP, "a", states(1, connectionId, [["switch.a", "on", NOON, NOON]]));
     await hub.haReport(SHOP, "a", states(1, connectionId, [["switch.a", "off", "2026-10-21T09:30:00.000Z", "2026-10-21T09:30:00.000Z"]], false));
     expect(board.sent.filter((frame) => frame.type === "state")).toEqual([{ type: "state", power: "off", deviceId: "m1" }]);
+  });
+
+  it("tells a board to read again what it lists, and computes none of it", async () => {
+    const { hub, sockets } = await fixture();
+    await openBoard(hub);
+    await open(hub, "m1");
+    const [board, pageSocket] = sockets as PageSocket[];
+    const before = pageSocket!.all.length;
+    // A node connected or fell silent: only boards list nodes.
+    await hub.boardsChanged("nodes");
+    expect(board!.changed).toEqual(["nodes"]);
+    expect(pageSocket!.all).toHaveLength(before);
+    // What a resource or the shop shows is on the boards as well as on its pages.
+    await hub.pagesChanged({ device: "m1" }, "link");
+    await hub.pagesChanged({ shop: true }, "shop");
+    expect(board!.changed).toEqual(["nodes", "link", "shop"]);
+    // A player's bill is on no board.
+    await hub.pagesChanged({ player: "p1" }, "billing");
+    expect(board!.changed).toEqual(["nodes", "link", "shop"]);
+    // What moves an idle timer moves who is on a resource and when it switches off.
+    await hub.idleEvents(SHOP, [{ kind: "sessions" }]);
+    expect(board!.changed).toEqual(["nodes", "link", "shop", "occupancy"]);
+    // Nothing a board is told to read again carries a value.
+    expect(board!.all.filter((frame) => frame.type === "changed").every((frame) => Object.keys(frame).sort().join() === "type,what")).toBe(true);
   });
 
   it("keeps boards, device pages and bots apart", async () => {

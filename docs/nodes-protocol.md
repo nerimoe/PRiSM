@@ -31,7 +31,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 挂在 `/api/v1/merchant` 下（需要 `admin` 或该店设备管理权限）：
 
 ### 节点管理（`packages/server/src/routes/platform/merchant-nodes.ts`）
-- `GET /nodes?shopId=<id>&kind=<hinata_io|launcher|iot>`：列出店铺节点、实时在线态、版本/型号、当前运行程序及各资源绑定关系（含 IoT 节点已占用 GPIO 引脚）。
+- `GET /nodes?shopId=<id>&kind=<hinata_io|launcher|iot>`：列出店铺节点、在线态（读各节点中继存在 `node_presence` 里的最近状态，不逐个询问节点，见 [外部入口与机器软件接入指南](integrations-and-machines.md)）、版本/型号、当前运行程序及各资源绑定关系（含 IoT 节点已占用 GPIO 引脚）。
 - `POST /nodes` / `PATCH /nodes/:id` / `DELETE /nodes/:id?shopId=<id>`：底层节点管理接口（支持脚本/自动化调用；日常商家后台直接在资源页管理，无需单独硬件中心）。
 - `GET /beacons?shopId=<id>`：返回店铺启用中的 BLE 信标池（`{ nodeId, nodeName, resourceId, beaconId, txPower, rssiThreshold }`）。
 
