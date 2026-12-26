@@ -7,13 +7,24 @@ const PING_MS = 30_000;
 
 /**
  * The device board's channel to the shop hub: one WebSocket for the whole shop,
- * opened while the board is. The hub sends the shop's state when it connects and
- * every change of a live device after. A dropped connection is reopened with a
- * growing wait, and the hub sends the whole shop again when it is back.
+ * opened while the board is. The hub sends the shop's state when it connects,
+ * every change of a live device after, and a word whenever something the board
+ * lists is to be read again. A dropped connection is reopened with a growing
+ * wait, and the hub sends the whole shop again when it is back.
+ *
+ * `onLink` hears the connection open (`true`) and fail or drop (`false`): what
+ * changed while it was down was never said, so the board reads when it is back.
  */
-export function useBoardLive(shopId: string, enabled: boolean, onFrame: (frame: BoardFrame) => void): void {
+export function useBoardLive(
+  shopId: string,
+  enabled: boolean,
+  onFrame: (frame: BoardFrame) => void,
+  onLink?: (open: boolean) => void,
+): void {
   const latest = useRef(onFrame);
   latest.current = onFrame;
+  const link = useRef(onLink);
+  link.current = onLink;
   useEffect(() => {
     if (!enabled || !shopId || typeof WebSocket === "undefined") return;
     let socket: WebSocket | null = null;
@@ -30,6 +41,7 @@ export function useBoardLive(shopId: string, enabled: boolean, onFrame: (frame: 
         ping = setInterval(() => {
           if (opened.readyState === WebSocket.OPEN) opened.send("ping");
         }, PING_MS);
+        link.current?.(true);
       };
       opened.onmessage = (event) => {
         const frame = parseBoardFrame(String(event.data));
@@ -40,7 +52,9 @@ export function useBoardLive(shopId: string, enabled: boolean, onFrame: (frame: 
       opened.onclose = () => {
         if (socket !== opened) return;
         if (ping) clearInterval(ping);
-        if (!stopped) retry = setTimeout(connect, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]);
+        if (stopped) return;
+        link.current?.(false);
+        retry = setTimeout(connect, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]);
       };
     };
     connect();

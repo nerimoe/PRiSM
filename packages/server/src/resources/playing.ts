@@ -12,6 +12,7 @@ import { machineRelayNamespace } from "../gateway/machine-relay-gateway.js";
 import type { LauncherProgram } from "../hardware/node-protocol.js";
 import type { CapabilityId, CoinConfig, HinataConfig, HostConfig, KeysConfig } from "./capabilities/catalog.js";
 import { capabilities } from "./capabilities/catalog.js";
+import { readNodePresence } from "./node-presence.js";
 import { resolveNodeChannel } from "./nodes.js";
 import { coinConfigOf, hostConfigOf, type BoundCapability, type Resource } from "./resource.js";
 
@@ -33,8 +34,8 @@ export async function runningGame(db: D1DatabaseLike, env: Env, device: Resource
   const host = hostConfigOf(device);
   if (!host) return null;
   const target = await resolveNodeChannel(db, device.shopId, host.nodeId);
-  const relay = machineRelayNamespace(env);
-  const live = target?.enabled && relay ? await relay.getByName(target.channel).nodeStatus().catch(() => null) : null;
+  // What the launcher's relay last stored: it writes the game whenever it changes, so nothing has to ask it.
+  const live = target?.enabled && machineRelayNamespace(env) ? await readNodePresence(db, target.channel).catch(() => null) : null;
   const program = live?.online ? live.program : null;
   return host.programs.some((one) => one.name === program) ? program : null;
 }

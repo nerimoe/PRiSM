@@ -528,6 +528,7 @@ describe("pre-fork shop data restore on migrated D1 schema",()=>{
       live_activity_tokens:"push tokens of players' phones",
       mcp_grants:"authorised clients",
       mcp_refresh_tokens:"authorised clients",
+      node_presence:"which edge nodes are connected right now",
       mcp_tokens:"authorised clients",
       operation_locks:"short-lived locks",
       page_reports:"network diagnostics of scanned pages",

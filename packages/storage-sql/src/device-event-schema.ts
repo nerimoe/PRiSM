@@ -30,6 +30,17 @@ export const deviceEventSchema = [
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS shop_nodes_credential ON shop_nodes(credential_hash) WHERE credential_hash IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS shop_nodes_shop_kind ON shop_nodes(shop_id, kind)`,
+  `CREATE TABLE IF NOT EXISTS node_presence (
+    channel TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL,
+    online INTEGER NOT NULL DEFAULT 0 CHECK (online IN (0, 1)),
+    e2ee INTEGER NOT NULL DEFAULT 0 CHECK (e2ee IN (0, 1)),
+    version TEXT,
+    model TEXT,
+    program TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS node_presence_shop ON node_presence(shop_id)`,
   `CREATE TABLE IF NOT EXISTS device_capabilities (
     shop_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
@@ -125,6 +136,8 @@ export const deviceEventSchema = [
     UNIQUE (shop_id, card_hash)
   )`,
   `CREATE INDEX IF NOT EXISTS resource_occupancies_open ON resource_occupancies(shop_id, resource_id, ended_at)`,
+  // A shop's open occupancies alone: who is on its resources now must not read every stay it ever had.
+  `CREATE INDEX IF NOT EXISTS resource_occupancies_shop_open ON resource_occupancies(shop_id, resource_id) WHERE ended_at IS NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS device_capabilities_credential ON device_capabilities(credential_hash) WHERE credential_hash IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS shop_events_device ON shop_events(shop_id, device_id, occurred_at)`,
   `CREATE INDEX IF NOT EXISTS shop_events_shop_occurred ON shop_events(shop_id, occurred_at, id)`,

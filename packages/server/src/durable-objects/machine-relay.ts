@@ -9,7 +9,8 @@ import type { AwaitSpec, Awaited } from "../resources/capabilities/bus.js";
 import { cabinetChanges, coinGate, coinLimit, isCabinetBooks, type CabinetBooks } from "../resources/capabilities/cabinet.js";
 import { hasSeveralGames, playing, runningGame } from "../resources/playing.js";
 import { can, coinConfigOf, hinataConfigOf, hostConfigOf, loadResource, programLabel } from "../resources/resource.js";
-import { cardRead, pagesChanged, shopHub } from "./shop-hub-client.js";
+import { boardsChanged, cardRead, pagesChanged, shopHub } from "./shop-hub-client.js";
+import { writeNodePresence, type NodePresence } from "../resources/node-presence.js";
 import { createCardStore, reportedCard, withoutCardNumber } from "../resources/cards.js";
 import { bindReaderCard, type CardCapture, type CardCaptureResult } from "../resources/card-capture.js";
 import {
@@ -20,6 +21,7 @@ import {
   prepareMessageForClient,
   type CabinetSnapshot,
   type ClientCapabilities,
+  type HaConnectionHealth,
   type IoEventMethod,
   type IoReader,
   type RelayMessage,
@@ -54,6 +56,8 @@ const CAPTURE_KEY = "card-capture";
 const CABINET_KEY = "cabinet-books";
 /** Books read before it was known whose they are, with the connection they came through. */
 const LOOSE_CABINET_KEY = "cabinet-books?";
+/** The `cabinet` state this connection last stored for the device, so the same read is not stored again. */
+const CABINET_STORED_KEY = "cabinet-stored";
 /** The credit last judged against the limit, so a repeated beat costs nothing. */
 const CABINET_JUDGED_KEY = "cabinet-judged";
 /** Whether the cabinet was last at its limit, so pages hear only when that flips. */
@@ -64,7 +68,11 @@ const READERS_KEY = "readers";
 const RPC_TIMEOUT_MS = 5000;
 const ONLINE_KEY = "online";
 const LAST_LINK_KEY = "last-link";
+/** What `node_presence` holds of this node, so an unchanged node writes nothing. */
+const PRESENCE_KEY = "presence";
 const HA_SESSION_KEY = "ha-session";
+/** How long a node that holds no watch says nothing more of it to the shop hub, once the hub has heard. */
+const STANDBY_TELL_MS = 5 * 60_000;
 /** The last game a launcher restarted, and when. */
 const LAST_RESTART_KEY = "last-game-restart";
 /**
@@ -122,6 +130,10 @@ type Attachment = ClientCapabilities & {
   model?: string | null;
   program?: string | null;
   maintenance?: boolean;
+  /** The maintenance state this connection has stored as the device's; unset until it has stored one. */
+  maintenanceStored?: boolean;
+  /** When the shop hub last heard that this node holds no watch; unset while it holds one or has not said. */
+  standbyToldAt?: number;
   /**
    * The game whose IO this is, for as long as it is connected: an IO lives in one
    * game's process. Null on a machine without several games; absent while not known.
@@ -200,6 +212,41 @@ export class MachineRelay extends BaseDurableObject<Env> {
 
   /** Unified JSON-RPC calls in flight to any node (`launcher`, `iot`, etc.), by request id. */
   private readonly nodeCalls = new Map<string, { ws: WebSocket; finish: (reply: NodeCallReply) => void }>();
+
+  /** `PRESENCE_KEY` as last read or written; undefined until this wake has looked. */
+  private presenceSent: string | null | undefined;
+
+  /**
+   * Store what listings show of this node (`node_presence`) and tell the open
+   * boards, when it differs from what is stored. Listings read the row, so
+   * nothing has to ask this object how its node is doing.
+   */
+  private async publishPresence(): Promise<void> {
+    const channel = await this.channel();
+    if (!channel?.channel) return;
+    const live = this.liveAgents();
+    const attachment = live[0]?.deserializeAttachment() as Attachment | null | undefined;
+    const presence: NodePresence = {
+      online: live.length > 0,
+      e2ee: live.some((ws) => this.socketE2ee(ws)),
+      version: attachment?.version ?? null,
+      model: attachment?.model ?? null,
+      program: attachment?.program ?? null,
+    };
+    const encoded = JSON.stringify(presence);
+    if (this.presenceSent === undefined) this.presenceSent = (await this.ctx.storage.get<string>(PRESENCE_KEY)) ?? null;
+    if (this.presenceSent === encoded) return;
+    try {
+      await writeNodePresence(this.env.DB, { shopId: channel.shopId, channel: channel.channel, presence });
+    } catch (error) {
+      // Not remembered as written: the node's next message tries again.
+      log.error(`could not store node ${channel.nodeId ?? channel.channel}'s presence`, { event: "node_presence_write_failed", shopId: channel.shopId, channel: channel.channel, error });
+      return;
+    }
+    this.presenceSent = encoded;
+    await this.ctx.storage.put(PRESENCE_KEY, encoded);
+    await boardsChanged(this.env, channel.shopId, "nodes");
+  }
 
   private socketKind(ws: WebSocket): NodeKind {
     return (ws.deserializeAttachment() as Attachment | null)?.kind ?? "hinata_io";
@@ -293,6 +340,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     const attachment = (ws.deserializeAttachment() ?? {}) as Attachment;
     if ((attachment.program ?? null) === program) return;
     ws.serializeAttachment({ ...attachment, program } satisfies Attachment);
+    await this.publishPresence();
     await this.launcherPageChanged();
   }
 
@@ -477,6 +525,9 @@ export class MachineRelay extends BaseDurableObject<Env> {
       ...(channelName ? { channel: channelName } : {}),
     };
     await this.ctx.storage.put<Channel>(CHANNEL_KEY, storedChannel);
+    // A new connection stores its first read whatever the last one stored: the device's
+    // state may have been replaced meanwhile (a shop restored from a backup).
+    await this.ctx.storage.delete(CABINET_STORED_KEY);
 
     const capabilities = capabilitiesFromRequest(request);
     const pair = new WebSocketPair();
@@ -507,6 +558,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       await this.ctx.storage.put(ONLINE_KEY, true);
       await this.setLink(true);
       await this.syncPresence();
+      await this.publishPresence();
     }
 
     if (kind === "hinata_io") {
@@ -615,6 +667,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     if (channel && key) await shopHub(this.env, channel.shopId)?.relayOffline(channel.shopId, key, { session });
     if (!this.liveAgents().length) await this.ctx.storage.put(ONLINE_KEY, false);
     else await this.setLink(true);
+    await this.publishPresence();
   }
 
   private async syncPresence(): Promise<WebSocket[]> {
@@ -773,6 +826,15 @@ export class MachineRelay extends BaseDurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
+    try {
+      await this.receive(ws, message);
+    } finally {
+      // A hello, a beat or a first message may have changed what listings show of this node.
+      await this.publishPresence();
+    }
+  }
+
+  private async receive(ws: WebSocket, message: string): Promise<void> {
     // Anything at all is proof of life: the beat is the reliable case, but a
     // card, GPIO event, or command reply is just as good.
     await this.markSeen(ws);
@@ -823,17 +885,24 @@ export class MachineRelay extends BaseDurableObject<Env> {
         && (previous.program ?? null) !== (inbound.heartbeat.program ?? null);
       const maintenanceChanged = kind === "launcher" && typeof inbound.heartbeat.maintenance === "boolean"
         && (previous.maintenance ?? false) !== inbound.heartbeat.maintenance;
-      if (kind === "launcher" && typeof inbound.heartbeat.maintenance === "boolean" && channel) {
+      // Every beat says it, and only a change is worth the database: what this
+      // connection has stored already is not stored again a minute later.
+      if (kind === "launcher" && typeof inbound.heartbeat.maintenance === "boolean" && channel
+        && previous.maintenanceStored !== inbound.heartbeat.maintenance) {
         const machineId = await this.resolveMachineId(channel);
         if (machineId) {
           const enabled = inbound.heartbeat.maintenance;
+          let stored = false;
           await this.record("host.maintenance.changed", async (bus, bound) => {
             // An initial normal startup is a baseline, not an exit from maintenance.
             const initialOff = !enabled && !(await this.env.DB.prepare(
               "SELECT 1 AS present FROM device_state WHERE shop_id=? AND device_id=? AND capability='host' AND key='maintenance'",
             ).bind(bound.shopId, bound.machineId).first());
             await bus.reportMany([{ device: { id: bound.machineId }, capability: "host", key: "maintenance", value: enabled, quiet: initialOff }]);
+            stored = true;
           });
+          // A write that failed is tried again at the next beat.
+          if (stored) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), maintenanceStored: enabled } satisfies Attachment);
         }
       }
       // After the maintenance state is written: the page reads it.
@@ -842,19 +911,11 @@ export class MachineRelay extends BaseDurableObject<Env> {
         const key = watcherKeyOf(channel);
         const session = await this.ctx.storage.get<string>(HA_SESSION_KEY);
         if (!session || previous.session === session) {
-          await shopHub(this.env, channel.shopId)
-            ?.relayOnline(channel.shopId, key, channel.channel, {
-              session: previous.session,
-              restart: !inbound.heartbeat.ha.length,
-              kind,
-              ...(channel.label ? { label: channel.label } : {}),
-            })
-            .catch((error) => log.error(`could not refresh watcher node ${key} with shop hub`, { shopId: channel.shopId, key, error }));
-          for (const health of inbound.heartbeat.ha) {
-            await shopHub(this.env, channel.shopId)
-              ?.haReport(channel.shopId, key, { method: "ha.status", params: health })
-              .catch((error) => log.error(`could not pass node ${key}'s Home Assistant status to shop hub`, { shopId: channel.shopId, key, error }));
-          }
+          await this.beatToHub(ws, channel.shopId, key, channel.channel, inbound.heartbeat.ha, {
+            session: previous.session,
+            kind,
+            ...(channel.label ? { label: channel.label } : {}),
+          });
         }
       }
       return;
@@ -1038,11 +1099,9 @@ export class MachineRelay extends BaseDurableObject<Env> {
       const channel = await this.channel();
       const key = channel ? watcherKeyOf(channel) : "";
       if (channel?.channel && key && attachment?.ha) {
-        await shopHub(this.env, channel.shopId)
-          ?.relayOnline(channel.shopId, key, channel.channel, { session: attachment.session, restart: !inbound.ha.length })
-          .catch((error) => log.error(`could not tell the shop hub machine ${key} is online`, { shopId: channel.shopId, machineId: key, error }));
-      }
-      if (channel?.channel && key && inbound.ha.length) {
+        await this.beatToHub(ws, channel.shopId, key, channel.channel, inbound.ha, { session: attachment.session });
+      } else if (channel?.channel && key && inbound.ha.length) {
+        // An IO that never said it watches reports a watch all the same: pass on what it says.
         for (const health of inbound.ha) {
           await shopHub(this.env, channel.shopId)
             ?.haReport(channel.shopId, key, { method: "ha.status", params: health })
@@ -1170,12 +1229,18 @@ export class MachineRelay extends BaseDurableObject<Env> {
     const game = await this.gameOf(ws);
     const before = await this.lastBooks(game, ws, isCabinetBooks(snapshot) ? snapshot : null);
     const changes = isCabinetBooks(snapshot) && before ? cabinetChanges(before, snapshot) : [];
+    const { revision: _revision, readAtMs: _read, ...read } = snapshot;
+    const value = game === null ? read : { ...read, game: game ?? null };
+    // An IO reads its books every beat and they seldom differ: what this connection has stored
+    // as the device's state already is not sent to the database again a minute later.
+    const encoded = JSON.stringify(value);
+    if (!changes.length && (await this.ctx.storage.get<string>(CABINET_STORED_KEY)) === encoded) return;
+    let stored = false;
     await this.record("cabinet", async (bus, channel) => {
       const device = { id: channel.machineId };
-      const { revision: _revision, readAtMs: _read, ...read } = snapshot;
-      const value = game === null ? read : { ...read, game: game ?? null };
       // The read itself is not news; only what changed between reads is.
       await bus.reportMany([{ device, capability: "hinata_io", key: "cabinet", value, quiet: true }]);
+      stored = true;
       if (!before || !isCabinetBooks(snapshot) || !changes.length) return;
       const title = game ? programLabel(await loadResource(this.env.DB, channel.shopId, channel.machineId), game) : null;
       for (const change of changes) {
@@ -1188,6 +1253,8 @@ export class MachineRelay extends BaseDurableObject<Env> {
         } });
       }
     });
+    // A write that failed is tried again at the next beat.
+    if (stored) await this.ctx.storage.put(CABINET_STORED_KEY, encoded);
     const judged = `${game ?? ""}:${isCabinetBooks(snapshot) ? snapshot.players[0]?.credit ?? null : "unreadable"}`;
     if ((await this.ctx.storage.get(CABINET_JUDGED_KEY)) !== judged) {
       await this.ctx.storage.put(CABINET_JUDGED_KEY, judged);
@@ -1356,6 +1423,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       }
     }
     await this.syncPresence();
+    await this.publishPresence();
   }
 
   /** Connected nodes (`hinata_io` or `iot`) that can watch Home Assistant. */
@@ -1373,9 +1441,57 @@ export class MachineRelay extends BaseDurableObject<Env> {
     if (!socket) return { ok: false };
     try {
       socket.send(encodeNodeHaWatch(this.socketKind(socket), watch));
+      // Its watch changed hands: what it says at its next beat is news to the hub again.
+      const attachment = (socket.deserializeAttachment() ?? {}) as Attachment;
+      if (attachment.standbyToldAt !== undefined) {
+        const { standbyToldAt: _told, ...rest } = attachment;
+        socket.serializeAttachment(rest satisfies Attachment);
+      }
       return { ok: true };
     } catch {
       return { ok: false };
+    }
+  }
+
+  /**
+   * A beat from a node that can watch Home Assistant, as one call to the shop hub.
+   *
+   * A node holding a watch says how each connection is doing at every beat: that is
+   * its lease. A node holding none has nothing new to say: the hub knows it as a
+   * candidate from its hello and its first such beat, and picks among the candidates
+   * it knows whenever a slot opens. So the hub hears it again only every
+   * `STANDBY_TELL_MS`, which is also what brings back a candidate the hub let go of.
+   * A node that loses its watch, or is handed one, is heard at its next beat.
+   */
+  private async beatToHub(
+    ws: WebSocket,
+    shopId: string,
+    key: string,
+    channel: string,
+    health: readonly HaConnectionHealth[],
+    options: { session?: string; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+  ): Promise<void> {
+    const now = Date.now();
+    const toldAt = ((ws.deserializeAttachment() ?? {}) as Attachment).standbyToldAt;
+    if (!health.length && typeof toldAt === "number" && now - toldAt >= 0 && now - toldAt < STANDBY_TELL_MS) return;
+    try {
+      await shopHub(this.env, shopId)?.relayBeat(
+        shopId, key, channel,
+        { ...options, restart: !health.length },
+        health.map((params) => ({ method: "ha.status" as const, params })),
+      );
+    } catch (error) {
+      // Not remembered as heard: the next beat says it again.
+      log.error(`could not tell the shop hub of node ${key}'s beat`, { shopId, key, error });
+      return;
+    }
+    const attachment = (ws.deserializeAttachment() ?? {}) as Attachment;
+    if (health.length) {
+      if (attachment.standbyToldAt === undefined) return;
+      const { standbyToldAt: _told, ...rest } = attachment;
+      ws.serializeAttachment(rest satisfies Attachment);
+    } else {
+      ws.serializeAttachment({ ...attachment, standbyToldAt: now } satisfies Attachment);
     }
   }
 

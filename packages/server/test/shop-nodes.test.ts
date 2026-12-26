@@ -235,6 +235,10 @@ describe("IoT & Launcher server-driven node architecture", () => {
           async relayOnline(...args: unknown[]) { hubCalls.push(["online", ...args]); },
           async relayOffline(...args: unknown[]) { hubCalls.push(["offline", ...args]); },
           async haReport(...args: unknown[]) { hubCalls.push(["report", ...args]); },
+          async relayBeat(shopId: string, key: string, channel: string, options: unknown, reports: unknown[]) {
+            hubCalls.push(["online", shopId, key, channel, options]);
+            for (const report of reports) hubCalls.push(["report", shopId, key, report]);
+          },
         }),
       },
     });
@@ -520,6 +524,129 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(hostEvents.map((e) => e.name)).toContain("archive.completed");
     expect(hostEvents.map((e) => e.name)).toContain("archive.failed");
     expect(hostEvents.map((e) => e.name)).toContain("game.restarted");
+  });
+
+  it("stores what listings show of a node when it changes, tells the boards, and is never asked for it", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    const told: string[] = [];
+    const hub = {
+      async boardsChanged(what: string) { told.push(what); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {},
+    };
+    const { relay, sockets } = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+    const stored = () => sqlite.query("SELECT shop_id, online, e2ee, version, model, program FROM node_presence WHERE channel='ln_chan1'").get() as any;
+    const say = (method: string, params: Record<string, unknown>) =>
+      relay.webSocketMessage(sockets.at(-1) as any, JSON.stringify({ jsonrpc: "2.0", method, params }));
+    expect(stored()).toBeNull();
+
+    await relay.fetch(new Request("https://prism.test/node/ws", {
+      headers: {
+        Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": "ln-1",
+        "x-prism-relay-kind": "launcher", "x-prism-relay-channel": "ln_chan1",
+      },
+    }));
+    // Connected: online before it has said anything about itself.
+    expect(stored()).toEqual({ shop_id: "shop-1", online: 1, e2ee: 0, version: null, model: null, program: null });
+    expect(told).toEqual(["nodes"]);
+
+    await say("node.hello", { version: "0.3.14", model: "Win11" });
+    expect(stored()).toMatchObject({ online: 1, version: "0.3.14", model: "Win11", program: null });
+    await say("node.heartbeat", { program: "music" });
+    expect(stored()).toMatchObject({ online: 1, version: "0.3.14", program: "music" });
+    expect(told).toEqual(["nodes", "nodes", "nodes"]);
+
+    // Beats that change nothing write nothing and tell nobody: an idle node costs no write.
+    const writes = () => (sqlite.query("SELECT updated_at FROM node_presence WHERE channel='ln_chan1'").get() as any).updated_at;
+    const writtenAt = writes();
+    for (let beat = 0; beat < 5; beat++) await say("node.heartbeat", { program: "music" });
+    expect(writes()).toBe(writtenAt);
+    expect(told).toHaveLength(3);
+
+    // The game it runs changed.
+    await say("node.heartbeat", { program: null });
+    expect(stored()).toMatchObject({ online: 1, program: null });
+    expect(told).toHaveLength(4);
+
+    // Gone: nothing has to ask the relay for the listing to say so.
+    const socket = sockets.at(-1)!;
+    socket.readyState = 3;
+    await relay.webSocketClose(socket as any, 1006, "");
+    expect(stored()).toEqual({ shop_id: "shop-1", online: 0, e2ee: 0, version: null, model: null, program: null });
+    expect(told).toHaveLength(5);
+  });
+
+  it("asks the database nothing for a beat that says what the last one said", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES
+        ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01'),
+        ('shop-1','io-1','hinata_io','IO',1,'m_chan1',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run("INSERT INTO machines(id,shop_id,name) VALUES ('pc-1','shop-1','1 号机')");
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at) VALUES
+        ('shop-1','pc-1','hinata_io',?,'{}',NULL,'2026-01-01','2026-01-01'),
+        ('shop-1','pc-1','host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [
+        JSON.stringify({ transport: "embedded", nodeId: "io-1", channel: "m_chan1" }),
+        JSON.stringify({ nodeId: "ln-1", defaultProgram: "music", programs: [{ name: "music", path: "D:\\music.exe" }], keys: [] }),
+      ],
+    );
+    // Every statement the relays prepare, so a beat's cost in the database can be counted.
+    let statements = 0;
+    const counted = { ...db, prepare: (sql: string) => { statements++; return db.prepare(sql); }, batch: db.batch?.bind(db) } as typeof db;
+    const hub = { async boardsChanged() {}, async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {}, async idleEvents() {}, async shopEvent() {} };
+    const connect = async (relay: MachineRelay, node: string, kind: string, channel: string) => relay.fetch(new Request("https://prism.test/node/ws", {
+      headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": node, "x-prism-relay-kind": kind, "x-prism-relay-channel": channel },
+    }));
+    const since = async (work: () => Promise<unknown>) => { const before = statements; await work(); return statements - before; };
+
+    // A launcher says whether it is under maintenance in every beat.
+    const launcher = createRelay(counted, { SHOP_HUB: { getByName: () => hub } });
+    await connect(launcher.relay, "ln-1", "launcher", "ln_chan1");
+    const beat = (params: Record<string, unknown>) =>
+      launcher.relay.webSocketMessage(launcher.sockets[0] as any, JSON.stringify({ jsonrpc: "2.0", method: "node.heartbeat", params }));
+    expect(await since(() => beat({ program: "music", maintenance: false }))).toBeGreaterThan(0);
+    const state = () => sqlite.query("SELECT value_json FROM device_state WHERE device_id='pc-1' AND capability='host' AND key='maintenance'").get() as any;
+    expect(state()).toEqual({ value_json: "false" });
+    expect(await since(async () => { for (let n = 0; n < 5; n++) await beat({ program: "music", maintenance: false }); })).toBe(0);
+    // A change is stored at once, and the beats after it are free again.
+    expect(await since(() => beat({ program: "music", maintenance: true }))).toBeGreaterThan(0);
+    expect(state()).toEqual({ value_json: "true" });
+    expect(await since(async () => { for (let n = 0; n < 5; n++) await beat({ program: "music", maintenance: true }); })).toBe(0);
+
+    // An IO reads its cabinet's books in every beat; they seldom differ.
+    const io = createRelay(counted, { SHOP_HUB: { getByName: () => hub } });
+    await connect(io.relay, "io-1", "hinata_io", "m_chan1");
+    let revision = 0;
+    const read = (credit: number, totalCoin: number) => io.relay.webSocketMessage(io.sockets[0] as any, JSON.stringify({
+      jsonrpc: "2.0", method: "event.cabinetSnapshot", params: {
+        revision: ++revision, read_at_ms: revision, players: [{ credit, remain: 0 }], credit_config: { cost: [1] },
+        bookkeeping: { total_coin: totalCoin, coin_credit: totalCoin, service_credit: 0, emoney_credit: 0, total_credit: totalCoin },
+      },
+    }));
+    const books = () => JSON.parse((sqlite.query("SELECT value_json FROM device_state WHERE device_id='pc-1' AND capability='hinata_io' AND key='cabinet'").get() as any).value_json);
+    expect(await since(() => read(0, 10))).toBeGreaterThan(0);
+    expect(books().bookkeeping.totalCoin).toBe(10);
+    expect(await since(async () => { for (let n = 0; n < 5; n++) await read(0, 10); })).toBe(0);
+    // A coin is stored and told, as before.
+    expect(await since(() => read(1, 11))).toBeGreaterThan(0);
+    expect(books().bookkeeping.totalCoin).toBe(11);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='cabinet.coin'").get()).toEqual({ n: 1 });
+    expect(await since(async () => { for (let n = 0; n < 5; n++) await read(1, 11); })).toBe(0);
+    // A new connection stores its first read even when it is the same: the state may have been replaced meanwhile.
+    await connect(io.relay, "io-1", "hinata_io", "m_chan1");
+    const reconnected = io.sockets.at(-1)!;
+    expect(await since(() => io.relay.webSocketMessage(reconnected as any, JSON.stringify({
+      jsonrpc: "2.0", method: "event.cabinetSnapshot", params: {
+        revision: ++revision, read_at_ms: revision, players: [{ credit: 1, remain: 0 }], credit_config: { cost: [1] },
+        bookkeeping: { total_coin: 11, coin_credit: 11, service_credit: 0, emoney_credit: 0, total_credit: 11 },
+      },
+    })))).toBeGreaterThan(0);
   });
 
   it("ranks dedicated IoT hardware ahead of bots and HINATA IOs in ShopHub HA watcher pool", async () => {

@@ -13,6 +13,7 @@ import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
 import { nodeRelayPath } from "../../gateway/relay-path.js";
+import { NEVER_CONNECTED, readShopNodePresence, type NodePresence } from "../../resources/node-presence.js";
 import { refreshShopHub } from "../../durable-objects/shop-hub-client.js";
 import {
   nodeKindSchema,
@@ -48,19 +49,13 @@ async function presentNodes(c: C, shopId: string, nodes: readonly ShopNode[]) {
   const [bindings, live] = await Promise.all([
     bindingsByNode(c.env.DB, shopId),
     (async () => {
-      const map = new Map<string, { online: boolean; version: string | null; model: string | null; program: string | null; e2ee: boolean }>();
-      const relay = machineRelayNamespace(c.env);
-      if (!relay) return map;
-      await Promise.all(
-        nodes.map(async (node) => {
-          try {
-            const st = await relay.getByName(node.channel).nodeStatus();
-            map.set(node.id, { online: st.online, version: st.version, model: st.model, program: st.program, e2ee: st.e2ee });
-          } catch {
-            // Unreachable DO leaves live status null rather than breaking the listing.
-          }
-        }),
-      );
+      const map = new Map<string, NodePresence>();
+      // Without relays nothing can be connected, and nothing is known.
+      if (!machineRelayNamespace(c.env)) return map;
+      // What each relay last stored: the listing asks no relay and wakes none.
+      const stored = await readShopNodePresence(c.env.DB, shopId).catch(() => null);
+      if (!stored) return map;
+      for (const node of nodes) map.set(node.id, stored.get(node.channel) ?? NEVER_CONNECTED);
       return map;
     })(),
   ]);

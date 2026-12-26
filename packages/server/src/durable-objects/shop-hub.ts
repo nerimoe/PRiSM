@@ -503,6 +503,8 @@ export class ShopHub extends BaseDurableObject<Env> {
    * whose seats live and die with sessions.
    */
   async pagesChanged(scope: PageScope, reason: string): Promise<void> {
+    // What a resource or the shop shows is also what the boards list of it.
+    if (!("player" in scope)) this.toBoards({ type: "changed", what: reason });
     if ("shop" in scope) return this.tellChanged(this.drawnPages(() => true), reason);
     if ("device" in scope) return this.tellChanged(this.drawnPages((page) => page.deviceId === scope.device), reason);
     if (!this.drawnPages(() => true).length) return;
@@ -512,6 +514,14 @@ export class ShopHub extends BaseDurableObject<Env> {
     const tables = new Set((await this.env.DB.prepare("SELECT device_id FROM device_capabilities WHERE shop_id = ? AND capability = 'table'")
       .bind(shopId).all<{ device_id: string }>()).results.map((row) => row.device_id));
     this.tellChanged(this.drawnPages((page) => page.userId === accountId || tables.has(page.deviceId)), reason);
+  }
+
+  /**
+   * Something the device boards list changed. As with pages, the hub computes
+   * nothing: it passes this on and each board reads its list again.
+   */
+  async boardsChanged(what: string): Promise<void> {
+    this.toBoards({ type: "changed", what });
   }
 
   /** Only the page of the player waiting to add a card at this device. */
@@ -1177,6 +1187,27 @@ export class ShopHub extends BaseDurableObject<Env> {
     );
   }
 
+  /**
+   * A watching node's beat in one call instead of one per thing it says: that it
+   * is still here (`relayOnline`), then how each of its Home Assistant connections
+   * is doing (`haReport`), in that order. One failing does not keep the next from
+   * being heard, as when they were separate calls.
+   */
+  async relayBeat(
+    shopId: string,
+    machineId: string,
+    channel: string,
+    options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+    reports: readonly HaReport[],
+  ): Promise<void> {
+    await this.relayOnline(shopId, machineId, channel, options)
+      .catch((error) => log.error(`could not refresh watcher node ${machineId}`, { shopId, machineId, error }));
+    for (const report of reports) {
+      await this.haReport(shopId, machineId, report)
+        .catch((error) => log.error(`could not take node ${machineId}'s Home Assistant report`, { shopId, machineId, error }));
+    }
+  }
+
   /** A bot that can watch Home Assistant has said hello. */
   private async botOnline(shopId: string, id: string, name: string | undefined): Promise<void> {
     await this.rememberShop(shopId);
@@ -1688,6 +1719,8 @@ export class ShopHub extends BaseDurableObject<Env> {
     timers.wakeAt = nextIdleWake(timers, settings, Date.now(), lead);
     await this.ctx.storage.put("idle", timers);
     await this.schedule();
+    // What moves a timer is what moves who is on a resource and when it switches off: the boards read both again.
+    this.toBoards({ type: "changed", what: "occupancy" });
   }
 
   async alarm(): Promise<void> {

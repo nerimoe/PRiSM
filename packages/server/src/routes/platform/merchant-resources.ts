@@ -19,6 +19,7 @@ import {
 import { vkFromKeyText } from "@prism/core";
 import { machineRelayPath, nodeRelayPath } from "../../gateway/relay-path.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
+import { NEVER_CONNECTED, readShopNodePresence, type NodePresence } from "../../resources/node-presence.js";
 import {
   loadResource,
   loadResources,
@@ -276,7 +277,12 @@ async function presentResource(
 
 type NodeLive = { online: boolean; e2ee: boolean; version: string | null; model: string | null; program: string | null };
 
-/** Live WebSocket status for embedded HINATA IO, Launcher (`host`), and IoT (`iot`) nodes. */
+/**
+ * How the embedded HINATA IO, Launcher (`host`) and IoT (`iot`) nodes of these
+ * devices are connected, as their relays last stored it (`node_presence`). Two
+ * reads for the whole shop, and no relay is asked: a board that lists the shop
+ * wakes none of them.
+ */
 async function liveNodeStatuses(
   c: C,
   devices: readonly Resource[],
@@ -288,54 +294,34 @@ async function liveNodeStatuses(
   const hinata = new Map<string, NodeLive>();
   const host = new Map<string, NodeLive>();
   const iot = new Map<string, NodeLive>();
-  const relay = machineRelayNamespace(c.env);
-  if (!relay) return { hinata, host, iot };
-
-  await Promise.all(
-    devices.flatMap((device) => {
-      const tasks: Promise<void>[] = [];
-      const hCfg = hinataConfigOf(device);
-      if (hCfg?.transport === "embedded") {
-        tasks.push((async () => {
-          const target = await resolveNodeChannel(c.env.DB, device.shopId, hCfg.nodeId, hCfg.channel).catch(() => null);
-          if (!target) return;
-          try {
-            const st = await relay.getByName(target.channel).getCapabilities();
-            hinata.set(device.id, { online: st.online, e2ee: st.e2ee, version: null, model: null, program: null });
-          } catch {
-            // Leave unreported.
-          }
-        })());
-      }
-      const hostCfg = hostConfigOf(device);
-      if (hostCfg?.nodeId) {
-        tasks.push((async () => {
-          const target = await resolveNodeChannel(c.env.DB, device.shopId, hostCfg.nodeId).catch(() => null);
-          if (!target) return;
-          try {
-            const st = await relay.getByName(target.channel).nodeStatus();
-            host.set(device.id, { online: st.online, e2ee: st.e2ee, version: st.version, model: st.model, program: st.program });
-          } catch {
-            // Leave unreported.
-          }
-        })());
-      }
-      const iotCfg = iotConfigOf(device);
-      if (iotCfg?.nodeId) {
-        tasks.push((async () => {
-          const target = await resolveNodeChannel(c.env.DB, device.shopId, iotCfg.nodeId).catch(() => null);
-          if (!target) return;
-          try {
-            const st = await relay.getByName(target.channel).nodeStatus();
-            iot.set(device.id, { online: st.online, e2ee: st.e2ee, version: st.version, model: st.model, program: st.program });
-          } catch {
-            // Leave unreported.
-          }
-        })());
-      }
-      return tasks;
-    }),
-  );
+  const shopId = devices[0]?.shopId;
+  // Without relays nothing can be connected, and nothing is known.
+  if (!shopId || !machineRelayNamespace(c.env)) return { hinata, host, iot };
+  const bound = devices.some((device) =>
+    hinataConfigOf(device)?.transport === "embedded" || hostConfigOf(device)?.nodeId || iotConfigOf(device)?.nodeId);
+  if (!bound) return { hinata, host, iot };
+  const read = await Promise.all([listNodes(c.env.DB, shopId), readShopNodePresence(c.env.DB, shopId)]).catch(() => null);
+  // Left unreported rather than breaking the listing.
+  if (!read) return { hinata, host, iot };
+  const [nodes, presence] = read;
+  const channels = new Map(nodes.map((node) => [node.id, node.channel]));
+  /** What is stored of a node, found by its relay channel as `resolveNodeChannel` finds it. */
+  const stored = (nodeId: string | null | undefined, fallbackChannel?: string | null): NodePresence | null => {
+    const channel = (nodeId ? channels.get(nodeId) : undefined) ?? fallbackChannel;
+    return channel ? presence.get(channel) ?? NEVER_CONNECTED : null;
+  };
+  for (const device of devices) {
+    const hCfg = hinataConfigOf(device);
+    const io = hCfg?.transport === "embedded" ? stored(hCfg.nodeId, hCfg.channel) : null;
+    // The IO's version is what it reported about itself (`ioSummaries`), not its relay's.
+    if (io) hinata.set(device.id, { online: io.online, e2ee: io.e2ee, version: null, model: null, program: null });
+    const hostCfg = hostConfigOf(device);
+    const launcher = hostCfg?.nodeId ? stored(hostCfg.nodeId) : null;
+    if (launcher) host.set(device.id, launcher);
+    const iotCfg = iotConfigOf(device);
+    const controller = iotCfg?.nodeId ? stored(iotCfg.nodeId) : null;
+    if (controller) iot.set(device.id, controller);
+  }
   return { hinata, host, iot };
 }
 

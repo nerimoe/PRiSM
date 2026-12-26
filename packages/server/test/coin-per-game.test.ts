@@ -44,12 +44,23 @@ function fixture(programs: unknown[] = games) {
   for (const [id, kind, channel] of [["io_m1", "hinata_io", "m_io"], ["ln_m1", "launcher", "ln_chan"]]) sqlite.run(
     "INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,config_json,created_at,updated_at) VALUES (?,?,?,'1 号机',1,?,'{}','2026-01-01','2026-01-01')",
     [SHOP, id!, kind!, channel!]);
-  const launcher = { online: true, program: "mai" as string | null };
+  // What the launcher's relay stored of it (`node_presence`): setting either writes the row, as the relay does.
+  const stored = { online: true, program: "mai" as string | null };
+  const store = () => sqlite.run(
+    "INSERT OR REPLACE INTO node_presence(channel,shop_id,online,e2ee,program,updated_at) VALUES ('ln_chan',?,?,0,?,'2026-01-01')",
+    [SHOP, stored.online ? 1 : 0, stored.program]);
+  store();
+  const launcher = {
+    get online() { return stored.online; },
+    set online(value: boolean) { stored.online = value; store(); },
+    get program() { return stored.program; },
+    set program(value: string | null) { stored.program = value; store(); },
+  };
   const pressed: unknown[] = [];
   const env = {
     DB: createD1DatabaseFromSqlite(sqlite),
     MACHINE_RELAY: { getByName: (channel: string) => channel === "ln_chan" ? {
-      async nodeStatus() { return { ...launcher, kind: "launcher", version: null, model: null, e2ee: false }; },
+      async nodeStatus() { return { online: launcher.online, program: launcher.program, kind: "launcher", version: null, model: null, e2ee: false }; },
       async callNode(_method: string, params: { key: number }) { pressed.push(params.key); return { ok: true, result: {} }; },
     } : relay },
   } as any;

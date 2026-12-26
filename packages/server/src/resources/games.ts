@@ -10,6 +10,7 @@ import type { GameControls, LauncherProgram } from "../hardware/node-protocol.js
 import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 import type { HostConfig } from "./capabilities/catalog.js";
 import { playerIdentityGroupIds, groupIdsInPrograms } from "./identity-groups.js";
+import { readNodePresence } from "./node-presence.js";
 import { resolveNodeChannel } from "./nodes.js";
 import { playing } from "./playing.js";
 import { can, hostConfigOf, type Resource } from "./resource.js";
@@ -71,9 +72,9 @@ export async function readGames(input: {
 }): Promise<GameState> {
   const { db, env, shopId, device, host, playerId } = input;
   const target = await resolveNodeChannel(db, shopId, host.nodeId);
-  const relay = machineRelayNamespace(env);
   const [live, maintenance, groups] = await Promise.all([
-    target?.enabled && relay ? relay.getByName(target.channel).nodeStatus().catch(() => null) : null,
+    // What the launcher's relay last stored, so a page that reads its games wakes no relay.
+    target?.enabled && machineRelayNamespace(env) ? readNodePresence(db, target.channel).catch(() => null) : null,
     db.prepare("SELECT value_json FROM device_state WHERE shop_id=? AND device_id=? AND capability='host' AND key='maintenance'")
       .bind(shopId, device.id).first<{ value_json: string }>(),
     playerId && groupIdsInPrograms(host.programs).length ? playerIdentityGroupIds(db, shopId, playerId) : new Set<string>(),
