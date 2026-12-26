@@ -193,9 +193,15 @@ staffRouter.get("/model/receipt-settings", async c => {
 staffRouter.put("/model/receipt-settings", async c => {
   const shop = getShop(c);
   const principal = await requireShopOwner(c, shop, "只有店铺负责人可以管理大模型设置", { ensureStaffRow: true });
-  const { enabled, ...recipients } = proofRecipientsSchema.extend({ enabled: z.boolean().optional() }).parse(await c.req.json());
+  // `enabled` is the whole review; `recipientCheck` is only whether the recipient is held to the keywords.
+  const { enabled, recipientCheck, keywords } = proofRecipientsSchema.pick({ keywords: true })
+    .extend({ enabled: z.boolean().optional(), recipientCheck: z.boolean().optional() }).parse(await c.req.json());
   const modelConfigured = Boolean(await readShopModel(c.env.DB, shop.id));
   if (enabled && !modelConfigured) jsonError(400, "请先在店铺设置中配置大模型", "MODEL_NOT_CONFIGURED");
+  // Left unsaid, the recipient check stays as it was. A shop that never turned it off keeps a row that does not say.
+  const stored = await readProofRecipients(c.env.DB, shop.id);
+  const checked = recipientCheck ?? stored.enabled !== false;
+  const recipients = { keywords, ...(checked && stored.enabled === undefined ? {} : { enabled: checked }) };
   await commitConfig({
     db: c.env.DB, env: c.env, shopId: shop.id, editor: { staffId: principal.staffId },
     event: "model_settings.updated", name: "付款凭证设置",

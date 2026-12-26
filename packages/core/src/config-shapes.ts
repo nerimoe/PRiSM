@@ -234,7 +234,7 @@ export const settingRules = {
   "cashier.settings": { log: "show", fields: { enabled: show, resourceId: show } },
   "reports.settings": { log: "show", fields: { stayCapHours: show } },
   "ai.model": { log: "show", fields: { endpoint: show, model: show, apiKey: mask, maxTokens: show, contextWindow: show } },
-  "store.proof_recipients": { log: "show", fields: { keywords: show } },
+  "store.proof_recipients": { log: "show", fields: { keywords: show, enabled: show } },
   "store.proof_verification": show,
   "store.recharge_channels": { log: "show", each: { label: show, url: show } },
   "store.payment_qr_links": show,

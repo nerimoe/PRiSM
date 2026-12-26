@@ -365,6 +365,10 @@ describe("editing a shop's setup is an event", () => {
     expect(lines(one())).toEqual(["新增设置「收款方信息」", "修改设置「付款凭证自动核验」：开关 关 → 开"]);
     expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店", "老板"], enabled: true })).status).toBe(200);
     expect(lines(one())).toEqual(["修改设置「收款方信息」：收款方关键词"]);
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店", "老板"], recipientCheck: false })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改设置「收款方信息」：开关 空 → 关"]);
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店", "老板"], recipientCheck: true })).status).toBe(200);
+    expect(lines(one())).toEqual(["修改设置「收款方信息」：开关 关 → 开"]);
     expect(sqlite.query("SELECT COUNT(*) AS n FROM app_settings WHERE shop_id='shop' AND key IN ('venue.operations','devices.ttlock_connection','devices.idle_power','reports.settings')").get()).toEqual({ n: 0 });
   });
 

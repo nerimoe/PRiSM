@@ -1155,6 +1155,14 @@ it("tests receipt recognition using saved recipient rules without granting or re
     expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='gift.purchased'").get()).toEqual({ n: 0 });
     recipient = "其他收款方";
     expect((await test()).reasons[0]).toContain("关键词不匹配");
+    // Switched off, the keywords are kept and any recipient passes; a save that does not say leaves it off.
+    const recipients = async () => (await (await request("model/receipt-settings")).json() as { data: { recipients: unknown } }).data.recipients;
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"], recipientCheck: false })).status).toBe(200);
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"] })).status).toBe(200);
+    expect(await recipients()).toEqual({ keywords: ["月见"], enabled: false });
+    expect((await test()).passed).toBe(true);
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"], recipientCheck: true })).status).toBe(200);
+    expect(await recipients()).toEqual({ keywords: ["月见"], enabled: true });
     recipient = "月见游戏室";
     sqlite.run("INSERT INTO verified_payment_receipts (shop_id,platform,order_number,purchase_id,amount_cents,payment_time,time_zone,created_at) VALUES ('shop','wechat','12345678901234567890','old',1000,'2026-11-29T12:00:00','UTC',?)", [NOW]);
     expect((await test()).reasons[0]).toContain("已用于领取");
