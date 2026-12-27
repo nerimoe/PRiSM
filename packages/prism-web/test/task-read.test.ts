@@ -1,5 +1,23 @@
 import { expect, test } from "bun:test";
-import { taskReadWait } from "../src/ui/merchant/task-read";
+import { launcherReachable, taskReadWait } from "../src/ui/merchant/task-read";
+
+test("a machine not known to be connected is not asked for its tasks when its page opens", () => {
+  // Its own status is not read yet: the shop's list is what is known.
+  expect(launcherReachable(null, null)).toBe(false);
+  expect(launcherReachable(null, undefined)).toBe(false);
+  expect(launcherReachable(null, false)).toBe(false);
+  // One the list shows connected is asked without waiting for its status.
+  expect(launcherReachable(null, true)).toBe(true);
+});
+
+test("once a machine's status is read, it decides, whatever the list said earlier", () => {
+  expect(launcherReachable({ online: false }, true)).toBe(false);
+  expect(launcherReachable({ online: true }, false)).toBe(true);
+  expect(launcherReachable({ online: true }, null)).toBe(true);
+  // A status that could not tell leaves it to the list.
+  expect(launcherReachable({ online: null }, true)).toBe(true);
+  expect(launcherReachable({ online: null }, null)).toBe(false);
+});
 
 test("a task list with nothing running is not read on a timer, shown or not", () => {
   expect(taskReadWait({ visible: true, running: false, failed: false })).toBe(0);

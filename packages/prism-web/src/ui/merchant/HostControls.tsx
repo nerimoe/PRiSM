@@ -29,6 +29,7 @@ import { HostInstallWizard } from "./HostInstallWizard";
 import { HostFileManager } from "./HostFileManager";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
+import { launcherReachable } from "./task-read";
 import { ZoomPicture } from "./ZoomPicture";
 import { Confirm, Row, field, plainButton, primaryButton, quietButton } from "./resource/ui";
 
@@ -691,7 +692,7 @@ export function HostControls({
       )}
       <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline} commands={taskCommands}
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || !launcherReachable(status, device.hostOnline)} commands={taskCommands}
         onDownload={() => { onView("downloads"); void loadStatus(); }}
         onArchive={() => { onView("files"); void loadStatus(); }} />
 

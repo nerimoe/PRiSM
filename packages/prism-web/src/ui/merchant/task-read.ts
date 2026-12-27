@@ -13,3 +13,13 @@ export function taskReadWait(input: { visible: boolean; running: boolean; failed
   if (!input.visible || !input.running) return 0;
   return input.failed ? RETRY_MS : PROGRESS_MS;
 }
+
+/**
+ * Whether the launcher is there to be asked for its tasks: what its own status
+ * says once that is read (and says either way), and until then what the shop's
+ * list last said of it. A machine that is off, or was never installed, is not
+ * asked at all: the answer would only be that it is offline.
+ */
+export function launcherReachable(status: { online: boolean | null } | null, listed: boolean | null | undefined): boolean {
+  return typeof status?.online === "boolean" ? status.online : listed === true;
+}

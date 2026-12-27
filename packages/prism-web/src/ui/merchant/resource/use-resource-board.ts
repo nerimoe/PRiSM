@@ -11,7 +11,7 @@ import {
   type BoardStates,
   type BoardWatchers,
 } from "../board-state";
-import { countBoardChange, countMissedChanges, noBoardChanges } from "../board-changes";
+import { useGatheredChanges } from "../board-changes";
 import { useCurrentOccupancy, useFallbackReads, useRefresher } from "../board-refresh";
 import { isDirectConnect, resourceCapabilities } from "../resource-capabilities";
 import { useBoardLive } from "../use-board-live";
@@ -112,7 +112,7 @@ export function useResourceBoard(shopId: string) {
   const askList = useRefresher(() => void load().catch(() => {}), CHANGE_READ_MS);
   const askOccupancy = useRefresher(() => void readOccupancy(), CHANGE_READ_MS);
   /** What the hub has said changed, for the parts of the page that read something of their own: see `board-changes.ts`. */
-  const [changes, setChanges] = useState(noBoardChanges);
+  const { changes, heard, missed } = useGatheredChanges();
   /** Whether the hub can be reached: null until the connection has opened or failed once. */
   const [linked, setLinked] = useState<boolean | null>(null);
   const wasLinked = useRef<boolean | null>(null);
@@ -141,30 +141,30 @@ export function useResourceBoard(shopId: string) {
         // A coin or a card moves the credit a card shows as well as who is on it.
         if (frame.what === "occupancy") askOccupancy();
         askList();
-        setChanges((counts) => countBoardChange(counts, frame.what));
+        heard(frame.what);
         return;
       }
       const now = Date.now();
       for (const id of framedDevices(frame)) pushedAt.current[id] = now;
       setStates((previous) => applyBoardFrame(previous, frame));
-    }, [askList, askOccupancy]),
+    }, [askList, askOccupancy, heard]),
     useCallback((open: boolean) => {
       // What changed while the hub could not be reached was never said. The first
       // connection follows the reads the board made when it opened.
       if (open && wasLinked.current !== null) {
         askList();
         askOccupancy();
-        setChanges(countMissedChanges);
+        missed();
       }
       wasLinked.current = open;
       setLinked(open);
-    }, [askList, askOccupancy]),
+    }, [askList, askOccupancy, missed]),
   );
   // Only while the hub cannot be reached is there anything to read on a timer.
   useFallbackReads(hasDevices && linked === false, () => {
     void load().catch(() => {});
     void readOccupancy();
-    setChanges(countMissedChanges);
+    missed();
   });
   const current = useCurrentOccupancy(occupancy);
   // If the hub gives the board no state (it cannot connect, or says nothing), read it over HTTP;
