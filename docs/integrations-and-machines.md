@@ -462,7 +462,7 @@ TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_conn
 - 令牌只存 SHA-256（`shop_nodes.credential_hash`），**只在签发/轮换响应里返回一次**；既有 `hinata_io` 迁移时保留原 `channel` 与 `credential_hash`，现场机台不断线。通过 `POST/PATCH /api/v1/merchant/machines` 启用直连或 `rotateRelayToken: true` 会自动同步对应的 `hinata_io` 节点。
 - WebSocket 升级请求带 `Authorization: Bearer <token>`，平台在握手前按令牌权威解析出店铺、节点 ID、节点类型和通道；令牌无效或节点/机台停用返回 401，客户端将 401/403 视为永久失败停止重连。
 - 直连不做端到端加密：平台既是中继也是控制端，卡号本来就由平台从 `cards.access_code` 取出，身份由节点令牌承担，机密性由 `wss://` 承担。保存为直连时会丢弃之前给外部中继存的密码；请求里同时提交密码返回 `DEVICE_RELAY_PASSWORD_CONFLICT`。机台若仍设置了 `remotePassword`，会在 `CLIENT_HELLO` 里声明 `e2ee: true`，平台拒绝下发并在设备看板提示清空。
-- 每个节点独立占用一个 `MachineRelay` Durable Object（binding `MACHINE_RELAY`，按 `shop_nodes.channel` 寻址）。控制端接口不对外暴露。设备看板上的「已连接」直接问 Durable Object，不读存储：部署重启会断开连接却不触发断开回调。
+- 每个节点独立占用一个 `MachineRelay` Durable Object（binding `MACHINE_RELAY`，按 `shop_nodes.channel` 寻址）。控制端接口不对外暴露。设备看板上的「已连接」读 `node_presence`（由该对象在状态变化时写入，见上文「IO 心跳与机台在线」）；部署重启会断开连接却不触发断开回调，这种情况由心跳超时的 alarm 把节点改回离线。
 - 机台通过同一连接回报 `event.cardStateChanged`、`event.cardConsumed`、`event.ledSet`，分别记为 `card.state`、`card.consumed` 信号；`led.set` 每帧都有，不存储。下发刷卡时平台把操作 ID 放进 `source`，机台原样回传；只有 UUID 形式的 `source` 被当作关联，`Remote`、`HINATA(<实例>)` 等机台本地来源不关联任何操作。卡片事件带着卡号（包括玩家直接在读卡器上刷的实体卡）：平台用它认出卡主人、记在事件的 `player_id` 上，并推断谁在占用机台，存入日志前去掉卡号：卡片快照只按白名单保留 `type`、`source`、`duration`、`disposable`（`withoutCardNumber`），设备换一种结构上报，卡号也进不了记录。
 - 机台断线重连时，平台只重发**仍在有效期内、且还没被游戏取走**的那张卡（客户端默认 3 秒后丢弃远程卡）。游戏取走后（`source` 一致的 `card.consumed`）或过了有效期，存着的卡就被删除；旧版本存下的、没有有效期的卡一律不重发。否则机台几小时后重启，会把上一位玩家的卡再塞进游戏。
 

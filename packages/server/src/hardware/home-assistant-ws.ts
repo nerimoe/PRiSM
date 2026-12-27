@@ -3,8 +3,9 @@
  * work its REST API cannot do (who the token belongs to, creating a read-only
  * user, minting a long-lived token).
  *
- * Workers open an outbound WebSocket through `fetch` with an Upgrade header;
- * the socket is closed as soon as the commands are done, so nothing stays open.
+ * Workers open an outbound WebSocket through `fetch` with an Upgrade header,
+ * the Bun server with `new WebSocket`; the socket is closed as soon as the
+ * commands are done, so nothing stays open.
  */
 export type HaSocket = {
   send(data: string): void;
@@ -21,6 +22,17 @@ export const workerHaSocket: HaSocketFactory = async (url) => {
   socket.accept();
   return socket;
 };
+
+/** Outside Workers (the Bun server) a WebSocket is opened the standard way. */
+export const standardHaSocket: HaSocketFactory = (url) =>
+  new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    // Whoever is waiting adds its listeners as soon as this resolves, before the first message is handed out.
+    socket.addEventListener("open", () => resolve(socket as unknown as HaSocket), { once: true });
+    socket.addEventListener("error", () => reject(new HaCommandError("Home Assistant 没有接受 WebSocket 连接")), { once: true });
+  });
+
+const onWorkers = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 
 export class HaCommandError extends Error {
   constructor(message: string, readonly code?: string) {
@@ -41,7 +53,7 @@ export async function openHaSession(
   token: string,
   options: { open?: HaSocketFactory; timeoutMs?: number } = {},
 ): Promise<HaSession> {
-  const socket = await (options.open ?? workerHaSocket)(haWebSocketUrl(baseUrl));
+  const socket = await (options.open ?? (onWorkers ? workerHaSocket : standardHaSocket))(haWebSocketUrl(baseUrl));
   const timeoutMs = options.timeoutMs ?? 10_000;
   const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
   let authenticated: { resolve(): void; reject(error: Error): void } | null = null;

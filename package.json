@@ -17,6 +17,7 @@
     "test": "bun test",
     "typecheck": "tsc -b",
     "dev:local": "bun run packages/server/src/serve.ts",
+    "start": "bun run packages/server/src/serve.ts --self-host",
     "dev:all": "bun run scripts/dev-all.ts",
     "wrangler:config": "bun run scripts/generate-wrangler-config.ts",
     "dev:worker": "bun run build:web && wrangler dev --config wrangler.jsonc",

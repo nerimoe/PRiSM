@@ -46,15 +46,15 @@ bun run dev:all
 
 后端服务可根据场馆的网络和硬件条件选择以下两种部署模式之一：
 
-### A. 独立兼容 API (Local SQLite)
-保留给 SQLite 回归验证和既有 API 集成。此入口不托管 React，也不提供独立管理后台；开发完整平台请使用 `dev:all`。独立 API 的首次安装仍可通过 setup 接口完成 OOBE。
+### A. 本地 Bun 运行时 (Local SQLite)
+一个 Bun 进程承载完整平台：API、构建好的 React 页面（`packages/prism-web/dist` 存在时）、机台／节点／Bot 的 WebSocket 连接和三个 Durable Object（由 `packages/server/src/host/` 承载）。`dev:local` 用于 SQLite 回归验证和本地调试；要在自己的机器上长期运行并脱离 Cloudflare，使用 `bun run start`，配置、HTTPS、备份和从 Cloudflare 迁移的步骤见[自托管](self-hosting.md)。前端热更新开发仍请使用 `dev:all`。首次安装可通过 setup 接口完成 OOBE。
 
 1. **启动服务**：
    ```bash
    bun run dev:local
    ```
 2. **说明**：
-   - 默认数据库文件生成在根目录下的 `./prism.sqlite`。
+   - 默认数据库文件生成在根目录下的 `./prism.sqlite`；Durable Object 的存储和闹钟在它旁边的 `./prism.objects.sqlite`。
    - 如需自定义数据库路径，请设置环境变量 `PRISM_SQLITE_PATH`。请对该文件进行定期备份。
    - 本地程序启动时会自动初始化并升级 SQLite 架构（与测试所用 schema 一致）。
    - 默认监听端口为 `8787`。
