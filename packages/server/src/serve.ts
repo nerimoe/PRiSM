@@ -54,22 +54,34 @@ if (selfHost) {
   if (!settings.URL_ENCRYPTION_KEY) log.warn("URL_ENCRYPTION_KEY is not set; device secrets, cards and bots cannot be saved");
 }
 
+const migrations = resolve(import.meta.dir, "../../../migrations");
 const builtWeb = resolve(import.meta.dir, "../../prism-web/dist");
 const webRoot = process.env.PRISM_WEB_ROOT || (existsSync(resolve(builtWeb, "index.html")) ? builtWeb : undefined);
 const tls = selfHost && process.env.PRISM_TLS_CERT && process.env.PRISM_TLS_KEY
   ? { cert: process.env.PRISM_TLS_CERT, key: process.env.PRISM_TLS_KEY }
   : undefined;
 
-const server = createLocalServer({
-  databasePath,
-  port,
-  hostname: selfHost ? process.env.HOST || undefined : undefined,
-  env: settings,
-  objects: { path: process.env.PRISM_OBJECTS_SQLITE_PATH || objectsPathBeside(databasePath) },
-  webRoot,
-  trustProxy: selfHost && process.env.PRISM_TRUST_PROXY === "1",
-  tls,
-});
+function open() {
+  try {
+    return createLocalServer({
+      databasePath,
+      port,
+      hostname: selfHost ? process.env.HOST || undefined : undefined,
+      env: settings,
+      migrations: existsSync(migrations) ? migrations : undefined,
+      objects: { path: process.env.PRISM_OBJECTS_SQLITE_PATH || objectsPathBeside(databasePath) },
+      webRoot,
+      trustProxy: selfHost && process.env.PRISM_TRUST_PROXY === "1",
+      tls,
+    });
+  } catch (error) {
+    // A migration that failed, a port in use, a certificate that cannot be read: nothing is served, so say so and leave.
+    log.error("could not start", { error, database: databasePath });
+    process.exit(1);
+  }
+}
+
+const server = open();
 
 log.info(`listening on ${tls ? "https" : "http"}://${server.hostname}:${server.port}`, {
   database: databasePath,

@@ -45,19 +45,33 @@ Passkey、MuNET 登录和 App Clip 都要求 HTTPS。两种做法任选其一：
 
 ## 数据文件与备份
 
-- `prism.sqlite`：全部业务数据，与 D1 的内容等价。
+- `prism.sqlite`：全部业务数据，与 D1 的内容等价。表结构由仓库的 `migrations/` 建出，见下一节。
 - `prism.objects.sqlite`（及运行时的 `-wal`、`-shm`）：各对象的存储和闹钟。里面是运行时状态：哪个节点在监听 Home Assistant、闲置关机的倒计时、Live Activity 的刷新计划、Bot 请求的去重记录。
 
 两个文件都要备份，并且在进程停止后复制（或使用 SQLite 的在线备份）。只恢复了主数据库时平台仍能启动，节点和 Bot 重连后连接状态会重新建立，但进行中的倒计时（闲置关机、Live Activity 刷新）会丢失。
 
+## 表结构与升级
+
+主数据库的表结构来自 `migrations/` 里的 D1 迁移，与 Cloudflare 上是同一套文件。每次启动时（`bun run start` 和 `bun run dev:local` 都是），`packages/server/src/host/migrations.ts` 先做这一步：
+
+- **新库**（文件不存在或里面没有表）：按文件名顺序应用全部迁移。
+- **已有的库**：只应用台账表 `d1_migrations` 里没有记录的文件。这张表就是 Wrangler 和部署流程用的那张，所以从 D1 导出的库会从它原来的位置接着升级。
+- 每个文件连同它的台账记录在一个事务里执行，执行时外键约束开启（与 D1 相同）。某个文件失败时它不留下任何改动，进程报出文件名并退出，修好后再启动会从这个文件继续。
+
+所以升级就是停进程、换代码、再启动。升级前先备份两个数据文件：迁移不能回退。
+
+有表但没有 `d1_migrations` 的库不是由迁移建出来的（例如这项功能之前由 `dev:local` 建的开发库）。这种库不会被改动，启动时会有一条告警，部分功能会因为缺表而报错；开发库删掉重建即可。
+
+迁移之后，`initializeLocalDatabase` 再补上只有本地运行时使用的表，库里没有平台管理员时建一个 `admin` 用户，没有代码为 `default` 的店铺时建这个店铺。
+
 ## 从 Cloudflare 迁移过来
 
-1. 导出 D1：`wrangler d1 export <数据库名> --remote --output prism.sql`，再导入 SQLite：`sqlite3 prism.sqlite < prism.sql`。启动时 `initializeLocalDatabase` 会补上本地运行时需要的表，已有的表不动。
+1. 导出 D1：`wrangler d1 export <数据库名> --remote --output prism.sql`，再导入 SQLite：`sqlite3 prism.sqlite < prism.sql`。导出里带有 `d1_migrations`，启动时只会应用导出之后新增的迁移。注意：库里没有代码为 `default` 的店铺时，启动会新建一个名为「Default Shop」的店铺，归第一个平台管理员所有，不需要可以在后台删除。
 2. `SESSION_SECRET` 和 `URL_ENCRYPTION_KEY` 使用与 Worker **相同**的值，否则已保存的设备密钥解不开、已发出的票据失效。
 3. `APP_ORIGIN` 保持原域名并把域名解析指到新机器，机台、节点和 Bot 就不需要改配置；它们断线后会自动重连。
 4. Durable Object 的存储不需要迁移：它在新机器上从空开始，连接建立后自行恢复。
 
-「由全部 D1 迁移建出的库能被本地运行时打开并提供服务」有测试覆盖（`packages/server/test/local-serve-objects.test.ts`）；用真实导出的数据走完整流程尚未演练过，正式切换前请先在副本上试一次。
+「由全部 D1 迁移建出的库能被本地运行时打开并提供服务」和「从台账停下的位置接着升级」有测试覆盖（`packages/server/test/local-serve-objects.test.ts`、`packages/server/test/local-migrations.test.ts`）；用真实导出的数据走完整流程尚未演练过，正式切换前请先在副本上试一次。
 
 ## 与 Workers 的差别
 
@@ -65,7 +79,7 @@ Passkey、MuNET 登录和 App Clip 都要求 HTTPS。两种做法任选其一：
 
 - **限流**是进程内存里的固定窗口计数，重启后清零（Workers 上是 Rate Limiting binding）。
 - **定时任务**：每小时第 17 分钟执行一次 `worker.scheduled`（与 Worker 的 cron 相同），另外每分钟扫一次到期的调价计划。
-- **部署闸门**（`/__prism_deploy`、维护页）用不到：升级就是停进程、换代码、再启动，启动时自动升级表结构。
+- **部署闸门**（`/__prism_deploy`、维护页）用不到：升级就是停进程、换代码、再启动，启动时应用新增的迁移（见「表结构与升级」）。部署流程里的数据转换步骤（`utc-pricing-data-v1` 等）不会执行：新库不需要，从 D1 导出的库在 Cloudflare 上已经转换过。
 - **Live Activity 推送**需要用 HTTP/2 访问 APNs，尚未在 Bun 下验证过。
 - **宿主没有提供的接口**访问时直接抛错，而不是悄悄表现得不一样：`ctx.storage.sql`、存储事务（`transaction`／`transactionSync`）、`storage.kv`。现有三个类都不使用它们；新代码如果用到，需要先在 `host/object-storage.ts` 里补上。
 

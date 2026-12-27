@@ -56,7 +56,7 @@ bun run dev:all
 2. **说明**：
    - 默认数据库文件生成在根目录下的 `./prism.sqlite`；Durable Object 的存储和闹钟在它旁边的 `./prism.objects.sqlite`。
    - 如需自定义数据库路径，请设置环境变量 `PRISM_SQLITE_PATH`。请对该文件进行定期备份。
-   - 本地程序启动时会自动初始化并升级 SQLite 架构（与测试所用 schema 一致）。
+   - 启动时按 `migrations/` 建表，已有的库只应用迁移台账 `d1_migrations` 里没有的文件，与 D1 用的是同一套迁移；细节与旧开发库的处理见[自托管](self-hosting.md)的「表结构与升级」。
    - 默认监听端口为 `8787`。
 
 ### B. 独立兼容 API 云端部署 (Cloudflare Worker & D1)

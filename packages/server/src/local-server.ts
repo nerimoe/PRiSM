@@ -17,6 +17,7 @@ import type { AppBindings, Env, TenantShop } from "./bindings.js";
 import { LiveBilling } from "./durable-objects/live-billing.js";
 import { MachineRelay } from "./durable-objects/machine-relay.js";
 import { ShopHub } from "./durable-objects/shop-hub.js";
+import { applyMigrations } from "./host/migrations.js";
 import { ObjectHost, type HostedClass } from "./host/object-host.js";
 import { staticAssets } from "./host/static-assets.js";
 import { joinConnection, upgradeScope, type HostWebSocket, type Joined } from "./host/web-socket.js";
@@ -914,6 +915,13 @@ export type CreateLocalServerOptions = {
   defaultShopCode?: string;
   env?: Partial<Env>;
   /**
+   * The folder of D1 migrations (`migrations/`). Given, a new database is built
+   * from them and an existing one gets the files its ledger (`d1_migrations`)
+   * does not name, before anything else touches it: see `host/migrations.ts`.
+   * Left out, the database only gets the tables `initializeLocalDatabase` knows.
+   */
+  migrations?: string;
+  /**
    * The Durable Objects (shop hub, node relay, live billing), hosted in this
    * process: see `host/object-host.ts`. `path` is the SQLite file that holds
    * their storage and alarms; by default it sits beside the database
@@ -959,6 +967,16 @@ export function createLocalServer(
   const db = options.db ?? new Database(databasePath);
   const defaultShopCode = options.defaultShopCode ?? "default";
 
+  if (options.migrations) {
+    const run = applyMigrations(db, options.migrations);
+    if (run.state === "unmanaged") {
+      log.warn("this database was not built from the migrations and is left as it is; some features may miss tables", {
+        database: databasePath,
+      });
+    } else if (run.applied.length) {
+      log.info(`applied ${run.applied.length} migration(s)`, { first: run.applied[0], last: run.applied.at(-1) });
+    }
+  }
   initializeLocalDatabase(db, defaultShopCode);
 
   const d1 = createD1DatabaseFromSqlite(db);
