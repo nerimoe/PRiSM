@@ -2,14 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, LoaderCircle, Lock, Monitor } from "lucide-react";
 import { Api, type HostInstall, type HostProgram, type KioskAccount, type KioskState } from "../../api";
 import { useI18n } from "../../i18n";
+import { useBoardChanges } from "./board-changes";
 import { CopyButton } from "./CopyButton";
 import { missingPrograms } from "./kiosk-programs";
 import { setupCommand } from "./setup-command";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 
 export type InstallStep = "choose" | "run" | "kiosk" | "restart" | "done";
-
-const POLL_MS = 3000;
 
 /**
  * Sets a machine up from nothing to running, or adds to one that already runs.
@@ -48,6 +47,10 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, pr
 
   const changed = useRef(onChanged);
   changed.current = onChanged;
+  /** The service connection already asked whether it undid a configuration. */
+  const checked = useRef<string | null>(null);
+  // The machine coming back is a node connecting: the hub says so, and only then is it worth looking.
+  const { nodes } = useBoardChanges();
 
   async function attempt(work: () => Promise<void>) {
     setBusy(true);
@@ -85,7 +88,6 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, pr
   useEffect(() => {
     if (step !== "run" && step !== "restart") return;
     let current = true;
-    let checked: string | null = null;
     const look = async () => {
       const now = await Api.hostStatus(machineId).catch(() => null);
       if (!current || !now) return;
@@ -106,8 +108,8 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, pr
       }
       setNote(serviceBack ? "机台已重启，正在等待登录和 Launcher 启动" : "");
       // The service restarts the machine once more when it undoes a configuration, so each connection is asked once.
-      if (serviceBack && service !== checked) {
-        checked = service;
+      if (serviceBack && service !== checked.current) {
+        checked.current = service;
         const undone = await Api.agentCommand<KioskState>(machineId, { action: "kiosk.get" }).catch(() => null);
         if (current && undone?.result.lastRollback && undone.result.lastRollback.at !== before.current.rollback) {
           setError(t("重启后 Launcher 没有启动，已自动恢复原来的 kiosk 配置。请检查所选账号和程序后重试。"));
@@ -115,13 +117,11 @@ export function HostInstallWizard({ machineId, machineName, hasLauncherToken, pr
         }
       }
     };
-    const timer = setInterval(() => void look(), POLL_MS);
     void look();
     return () => {
       current = false;
-      clearInterval(timer);
     };
-  }, [kiosk, machineId, step, t]);
+  }, [kiosk, machineId, step, t, nodes]);
 
   const issue = () => attempt(async () => {
     await remember();

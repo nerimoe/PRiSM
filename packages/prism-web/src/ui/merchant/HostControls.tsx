@@ -210,6 +210,9 @@ export function HostControls({
   const [manualSha256, setManualSha256] = useState("");
   const [manualForce, setManualForce] = useState(false);
 
+  /** Commands sent from here that start or change a task: the task center reads its list again after each. */
+  const [taskCommands, setTaskCommands] = useState(0);
+
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
@@ -341,6 +344,7 @@ export function HostControls({
         if (command.action === "text") setTextInput("");
         if (command.action === "switch") void loadStatus();
       }
+      if (/^(update|download|archive|sync|tasks|maintenance)\./.test(command.action)) setTaskCommands((n) => n + 1);
       onChanged?.();
       return res.result ?? {};
     } catch (e) {
@@ -687,7 +691,7 @@ export function HostControls({
       )}
       <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline}
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline} commands={taskCommands}
         onDownload={() => { onView("downloads"); void loadStatus(); }}
         onArchive={() => { onView("files"); void loadStatus(); }} />
 

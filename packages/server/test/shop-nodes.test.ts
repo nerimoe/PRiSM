@@ -579,6 +579,60 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(told).toHaveLength(5);
   });
 
+  it("tells the boards when a node connects again or ends a task, which change nothing a listing shows", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run("INSERT INTO machines(id,shop_id,name) VALUES ('pc-1','shop-1','1 号机')");
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+       VALUES ('shop-1','pc-1','host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [], keys: [] })],
+    );
+    const told: string[] = [];
+    const hub = {
+      async boardsChanged(what: string) { told.push(what); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {}, async shopEvent() {},
+    };
+    const { relay, sockets } = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+    const connect = () => relay.fetch(new Request("https://prism.test/node/ws", {
+      headers: {
+        Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": "ln-1",
+        "x-prism-relay-kind": "launcher", "x-prism-relay-channel": "ln_chan1",
+      },
+    }));
+    const presence = () => sqlite.query("SELECT online, version, program, updated_at FROM node_presence WHERE channel='ln_chan1'").get();
+
+    await connect();
+    expect(told).toEqual(["nodes"]);
+    const before = presence();
+
+    // The machine lost power and started again: the listing shows the same node, online as before,
+    // and a page waiting for the restart still hears that a connection arrived.
+    await connect();
+    expect(presence()).toEqual(before);
+    expect(told).toEqual(["nodes", "nodes"]);
+
+    // A task that ended is not in any listing either: the open task list is told to read again.
+    const say = (method: string, params: Record<string, unknown>) =>
+      relay.webSocketMessage(sockets.at(-1) as any, JSON.stringify({ jsonrpc: "2.0", method, params }));
+    await say("event.download", {
+      taskId: "dl_1", status: "completed", kind: "https", title: "game.zip", destDir: "D:\\Games",
+      totalFiles: 1, completedFiles: 1, skippedFiles: 0, failedFiles: 0, totalBytes: 10, downloadedBytes: 10,
+    });
+    expect(told).toEqual(["nodes", "nodes", "tasks"]);
+    await say("event.archive", {
+      taskId: "arc_1", status: "failed", format: "7z", sourcePath: "D:\\Games\\game.7z", destDir: "D:\\Games\\game",
+      extractedFiles: 0, skippedFiles: 0, extractedBytes: 0, error: "密码错误或压缩包损坏",
+    });
+    expect(told).toEqual(["nodes", "nodes", "tasks", "tasks"]);
+    // A beat ends no task and changes nothing shown: nobody is told.
+    await say("node.heartbeat", {});
+    expect(told).toHaveLength(4);
+  });
+
   it("asks the database nothing for a beat that says what the last one said", async () => {
     const { sqlite, db } = createDb();
     sqlite.run(

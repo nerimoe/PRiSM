@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { sha256 } from "../src/crypto.js";
 import { applyMigrations } from "../src/host/migrations.js";
 import { createLocalServer, type LocalServer } from "../src/local-server.js";
+import { provisionMunetUser } from "../src/routes/platform/munet-appclip.js";
 
 const repoMigrations = join(import.meta.dir, "../../../migrations");
 
@@ -136,5 +137,39 @@ describe("migrations on the Bun server's database", () => {
     expect(oldLink.status).toBe(410);
     // The default shop was added on top, as on any new database.
     expect(server.db.query("SELECT id FROM shops").all()).toEqual([{ id: "default" }]);
+  });
+
+  it("starts a self-hosted database without accounts, so the first to sign in administers it", async () => {
+    server = createLocalServer({
+      db: new Database(":memory:"), port: 0, migrations: repoMigrations, seed: false,
+      env: { URL_ENCRYPTION_KEY: "a-key-for-this-test" },
+    });
+    // No stand-in administrator and no shop of its: either would leave everyone who signs in an ordinary user.
+    expect(server.db.query("SELECT COUNT(*) AS n FROM users").get()).toEqual({ n: 0 });
+    expect(server.db.query("SELECT COUNT(*) AS n FROM shops").get()).toEqual({ n: 0 });
+
+    // What a completed MuNET sign-in does with the profile it was given.
+    const context = { env: server.env } as unknown as Parameters<typeof provisionMunetUser>[0];
+    const signIn = (subject: string) =>
+      provisionMunetUser(context, {
+        subject, name: subject, username: subject, cards: [],
+        tokens: { accessToken: "access", expiresIn: 3600, refreshToken: "refresh" },
+      });
+    const first = await signIn("owner");
+    const second = await signIn("player");
+    const roleOf = (id: string) => server!.db.query<{ role: string }, [string]>("SELECT role FROM users WHERE id = ?").get(id)?.role;
+    expect(roleOf(first.userId)).toBe("admin");
+    expect(roleOf(second.userId)).toBe("user");
+    // Signing in again changes neither.
+    expect((await signIn("owner")).userId).toBe(first.userId);
+    expect(roleOf(first.userId)).toBe("admin");
+  });
+
+  it("keeps the stand-in administrator and the default shop for development", () => {
+    server = createLocalServer({ db: new Database(":memory:"), port: 0, migrations: repoMigrations });
+    expect(server.db.query("SELECT id, role FROM users").all()).toEqual([{ id: "admin", role: "admin" }]);
+    // Stored in cents: thirty yuan an hour and 180 at most, not three thousand and eighteen thousand.
+    const plan = server.db.query<{ provider_json: string }, []>("SELECT provider_json FROM pricing_configs").get();
+    expect(JSON.parse(plan!.provider_json).rules[0].pricing).toMatchObject({ unitMinutes: 60, unitPrice: 3000, priceCap: 18000 });
   });
 });

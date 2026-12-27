@@ -11,6 +11,7 @@ import {
   type BoardStates,
   type BoardWatchers,
 } from "../board-state";
+import { countBoardChange, countMissedChanges, noBoardChanges } from "../board-changes";
 import { useCurrentOccupancy, useFallbackReads, useRefresher } from "../board-refresh";
 import { isDirectConnect, resourceCapabilities } from "../resource-capabilities";
 import { useBoardLive } from "../use-board-live";
@@ -110,6 +111,8 @@ export function useResourceBoard(shopId: string) {
   // changes is one read, and a tab nobody looks at reads when it is shown again.
   const askList = useRefresher(() => void load().catch(() => {}), CHANGE_READ_MS);
   const askOccupancy = useRefresher(() => void readOccupancy(), CHANGE_READ_MS);
+  /** What the hub has said changed, for the parts of the page that read something of their own: see `board-changes.ts`. */
+  const [changes, setChanges] = useState(noBoardChanges);
   /** Whether the hub can be reached: null until the connection has opened or failed once. */
   const [linked, setLinked] = useState<boolean | null>(null);
   const wasLinked = useRef<boolean | null>(null);
@@ -138,6 +141,7 @@ export function useResourceBoard(shopId: string) {
         // A coin or a card moves the credit a card shows as well as who is on it.
         if (frame.what === "occupancy") askOccupancy();
         askList();
+        setChanges((counts) => countBoardChange(counts, frame.what));
         return;
       }
       const now = Date.now();
@@ -150,6 +154,7 @@ export function useResourceBoard(shopId: string) {
       if (open && wasLinked.current !== null) {
         askList();
         askOccupancy();
+        setChanges(countMissedChanges);
       }
       wasLinked.current = open;
       setLinked(open);
@@ -159,6 +164,7 @@ export function useResourceBoard(shopId: string) {
   useFallbackReads(hasDevices && linked === false, () => {
     void load().catch(() => {});
     void readOccupancy();
+    setChanges(countMissedChanges);
   });
   const current = useCurrentOccupancy(occupancy);
   // If the hub gives the board no state (it cannot connect, or says nothing), read it over HTTP;
@@ -175,6 +181,6 @@ export function useResourceBoard(shopId: string) {
   }, [hasStateDevices, unread, awaiting, statesFailed, readStates]);
   return {
     devices, error, load, states, statesFailed, watchers, setWatchers, occupancy: current, powerOffAt, readOccupancy,
-    setDeviceState, refresh, refreshing, hasStateDevices, hasConnections,
+    setDeviceState, refresh, refreshing, hasStateDevices, hasConnections, changes,
   };
 }

@@ -391,6 +391,8 @@ export function createD1DatabaseFromSqlite(db: Database): SqliteD1Database {
 export function initializeLocalDatabase(
   db: Database,
   defaultShopCode = "default",
+  /** Whether to add the stand-in administrator and the default shop: see `CreateLocalServerOptions.seed`. */
+  seed = true,
 ): void {
   db.run("PRAGMA foreign_keys = OFF;");
 
@@ -798,6 +800,8 @@ export function initializeLocalDatabase(
 
   const now = new Date().toISOString();
 
+  if (!seed) return;
+
   // 1. Ensure default platform admin user
   const adminRow = db
     .query<{ id: string }, []>(
@@ -866,11 +870,12 @@ export function initializeLocalDatabase(
                 label: "全天",
                 priority: 0,
                 timeRange: allDayInUtc("Asia/Shanghai"),
+                // In yuan (the serializer stores cents): 30 an hour, 180 at most.
                 pricing: {
                   unitMinutes: 60,
-                  unitPrice: 3000,
+                  unitPrice: 30,
                   roundGraceMinutes: 5,
-                  priceCap: 18000,
+                  priceCap: 180,
                 },
               },
             ],
@@ -914,6 +919,14 @@ export type CreateLocalServerOptions = {
   hostname?: string;
   defaultShopCode?: string;
   env?: Partial<Env>;
+  /**
+   * Whether a database without them gets a stand-in administrator (`admin`, an
+   * account nobody can sign in to) and a default shop it owns: what development
+   * and tests work on. `false` leaves the accounts to the people who sign in, as
+   * on Cloudflare, where the first account to sign in becomes the platform
+   * administrator; with the stand-in there, nobody would. Default true.
+   */
+  seed?: boolean;
   /**
    * The folder of D1 migrations (`migrations/`). Given, a new database is built
    * from them and an existing one gets the files its ledger (`d1_migrations`)
@@ -977,7 +990,7 @@ export function createLocalServer(
       log.info(`applied ${run.applied.length} migration(s)`, { first: run.applied[0], last: run.applied.at(-1) });
     }
   }
-  initializeLocalDatabase(db, defaultShopCode);
+  initializeLocalDatabase(db, defaultShopCode, options.seed !== false);
 
   const d1 = createD1DatabaseFromSqlite(db);
   const port =

@@ -52,6 +52,8 @@ if (selfHost) {
   if (!settings.APP_ORIGIN) log.warn(`APP_ORIGIN is not set; links and sign-in assume http://localhost:${port}`);
   if (!settings.SESSION_SECRET) log.warn("SESSION_SECRET is not set; scanned resource pages cannot be opened");
   if (!settings.URL_ENCRYPTION_KEY) log.warn("URL_ENCRYPTION_KEY is not set; device secrets, cards and bots cannot be saved");
+  // Accounts are only made by a MuNET sign-in, and the first to sign in becomes the platform administrator.
+  if (!settings.MUNET_CLIENT_ID || !settings.MUNET_CLIENT_SECRET) log.warn("MUNET_CLIENT_ID and MUNET_CLIENT_SECRET are not set; nobody can sign in");
 }
 
 const migrations = resolve(import.meta.dir, "../../../migrations");
@@ -69,6 +71,8 @@ function open() {
       hostname: selfHost ? process.env.HOST || undefined : undefined,
       env: settings,
       migrations: existsSync(migrations) ? migrations : undefined,
+      // A server people sign in to: the first of them becomes its administrator and opens the first shop.
+      seed: !selfHost,
       objects: { path: process.env.PRISM_OBJECTS_SQLITE_PATH || objectsPathBeside(databasePath) },
       webRoot,
       trustProxy: selfHost && process.env.PRISM_TRUST_PROXY === "1",

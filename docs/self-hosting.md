@@ -26,7 +26,8 @@ bun run start
 | `URL_ENCRYPTION_KEY` | 设备密钥、卡片、Bot 凭据的加密密钥 | 相关功能返回 503，启动时告警 |
 | `PRISM_TRUST_PROXY` | 设为 `1`：前面有反向代理，客户端地址和 `https` 取自 `X-Forwarded-For`／`X-Forwarded-Proto` | 以 TCP 连接的对端为准，丢弃这两个请求头 |
 | `PRISM_TLS_CERT`、`PRISM_TLS_KEY` | 证书链与私钥（PEM）的路径，由进程直接提供 HTTPS | 提供 HTTP |
-| `EXTRA_ALLOWED_ORIGINS`、`MUNET_CLIENT_ID`、`MUNET_CLIENT_SECRET`、`APPLE_TEAM_ID`、`ANDROID_CERT_FINGERPRINTS`、`APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_PRIVATE_KEY`、`LAUNCHER_UPDATE_REPO`、`LAUNCHER_UPDATE_MIRROR_PREFIX` | 与 Worker 的同名变量含义相同 | 对应功能关闭 |
+| `MUNET_CLIENT_ID`、`MUNET_CLIENT_SECRET` | MuNET 登录的应用凭据 | 无法登录，启动时告警（见「登录与第一个管理员」） |
+| `EXTRA_ALLOWED_ORIGINS`、`APPLE_TEAM_ID`、`ANDROID_CERT_FINGERPRINTS`、`APNS_KEY_ID`、`APNS_TEAM_ID`、`APNS_PRIVATE_KEY`、`LAUNCHER_UPDATE_REPO`、`LAUNCHER_UPDATE_MIRROR_PREFIX` | 与 Worker 的同名变量含义相同 | 对应功能关闭 |
 
 两个密钥各用一条 `openssl rand -base64 32` 生成即可。`URL_ENCRYPTION_KEY` 一旦用来保存过设备密钥就不能更换，否则已保存的密钥无法解密。
 
@@ -62,11 +63,19 @@ Passkey、MuNET 登录和 App Clip 都要求 HTTPS。两种做法任选其一：
 
 有表但没有 `d1_migrations` 的库不是由迁移建出来的（例如这项功能之前由 `dev:local` 建的开发库）。这种库不会被改动，启动时会有一条告警，部分功能会因为缺表而报错；开发库删掉重建即可。
 
-迁移之后，`initializeLocalDatabase` 再补上只有本地运行时使用的表，库里没有平台管理员时建一个 `admin` 用户，没有代码为 `default` 的店铺时建这个店铺。
+迁移之后，`initializeLocalDatabase` 再补上只有本地运行时使用的表。`bun run dev:local` 还会在库里没有平台管理员时建一个占位的 `admin` 用户（没有登录身份，谁也登录不了它），并在没有代码为 `default` 的店铺时建这个店铺（方案为每小时 30 元、封顶 180 元），供开发和测试使用。`bun run start` 不建这两样，见下一节。
+
+## 登录与第一个管理员
+
+账号只能通过 MuNET 登录创建（Passkey 要先有账号才能绑定），所以自托管必须配置 `MUNET_CLIENT_ID` 和 `MUNET_CLIENT_SECRET`，MuNET 应用的回调地址是 `<APP_ORIGIN>/callback`。没有配置时启动会告警，任何人都无法登录。
+
+和 Cloudflare 上一样，**第一个登录的账号成为平台管理员**，之后登录的都是普通用户。登录后在后台新建店铺（任何登录用户都可以开店，开店的人是店主）。`bun run start` 因此不建占位管理员和默认店铺：库里只要已经有一个用户，第一个真实登录的人就只会是普通用户，没有人能管理平台。
+
+这条规则有测试覆盖（`local-migrations.test.ts`，直接调用登录完成后写库的那一步）；在自托管的进程上走一遍真实的 MuNET 登录尚未做过。
 
 ## 从 Cloudflare 迁移过来
 
-1. 导出 D1：`wrangler d1 export <数据库名> --remote --output prism.sql`，再导入 SQLite：`sqlite3 prism.sqlite < prism.sql`。导出里带有 `d1_migrations`，启动时只会应用导出之后新增的迁移。注意：库里没有代码为 `default` 的店铺时，启动会新建一个名为「Default Shop」的店铺，归第一个平台管理员所有，不需要可以在后台删除。
+1. 导出 D1：`wrangler d1 export <数据库名> --remote --output prism.sql`，再导入 SQLite：`sqlite3 prism.sqlite < prism.sql`。导出里带有 `d1_migrations`，启动时只会应用导出之后新增的迁移。账号、管理员和店铺都随导出带过来，`bun run start` 不会往里添加任何账号或店铺。
 2. `SESSION_SECRET` 和 `URL_ENCRYPTION_KEY` 使用与 Worker **相同**的值，否则已保存的设备密钥解不开、已发出的票据失效。
 3. `APP_ORIGIN` 保持原域名并把域名解析指到新机器，机台、节点和 Bot 就不需要改配置；它们断线后会自动重连。
 4. Durable Object 的存储不需要迁移：它在新机器上从空开始，连接建立后自行恢复。

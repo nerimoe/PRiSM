@@ -162,6 +162,48 @@ describe("the Bun server with its Durable Objects", () => {
     expect(presence(running, node.channel)?.online).toBe(1);
   });
 
+  it("tells an open board when a node connects again and when its launcher ends a task", async () => {
+    const running = start();
+    const session = "board-session-token";
+    running.db.run(
+      "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at, created_at) VALUES ('board', 'admin', ?, ?, CURRENT_TIMESTAMP)",
+      [await sha256(session), new Date(Date.now() + 3_600_000).toISOString()],
+    );
+    const board = connect(running, "/api/v1/merchant/machines/ws?shopId=default", session);
+    expect(await board.opened).toBe(true);
+    const said = (what: string) => board.frames.filter((frame) => frame.type === "changed" && frame.what === what).length;
+
+    // A resource whose launcher the node is: what the launcher reports is about that resource.
+    const node = await addNode(running, "launcher", "ln6");
+    running.db.run("INSERT INTO machines (id, public_id, shop_id, name) VALUES ('pc-6', 'pc-6-public', 'default', 'PC 6')");
+    running.db.run(
+      `INSERT INTO device_capabilities (shop_id, device_id, capability, config_json, secret_json, credential_hash, created_at, updated_at)
+       VALUES ('default', 'pc-6', 'host', ?, '{}', NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+      [JSON.stringify({ nodeId: "ln6", defaultProgram: null, programs: [], keys: [] })],
+    );
+
+    const first = connect(running, "/node/ws", node.token);
+    expect(await first.opened).toBe(true);
+    await eventually(() => said("nodes") >= 1);
+    const before = said("nodes");
+
+    // The same node again, as after a restart: a page waiting for that is told, whatever the listing shows.
+    const second = connect(running, "/node/ws", node.token);
+    expect(await second.opened).toBe(true);
+    await eventually(() => said("nodes") > before);
+
+    // A download ended on the machine: the open task list is told to read again, with no timer asking.
+    expect(said("tasks")).toBe(0);
+    second.send({
+      jsonrpc: "2.0", method: "event.download",
+      params: {
+        taskId: "dl_6", status: "completed", kind: "https", title: "game.zip", destDir: "D:\\Games",
+        totalFiles: 1, completedFiles: 1, skippedFiles: 0, failedFiles: 0, totalBytes: 10, downloadedBytes: 10,
+      },
+    });
+    await eventually(() => said("tasks") === 1);
+  });
+
   it("keeps an object's alarm and storage in the file beside the database", async () => {
     const folder = mkdtempSync(join(tmpdir(), "prism-objects-"));
     folders.push(folder);

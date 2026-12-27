@@ -23,6 +23,7 @@ import { TablePane } from "./TablePane";
 import { Notice, PaneTitle, TaskResult, Tile, UnsavedContext, plainButton } from "./ui";
 import { useActions, type PaneContext } from "./use-actions";
 import { useKiosk } from "./use-kiosk";
+import { BoardChangesContext } from "../board-changes";
 import { useResourceBoard } from "./use-resource-board";
 
 const FIXED: Partial<Record<ItemId, { icon: LucideIcon; label: string }>> = {
@@ -85,7 +86,9 @@ export function ResourceWorkspace() {
     ? <div className="grid justify-items-center gap-3 py-16 text-sm"><p>{t("没有找到这个资源")}</p><Link className={button} to={back}>{t("返回资源列表")}</Link></div>
     : <State error={board.error} />;
   if (!can("resources.read")) return null;
-  return <Workspace key={device.id} device={device} board={board} back={back} />;
+  return <BoardChangesContext.Provider value={board.changes}>
+    <Workspace key={device.id} device={device} board={board} back={back} />
+  </BoardChangesContext.Provider>;
 }
 
 function Workspace({ device, board, back }: { device: Resource; board: ReturnType<typeof useResourceBoard>; back: string }) {

@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowLeftRight, ChevronDown, Download, FileText, PackageOpen, RefreshCw, RotateCcw, Square, Trash2, Wrench, X } from "lucide-react";
 import { Api, type HostCommandInput, type HostTaskEntry } from "../../api";
 import { useI18n } from "../../i18n";
+import { useBoardChanges } from "./board-changes";
 import { buttonQuiet } from "./shared";
+import { taskReadWait } from "./task-read";
 
 const labels: Record<string, string> = {
   downloading: "下载中", extracting: "解包中", awaiting_confirm: "待确认放置", placing: "正在放置",
@@ -18,8 +20,11 @@ function bytes(value: number) {
   return `${Math.round(value / 1024)} KB`;
 }
 
-export function HostTaskCenter({ machineId, visible, disabled, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
-  machineId: string; visible: boolean; disabled: boolean; entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void; onArchive?: () => void;
+export function HostTaskCenter({ machineId, visible, disabled, commands = 0, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
+  machineId: string; visible: boolean; disabled: boolean;
+  /** Moves when the page around this sent the machine a command that starts or changes a task. */
+  commands?: number;
+  entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void; onArchive?: () => void;
 }) {
   const { t } = useI18n();
   const samples = useRef(new Map<string, { bytes: number; at: number }>());
@@ -30,14 +35,21 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  // Read when it is opened, after a command, and when the hub says something about the machine
+  // changed: a task ended, the game or maintenance changed, the launcher came back. See `task-read.ts`.
+  const heard = useBoardChanges();
+  const changes = heard.tasks + heard.devices + heard.nodes;
+  const running = useRef(false);
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
+      let failed = false;
       try {
         const res = await Api.hostTasks(machineId);
         if (stopped) return;
         if (!res.ok) throw new Error(res.error || t("无法读取任务中心"));
+        running.current = res.tasks.some(entry => active(entry.task.status));
         const now = Date.now();
         setTasks(res.tasks.map(entry => {
           if (entry.kind !== "archive") return entry;
@@ -54,13 +66,15 @@ export function HostTaskCenter({ machineId, visible, disabled, entryTarget, prog
         setError("");
       } catch (e) {
         if (!stopped) setError(e instanceof Error ? e.message : t("无法读取任务中心"));
+        failed = true;
       } finally {
-        if (!stopped) timer = setTimeout(() => void refresh(), visible ? 3000 : 15000);
+        const wait = taskReadWait({ visible, running: running.current, failed });
+        if (!stopped && wait) timer = setTimeout(() => void refresh(), wait);
       }
     }
     if (!disabled) void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [machineId, visible, disabled, revision, t]);
+  }, [machineId, visible, disabled, revision, commands, changes, t]);
   async function command(input: HostCommandInput) {
     setBusy(true);
     try {
