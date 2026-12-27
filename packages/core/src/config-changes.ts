@@ -329,6 +329,7 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
   wechat: "微信收款方",
   alipay: "支付宝收款方",
   keywords: "收款方关键词",
+  avatars: "收款方头像",
   transport: "连接方式",
   keys: "按键",
   nodeId: "硬件节点",

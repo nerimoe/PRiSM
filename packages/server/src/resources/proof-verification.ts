@@ -22,6 +22,8 @@ export const receiptSchema = z.object({
   recipient: z.string().trim().max(500).nullish(),
   recipientMatch: z.enum(["match", "mismatch", "none"]).optional(),
   recipientMatchReason: z.string().trim().max(300).nullish(),
+  /** Whether the payee's picture is one of the shop's reference pictures. Anything a model says besides counts as unsaid. */
+  avatarMatch: z.enum(["match", "mismatch", "none"]).optional().catch(undefined),
   reason: z.string().trim().max(300).nullish(),
   tampering: z.enum(["none", "suspected", "uncertain"]),
   /** Whether the time an order number carries agrees with the payment time; `none` when it carries none. */
@@ -116,15 +118,20 @@ export function validateReceipt(value: unknown, zone: string, now = new Date(), 
   const result = receiptSchema.safeParse(value);
   if (!result.success) throw incompleteProof(withReason("缺少或无法识别完整的支付信息，请重新上传"));
   const receipt = result.data;
-  const keywords = checkedKeywords(recipients);
-  if (keywords.length) {
+  const { keywords, avatars } = checkedRecipients(recipients);
+  // A WeChat receipt names a friend by the remark the payer gave them, which no keyword can foresee; the picture stays the payee's own.
+  const avatarMatched = avatars.length > 0 && receipt.avatarMatch === "match";
+  if (!avatarMatched && keywords.length) {
     if (!receipt.recipient) throw incompleteProof(withReason("未识别到收款方名称或 ID，请上传显示收款方的完整截图"));
     const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
     const literalMatched = keywords.some(keyword => normalize(receipt.recipient!).includes(normalize(keyword)));
     if (!literalMatched && receipt.recipientMatch !== "match") {
       const detail = receipt.recipientMatchReason || modelReason;
-      throw invalidProof(withReason("收款方与配置的关键词不匹配", detail));
+      throw invalidProof(withReason(avatars.length ? "收款方与配置的关键词和头像均不匹配" : "收款方与配置的关键词不匹配", detail));
     }
+  } else if (!avatarMatched && avatars.length) {
+    if (receipt.avatarMatch !== "mismatch") throw incompleteProof(withReason("未识别到收款方头像，请上传显示收款方头像的完整截图"));
+    throw invalidProof(withReason("收款方头像与配置的参考头像不符"));
   }
   const paid = paymentInstant(receipt.paymentTime, zone);
   const age = now.getTime() - paid.getTime();
@@ -159,7 +166,16 @@ export const PROOF_MODEL_TIMEOUT_MS = 90_000;
 export const PROOF_MODEL_MAX_TOKENS = DEFAULT_SHOP_MODEL_MAX_TOKENS;
 
 export function buildProofSystemPrompt(recipients: ProofRecipients = { keywords: [] }): string {
-  const keywords = checkedKeywords(recipients);
+  const { keywords, avatars } = checkedRecipients(recipients);
+  const avatarSection = avatars.length
+    ? [
+        `- \`avatarMatch\`：支付凭证截图之后附有 ${avatars.length} 张店铺收款账号的参考头像。将截图中收款方的头像（通常是账单详情顶部、收款方名称旁的圆形或圆角方形小图）与参考头像逐一比对：`,
+        '  - `"match"`：与任一参考头像是同一张图片（允许缩放、圆形或圆角裁切、压缩模糊造成的差异）。',
+        '  - `"mismatch"`：截图中收款方头像清晰可见，但与所有参考头像都明显不是同一张图片；仅风格、配色或题材相近不算相同。',
+        '  - `"none"`：截图中看不到收款方头像，或头像过小、过糊而无法判断。',
+        "- 头像只决定 `avatarMatch`：不得因头像相符而改写 `recipient` 或 `recipientMatch`。SynthID 检测与篡改检查只针对第一张图片（支付凭证截图），参考头像不参与。",
+      ]
+    : ['- `avatarMatch`：当前未提供参考头像，固定填 `"none"`。'];
   const recipientSection = keywords.length
     ? [
         "### 4. 收款方提取与核对",
@@ -170,12 +186,14 @@ export function buildProofSystemPrompt(recipients: ProofRecipients = { keywords:
         '  - `"mismatch"`：截图收款方可见，但明显属于其他个人或商户，与所有配置项均不符。',
         '  - `"none"`：截图中看不到收款方（`recipient` 为 `null`）。',
         "- `recipientMatchReason`：若存在字体差异、脱敏、截断或不匹配，用简短中文说明判断依据；完全一致或看不到收款方时填 `null`。",
+        ...avatarSection,
       ]
     : [
         "### 4. 收款方提取",
         "- `recipient`：原样读取截图显示的收款方名称或收款账号 ID（不是付款方）；看不到填 `null`，禁止推测或补全。",
         '- `recipientMatch`：当前不核对收款方，固定填 `"none"`。',
         "- `recipientMatchReason`：固定填 `null`。",
+        ...avatarSection,
       ];
 
   return [
@@ -212,17 +230,25 @@ export function buildProofSystemPrompt(recipients: ProofRecipients = { keywords:
     "",
     "### 7. 输出格式与异常理由",
     '- 所有未通过或存在异常项的输出（包括 `status` 为 `"invalid"` / `"incomplete"`，或 `tampering` 为 `"suspected"` / `"uncertain"`、`synthid` 为 `"detected"`、`orderNumberTime` 为 `"mismatch"`、`recipientMatch` 为 `"mismatch"`）都必须在 `reason` 中用简短中文说明具体原因；全部正常时 `reason` 填 `null`。',
-    '- 正常识别时仅输出如下结构的 JSON：{"status":"ok","amountCents":100,"orderNumber":"完整数字订单号","paymentTime":"2026-11-29T14:30:00","platform":"wechat或alipay","recipient":"截图实际显示的收款方名称或ID","recipientMatch":"match","recipientMatchReason":null,"tampering":"none","orderNumberTime":"match","synthid":"not_detected","reason":null}',
+    '- 正常识别时仅输出如下结构的 JSON：{"status":"ok","amountCents":100,"orderNumber":"完整数字订单号","paymentTime":"2026-11-29T14:30:00","platform":"wechat或alipay","recipient":"截图实际显示的收款方名称或ID","recipientMatch":"match","recipientMatchReason":null,"avatarMatch":"none","tampering":"none","orderNumberTime":"match","synthid":"not_detected","reason":null}',
     '- 无效或不完整时输出：`{"status":"invalid","reason":"具体原因"}` 或 `{"status":"incomplete","reason":"具体原因"}`（若同时检测到疑似篡改或 SynthID 水印，一并保留 `tampering` / `synthid` 字段）。',
   ].join("\n");
 }
 
 export async function extractProof(config: ShopModel, proof: string, recipients: ProofRecipients = { keywords: [] }) {
+  const { avatars } = checkedRecipients(recipients);
   let value: unknown;
   try {
     const content = await completeShopModel(config, [
       { role: "system", content: buildProofSystemPrompt(recipients) },
-      { role: "user", content: [{ type: "text", text: "请先对这张图片执行 SynthID 水印检测，再按要求审核这张支付凭证截图，最终只输出 JSON。" }, { type: "image_url", image_url: { url: proof } }] },
+      { role: "user", content: [
+        { type: "text", text: "请先对这张图片执行 SynthID 水印检测，再按要求审核这张支付凭证截图，最终只输出 JSON。" },
+        { type: "image_url", image_url: { url: proof } },
+        ...(avatars.length ? [
+          { type: "text" as const, text: `以下 ${avatars.length} 张是店铺收款账号的参考头像，只用于与上方截图中的收款方头像比对：` },
+          ...avatars.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+        ] : []),
+      ] },
     ], { timeoutMs: PROOF_MODEL_TIMEOUT_MS, maxTokens: resolveShopModelMaxTokens(config.maxTokens) });
     value = parseJsonResponse(content);
   } catch (error) {
@@ -244,11 +270,20 @@ export async function proofVerificationEnabled(db: D1DatabaseLike, shopId: strin
 
 export const PROOF_RECIPIENTS_KEY = "store.proof_recipients";
 const keywordsSchema = z.array(z.string().trim().min(1).max(100)).max(40);
-/** A shop that never said `enabled` checks the recipient against its keywords. */
-export const proofRecipientsSchema = z.object({ keywords: keywordsSchema, enabled: z.boolean().optional() });
+/** A picture small enough to send with every receipt: the page shrinks one to a few hundred pixels before it is saved. */
+const avatarSchema = z.string().max(200_000).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/);
+export const PROOF_AVATAR_LIMIT = 4;
+/**
+ * A shop that never said `enabled` checks the recipient. `avatars` are pictures of the accounts the shop is paid on: a
+ * receipt whose payee picture is one of them passes whatever name it shows.
+ */
+export const proofRecipientsSchema = z.object({
+  keywords: keywordsSchema, enabled: z.boolean().optional(), avatars: z.array(avatarSchema).max(PROOF_AVATAR_LIMIT).optional(),
+});
 export type ProofRecipients = z.infer<typeof proofRecipientsSchema>;
-/** The keywords a receipt's recipient is held to: none when the shop turned the check off or named none. */
-export const checkedKeywords = (recipients: ProofRecipients) => recipients.enabled === false ? [] : recipients.keywords;
+/** What a receipt's recipient is held to: nothing when the shop turned the check off. */
+export const checkedRecipients = (recipients: ProofRecipients): { keywords: string[]; avatars: string[] } =>
+  recipients.enabled === false ? { keywords: [], avatars: [] } : { keywords: recipients.keywords, avatars: recipients.avatars ?? [] };
 export async function readProofRecipients(db: D1DatabaseLike, shopId: string): Promise<ProofRecipients> {
   const row = await db.prepare("SELECT value_json FROM app_settings WHERE shop_id=? AND key=?")
     .bind(shopId, PROOF_RECIPIENTS_KEY).first<{ value_json: string }>();

@@ -1,12 +1,15 @@
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { useI18n } from "../../i18n";
-import { pictureDataUrl, UPLOAD_TYPES } from "../page-blocks/picture";
+import { pictureDataUrl, THUMBNAIL_STEPS, UPLOAD_TYPES } from "../page-blocks/picture";
 import { parseYuanToCents, formatCents } from "./gift-store-price";
 import { ActionForm, Field, State, input, useResource, useStaffApi, useMerchant, segment, buttonQuiet } from "./shared";
 
-type Recipients = { keywords: string[]; enabled?: boolean };
+type Recipients = { keywords: string[]; enabled?: boolean; avatars?: string[] };
+/** The same as the server keeps: a few pictures, each small enough to send with every receipt. */
+const AVATAR_LIMIT = 4;
+const AVATAR_BYTES = 100 * 1024;
 type TestResult = { passed: boolean; reasons: string[]; extracted: Record<string, unknown> | null; checkedAt: string; timeZone: string };
 const cleanKeywords = (values: string[]) => [...new Set(values.map(value => value.trim()).filter(Boolean))];
 
@@ -18,6 +21,8 @@ export function ReceiptProofSettings() {
   const current = useResource<{ recipients: Recipients; enabled: boolean; modelConfigured: boolean }>("model/receipt-settings");
   const [keywords, setKeywords] = useState<string[]>([]);
   const [checkRecipient, setCheckRecipient] = useState(true);
+  const [avatars, setAvatars] = useState<string[]>([]);
+  const [avatarProblem, setAvatarProblem] = useState("");
   const [saved, setSaved] = useState(false);
   const [proof, setProof] = useState("");
   const [reading, setReading] = useState(false);
@@ -28,11 +33,23 @@ export function ReceiptProofSettings() {
     setEnabled(current.data.enabled);
     setKeywords(current.data.recipients.keywords);
     setCheckRecipient(current.data.recipients.enabled !== false);
+    setAvatars(current.data.recipients.avatars ?? []);
   }, [current.data]);
   if (!current.data) return <State error={current.error} />;
   const modelConfigured = current.data.modelConfigured;
   const dirty = enabled !== current.data.enabled || checkRecipient !== (current.data.recipients.enabled !== false)
-    || JSON.stringify(cleanKeywords(keywords)) !== JSON.stringify(current.data.recipients.keywords);
+    || JSON.stringify(cleanKeywords(keywords)) !== JSON.stringify(current.data.recipients.keywords)
+    || JSON.stringify(avatars) !== JSON.stringify(current.data.recipients.avatars ?? []);
+  const pictureProblem = (reason: "unsupported" | "tooLarge" | "unreadable") =>
+    t(reason === "unsupported" ? "仅支持 PNG、JPEG 或 WebP 格式图片" : reason === "tooLarge" ? "图片过大，无法压缩上传，请换一张截图" : "读取图片失败，请重新选择");
+  async function addAvatar(file?: File) {
+    setAvatarProblem("");
+    if (!file) return;
+    const picture = await pictureDataUrl(file, AVATAR_BYTES, THUMBNAIL_STEPS);
+    if (!picture.ok) return setAvatarProblem(pictureProblem(picture.reason));
+    setAvatars(values => values.includes(picture.url) ? values : [...values, picture.url].slice(0, AVATAR_LIMIT));
+    setSaved(false);
+  }
   async function take(file?: File) {
     setResult(null);
     setProof("");
@@ -43,12 +60,12 @@ export function ReceiptProofSettings() {
       // The same limit as a player's upload, so the test sees the picture a purchase would.
       const picture = await pictureDataUrl(file, 2 * 1024 * 1024);
       if (picture.ok) setProof(picture.url);
-      else setProblem(t(picture.reason === "unsupported" ? "仅支持 PNG、JPEG 或 WebP 格式图片" : picture.reason === "tooLarge" ? "图片过大，无法压缩上传，请换一张截图" : "读取图片失败，请重新选择"));
+      else setProblem(pictureProblem(picture.reason));
     } finally { setReading(false); }
   }
   const fields = [
     ["platform", "支付平台"], ["amountCents", "识别金额"], ["recipient", "收款方名称 / ID"],
-    ["recipientMatch", "收款方核对"],
+    ["recipientMatch", "收款方核对"], ["avatarMatch", "头像核对"],
     ["orderNumber", "支付订单号"], ["paymentTime", "支付日期和时间"], ["tampering", "篡改检查"],
     ["orderNumberTime", "订单号时间核对"], ["synthid", "SynthID 水印"],
   ] as const;
@@ -59,10 +76,10 @@ export function ReceiptProofSettings() {
       <Link className="focus-ring shrink-0 rounded text-sm text-mint underline underline-offset-4" to={`/merchant/${segment(shopCode)}/settings?group=model`}>{t(modelConfigured ? "管理模型连接" : "配置模型连接")}</Link>
     </header>
     <div className="py-5">
-      <ActionForm label="保存审核设置" done={() => { setSaved(true); setResult(null); current.reload(); }} submit={() => request("model/receipt-settings", "PUT", { ...(modelConfigured || enabled ? { enabled } : {}), recipientCheck: checkRecipient, keywords: cleanKeywords(keywords) })}>
+      <ActionForm label="保存审核设置" done={() => { setSaved(true); setResult(null); current.reload(); }} submit={() => request("model/receipt-settings", "PUT", { ...(modelConfigured || enabled ? { enabled } : {}), recipientCheck: checkRecipient, keywords: cleanKeywords(keywords), avatars })}>
         <label className="flex cursor-pointer items-start justify-between gap-4 text-sm"><span><span className="block font-medium">{t("启用模型审核")}</span><span className="mt-1 block text-xs leading-relaxed text-ink/55">{t("检查金额、支付时间、订单号与时间是否匹配、收款方、订单重复及可见篡改迹象；模型带有 SynthID 检测工具时一并检测 AI 生成水印。")}</span></span><input type="checkbox" role="switch" className="admin-switch mt-0.5" checked={enabled} disabled={!modelConfigured && !enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }} /></label>
         {!modelConfigured && <p className="text-sm text-coral">{t("请先保存大模型连接")}</p>}
-        <label className="mt-1 flex cursor-pointer items-start justify-between gap-4 border-t border-ink/10 pt-4 text-sm"><span><span className="block font-medium">{t("核对收款方")}</span><span className="mt-1 block max-w-prose text-xs leading-relaxed text-ink/55">{t("凭证里的收款方须包含下面任一关键词，请填写店铺的收款名称、昵称或账号 ID。关闭后，付给其他人的转账也能通过审核。")}</span></span><input type="checkbox" role="switch" className="admin-switch mt-0.5" checked={checkRecipient} onChange={e => { setCheckRecipient(e.target.checked); setSaved(false); }} /></label>
+        <label className="mt-1 flex cursor-pointer items-start justify-between gap-4 border-t border-ink/10 pt-4 text-sm"><span><span className="block font-medium">{t("核对收款方")}</span><span className="mt-1 block max-w-prose text-xs leading-relaxed text-ink/55">{t("凭证里的收款方名称须包含下面任一关键词，或收款方头像与下面的参考头像相符。关闭后，付给其他人的转账也能通过审核。")}</span></span><input type="checkbox" role="switch" className="admin-switch mt-0.5" checked={checkRecipient} onChange={e => { setCheckRecipient(e.target.checked); setSaved(false); }} /></label>
         <fieldset className="grid min-w-0 gap-2 disabled:opacity-50" disabled={!checkRecipient}>
           <legend className="sr-only">{t("收款方关键词")}</legend>
           {(keywords.length < 40 ? [...keywords, ""] : keywords).map((keyword, index) => {
@@ -79,7 +96,22 @@ export function ReceiptProofSettings() {
             </div>;
           })}
         </fieldset>
-        {checkRecipient && !cleanKeywords(keywords).length && <p className="text-sm text-coral">{t("还没有填写关键词，收款方不会被核对")}</p>}
+        <fieldset className="grid min-w-0 gap-2 disabled:opacity-50" disabled={!checkRecipient}>
+          <legend className="text-sm font-medium">{t("收款方头像")}</legend>
+          <p className="max-w-prose text-xs leading-relaxed text-ink/55">{t("上传收款账号的头像图片。微信好友付款时账单显示的是对方给你起的备注名，关键词对不上，这时改用头像核对。更换头像后请重新上传。")}</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {avatars.map((avatar, index) => <div key={avatar} className="flex items-center gap-1">
+              <img src={avatar} alt={`${t("收款方头像")} ${index + 1}`} className="size-14 rounded-lg border border-ink/10 object-cover" />
+              <button type="button" className={`${buttonQuiet} size-11 shrink-0 justify-center`} aria-label={`${t("移除头像")} ${index + 1}`} onClick={() => { setAvatars(values => values.filter((_, i) => i !== index)); setSaved(false); }}><X size={16} /></button>
+            </div>)}
+            {avatars.length < AVATAR_LIMIT && <label className="focus-ring inline-flex size-14 cursor-pointer items-center justify-center rounded-lg border border-dashed border-ink/20 bg-ink/[.02] text-ink/55 focus-within:ring-2 focus-within:ring-mint">
+              <Plus size={18} aria-hidden /><span className="sr-only">{t("添加收款方头像")}</span>
+              <input className="sr-only" type="file" accept={UPLOAD_TYPES.join(",")} onChange={e => { void addAvatar(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>}
+          </div>
+          {avatarProblem && <p role="alert" className="text-sm text-coral">{avatarProblem}</p>}
+        </fieldset>
+        {checkRecipient && !cleanKeywords(keywords).length && !avatars.length && <p className="text-sm text-coral">{t("还没有填写关键词或上传头像，收款方不会被核对")}</p>}
         {saved && <p role="status" className="text-sm text-mint">{t("已保存")}</p>}
       </ActionForm>
     </div>
@@ -116,13 +148,15 @@ export function ReceiptProofSettings() {
               ? { detected: t("检测到 AI 生成水印"), not_detected: t("未检测到水印"), unavailable: t("模型没有检测能力，已跳过") }
               : key === "recipientMatch"
                 ? { match: t("与配置的收款方相符"), mismatch: t("与配置的收款方不符"), none: t("未核对或未识别收款方") }
+              : key === "avatarMatch"
+                ? { match: t("与参考头像相符"), mismatch: t("与参考头像不符"), none: t("未核对或未识别头像") }
                 : { wechat: t("微信"), alipay: t("支付宝"), none: t("未发现可见篡改迹象"), suspected: t("疑似篡改"), uncertain: t("无法判断是否篡改") };
           const reason = key === "recipientMatch" && typeof result.extracted?.recipientMatchReason === "string" && result.extracted.recipientMatchReason.trim()
             ? result.extracted.recipientMatchReason.trim()
             : "";
           const baseText = key === "amountCents" && typeof value === "number" ? formatCents(value)
             : value == null ? t("未识别") : typeof value !== "string" ? JSON.stringify(value)
-            : key === "platform" || key === "tampering" || key === "recipientMatch" ? labels[value] ?? value : key === "paymentTime" ? value.replace("T", " ") : value;
+            : key === "platform" || key === "tampering" || key === "recipientMatch" || key === "avatarMatch" ? labels[value] ?? value : key === "paymentTime" ? value.replace("T", " ") : value;
           const text = reason ? `${baseText}（${reason}）` : baseText;
           return <div key={key} className="grid gap-1 py-3 sm:grid-cols-[10rem_minmax(0,1fr)]"><dt className="text-ink/55">{t(label)}</dt><dd className="break-all font-mono">{text}</dd></div>;
         })}</dl>

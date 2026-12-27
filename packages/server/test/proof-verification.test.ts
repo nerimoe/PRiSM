@@ -15,6 +15,8 @@ import {
   PROOF_MODEL_MAX_TOKENS,
   buildProofSystemPrompt,
   extractOrderNumberDate,
+  extractProof,
+  proofRecipientsSchema,
   reviewPaymentProofs,
   validateReceipt,
 } from "../src/resources/proof-verification.js";
@@ -117,6 +119,62 @@ test("a shop that turned the recipient check off accepts any recipient, or none 
   expect(() => validateReceipt({ ...receipt, recipient: "张三", recipientMatch: "mismatch" }, "Asia/Tokyo", now, off)).not.toThrow();
   expect(() => validateReceipt(receipt, "Asia/Tokyo", now, off)).not.toThrow();
   expect(() => validateReceipt({ ...receipt, recipient: "张三" }, "Asia/Tokyo", now, { ...off, enabled: true })).toThrow("staff");
+});
+
+const avatar = "data:image/png;base64,iVBORw0KGgo=";
+
+test("a payee picture that is one of the shop's passes whatever name the receipt shows", () => {
+  const both = { keywords: ["月见游戏室"], avatars: [avatar] };
+  // A friend's remark for the shop owner is on the receipt, and the picture is still the owner's.
+  expect(() => validateReceipt({ ...receipt, recipient: "张三", recipientMatch: "mismatch", avatarMatch: "match" }, "Asia/Tokyo", now, both)).not.toThrow();
+  expect(() => validateReceipt({ ...receipt, avatarMatch: "match" }, "Asia/Tokyo", now, both)).not.toThrow();
+  // A name that matches still passes with another picture: the picture is one more way through, not one more bar.
+  expect(() => validateReceipt({ ...receipt, recipient: "月见游戏室", avatarMatch: "mismatch" }, "Asia/Tokyo", now, both)).not.toThrow();
+  expect(() => validateReceipt({ ...receipt, recipient: "张三", avatarMatch: "mismatch" }, "Asia/Tokyo", now, both)).toThrow("staff");
+  expect(() => validateReceipt({ ...receipt, recipient: "张三", avatarMatch: "none" }, "Asia/Tokyo", now, both)).toThrow("staff");
+  expect(() => validateReceipt({ ...receipt, avatarMatch: "none" }, "Asia/Tokyo", now, both)).toThrow("重新上传");
+  // What a model says besides the three answers counts as unsaid, and refuses nothing by itself.
+  expect(() => validateReceipt({ ...receipt, recipient: "月见游戏室", avatarMatch: "yes" }, "Asia/Tokyo", now, both)).not.toThrow();
+
+  // A shop with no pictures is not let through by a model that claims a match.
+  expect(() => validateReceipt({ ...receipt, recipient: "张三", avatarMatch: "match" }, "Asia/Tokyo", now, { keywords: ["月见游戏室"] })).toThrow("staff");
+  // Switched off, nothing about the recipient is checked.
+  expect(() => validateReceipt({ ...receipt, recipient: "张三", avatarMatch: "mismatch" }, "Asia/Tokyo", now, { ...both, enabled: false })).not.toThrow();
+
+  const picturesOnly = { keywords: [], avatars: [avatar] };
+  expect(() => validateReceipt({ ...receipt, avatarMatch: "match" }, "Asia/Tokyo", now, picturesOnly)).not.toThrow();
+  expect(() => validateReceipt({ ...receipt, recipient: "月见游戏室", avatarMatch: "mismatch" }, "Asia/Tokyo", now, picturesOnly)).toThrow("staff");
+  expect(() => validateReceipt({ ...receipt, recipient: "月见游戏室" }, "Asia/Tokyo", now, picturesOnly)).toThrow("重新上传");
+});
+
+test("reference pictures follow the receipt in the request, and only when the recipient is checked", async () => {
+  const sent: Array<{ messages: Array<{ content: string | Array<{ type: string; image_url?: { url: string } }> }> }> = [];
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_input: string | URL | Request, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ choices: [{ message: { content: "{}" } }] });
+  }, { preconnect: globalThis.fetch.preconnect }));
+  try {
+    const model = { endpoint: "https://ai.example.com/v1", model: "vision", apiKey: "sk-test" };
+    const other = "data:image/jpeg;base64,/9j/4AAQ";
+    const images = (index: number) => (sent[index]!.messages[1]!.content as Array<{ type: string; image_url?: { url: string } }>)
+      .flatMap((part) => part.image_url ? [part.image_url.url] : []);
+    await extractProof(model, "data:image/png;base64,YQ==", { keywords: [], avatars: [avatar, other] });
+    expect(images(0)).toEqual(["data:image/png;base64,YQ==", avatar, other]);
+    expect(sent[0]!.messages[0]!.content).toContain("附有 2 张店铺收款账号的参考头像");
+    await extractProof(model, "data:image/png;base64,YQ==", { keywords: ["月见"], avatars: [avatar], enabled: false });
+    expect(images(1)).toEqual(["data:image/png;base64,YQ=="]);
+    expect(sent[1]!.messages[0]!.content).toContain("当前未提供参考头像");
+    await extractProof(model, "data:image/png;base64,YQ==", { keywords: ["月见"] });
+    expect(images(2)).toEqual(["data:image/png;base64,YQ=="]);
+  } finally { fetchMock.mockRestore(); }
+});
+
+test("a reference picture is a small image data URL, and a shop keeps a few", () => {
+  expect(proofRecipientsSchema.safeParse({ keywords: [], avatars: [avatar] }).success).toBe(true);
+  expect(proofRecipientsSchema.safeParse({ keywords: [] }).success).toBe(true);
+  for (const avatars of [["https://example.com/a.png"], ["data:text/html;base64,YQ=="], [`data:image/png;base64,${"A".repeat(200_000)}`], Array(5).fill(avatar)]) {
+    expect(proofRecipientsSchema.safeParse({ keywords: [], avatars }).success).toBe(false);
+  }
 });
 
 test("model-provided failure reasons are appended to rejection details", () => {
