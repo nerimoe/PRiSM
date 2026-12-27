@@ -121,6 +121,9 @@ describe("the hub's word that something changed", () => {
   test("is a frame that says what, and nothing about any device", () => {
     expect(parseBoardFrame(JSON.stringify({ type: "changed", what: "occupancy" }))).toEqual({ type: "changed", what: "occupancy" });
     expect(parseBoardFrame(JSON.stringify({ type: "changed" }))).toEqual({ type: "changed", what: "" });
+    // Which resource it is about, when the hub names one; still no value.
+    expect(parseBoardFrame(JSON.stringify({ type: "changed", what: "nodes", deviceId: "m1" }))).toEqual({ type: "changed", what: "nodes", deviceId: "m1" });
+    expect(parseBoardFrame(JSON.stringify({ type: "changed", what: "nodes", deviceId: 7 }))).toEqual({ type: "changed", what: "nodes" });
     const states = { m1: { watching: true, power: "on" as const } };
     expect(applyBoardFrame(states, { type: "changed", what: "nodes" })).toBe(states);
     expect(framedDevices({ type: "changed", what: "nodes" })).toEqual([]);

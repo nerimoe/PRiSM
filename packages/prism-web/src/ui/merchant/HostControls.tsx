@@ -28,7 +28,7 @@ import { useI18n } from "../../i18n";
 import { HostInstallWizard } from "./HostInstallWizard";
 import { useBoardChanges } from "./board-changes";
 import { HostFileManager } from "./HostFileManager";
-import { asksTransfers, statusReadDue } from "./host-status-read";
+import { asksTransfers, programAfter, statusReadDue } from "./host-status-read";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 import { launcherReachable } from "./task-read";
@@ -368,7 +368,8 @@ export function HostControls({
       ) {
         setMessage(t("已发送"));
         if (command.action === "text") setTextInput("");
-        if (command.action === "switch") void loadStatus();
+        // What it left running is known, and the hub's word of it brings the read: see `host-status-read.ts`.
+        if (command.action === "switch" || command.action === "stop") setStatus((now) => programAfter(now, command));
       }
       if (/^(update|download|archive|sync|tasks|maintenance)\./.test(command.action)) setTaskCommands((n) => n + 1);
       onChanged?.();
@@ -717,7 +718,7 @@ export function HostControls({
       )}
       <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || !launcherReachable(status, device.hostOnline)} commands={taskCommands}
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => setStatus((now) => programAfter(now, { action: "stop" }))} machineId={device.id} visible={tab === "windows"} disabled={disabled || !launcherReachable(status, device.hostOnline)} commands={taskCommands}
         onDownload={() => { onView("downloads"); void loadStatus(); }}
         onArchive={() => { onView("files"); void loadStatus(); }} />
 

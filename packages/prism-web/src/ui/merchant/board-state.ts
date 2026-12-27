@@ -71,9 +71,10 @@ export type BoardFrame =
   /**
    * Something the board lists changed and is to be read again: `occupancy` is who is on a resource
    * and when it switches off, anything else is the list of resources (a node's connection, a game,
-   * a setting). It carries no values: the hub computes nothing about them.
+   * a setting). It carries no values: the hub computes nothing about them. `deviceId` is the
+   * resource it is about, when there is one.
    */
-  | { type: "changed"; what: string };
+  | { type: "changed"; what: string; deviceId?: string };
 
 const powerOf = (value: unknown): "on" | "off" | null => (value === "on" || value === "off" ? value : null);
 const phaseOf = (value: unknown): WatcherPhase =>
@@ -98,7 +99,12 @@ export function parseBoardFrame(raw: string): BoardFrame | null {
     return null;
   }
   if (!isRecord(frame)) return null;
-  if (frame.type === "changed") return { type: "changed", what: typeof frame.what === "string" ? frame.what : "" };
+  if (frame.type === "changed") {
+    return {
+      type: "changed", what: typeof frame.what === "string" ? frame.what : "",
+      ...(typeof frame.deviceId === "string" && frame.deviceId ? { deviceId: frame.deviceId } : {}),
+    };
+  }
   if (frame.type === "watchers" && Array.isArray(frame.watchers) && typeof frame.limit === "number") {
     const watchers: BoardWatcher[] = [];
     for (const item of frame.watchers) {

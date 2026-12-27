@@ -186,6 +186,8 @@ describe("the Bun server with its Durable Objects", () => {
     expect(await first.opened).toBe(true);
     await eventually(() => said("nodes") >= 1);
     const before = said("nodes");
+    // The board is told which resource it is about, so a page about another machine does not read.
+    expect(board.frames.filter((frame) => frame.type === "changed" && frame.what === "nodes").every((frame) => frame.deviceId === "pc-6")).toBe(true);
 
     // The same node again, as after a restart: a page waiting for that is told, whatever the listing shows.
     const second = connect(running, "/node/ws", node.token);

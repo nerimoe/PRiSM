@@ -633,6 +633,53 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(told).toHaveLength(4);
   });
 
+  it("says which resource a node's change is about, so that only that resource's pages read", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES
+        ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01'),
+        ('shop-1','ag_pc-1','agent','Agent',1,'ag_chan1',NULL,'{}','2026-01-01','2026-01-01'),
+        ('shop-1','ln-9','launcher','Spare',1,'ln_chan9',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run("INSERT INTO machines(id,shop_id,name) VALUES ('pc-1','shop-1','1 号机')");
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+       VALUES ('shop-1','pc-1','host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [], keys: [] })],
+    );
+    const told: Array<[string, string | undefined]> = [];
+    const hub = {
+      async boardsChanged(what: string, deviceId?: string) { told.push([what, deviceId]); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {}, async shopEvent() {},
+    };
+    const connect = async (node: string, kind: string, channel: string) => {
+      const made = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+      await made.relay.fetch(new Request("https://prism.test/node/ws", {
+        headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": node, "x-prism-relay-kind": kind, "x-prism-relay-channel": channel },
+      }));
+      return made;
+    };
+
+    // The launcher of a machine: the change is that machine's.
+    const launcher = await connect("ln-1", "launcher", "ln_chan1");
+    expect(told).toEqual([["nodes", "pc-1"]]);
+    // Its background service is a node of its own, and the same machine's.
+    await connect("ag_pc-1", "agent", "ag_chan1");
+    expect(told.at(-1)).toEqual(["nodes", "pc-1"]);
+    // A node no resource uses names none: every page reads.
+    await connect("ln-9", "launcher", "ln_chan9");
+    expect(told.at(-1)).toEqual(["nodes", undefined]);
+    // A task that ended is the machine's too.
+    await launcher.relay.webSocketMessage(launcher.sockets.at(-1) as any, JSON.stringify({
+      jsonrpc: "2.0", method: "event.download",
+      params: {
+        taskId: "dl_1", status: "completed", kind: "https", title: "game.zip", destDir: "D:\\Games",
+        totalFiles: 1, completedFiles: 1, skippedFiles: 0, failedFiles: 0, totalBytes: 10, downloadedBytes: 10,
+      },
+    }));
+    expect(told.at(-1)).toEqual(["tasks", "pc-1"]);
+  });
+
   it("asks the database nothing for a beat that says what the last one said", async () => {
     const { sqlite, db } = createDb();
     sqlite.run(

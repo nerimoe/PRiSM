@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { asksTransfers, statusReadDue } from "../src/ui/merchant/host-status-read";
+import { asksTransfers, programAfter, statusReadDue } from "../src/ui/merchant/host-status-read";
+
+test("a game started or stopped from the page is shown without reading the machine again", () => {
+  const status = { online: true, program: "music" as string | null, version: "0.3.14" };
+  expect(programAfter(status, { action: "switch", name: "racing" })).toEqual({ online: true, program: "racing", version: "0.3.14" });
+  expect(programAfter(status, { action: "stop" })).toEqual({ online: true, program: null, version: "0.3.14" });
+  // The same game again changes nothing, and nothing draws again.
+  expect(programAfter(status, { action: "switch", name: "music" })).toBe(status);
+  // A status not read yet stays unread.
+  expect(programAfter(null, { action: "stop" })).toBeNull();
+});
 
 test("a machine's status is read again when the hub says a node changed since it was read", () => {
   expect(statusReadDue({ shown: true, installing: false, readAt: 3, nodes: 4 })).toBe(true);

@@ -504,7 +504,7 @@ export class ShopHub extends BaseDurableObject<Env> {
    */
   async pagesChanged(scope: PageScope, reason: string): Promise<void> {
     // What a resource or the shop shows is also what the boards list of it.
-    if (!("player" in scope)) this.toBoards({ type: "changed", what: reason });
+    if (!("player" in scope)) this.toBoards({ type: "changed", what: reason, ...("device" in scope ? { deviceId: scope.device } : {}) });
     if ("shop" in scope) return this.tellChanged(this.drawnPages(() => true), reason);
     if ("device" in scope) return this.tellChanged(this.drawnPages((page) => page.deviceId === scope.device), reason);
     if (!this.drawnPages(() => true).length) return;
@@ -518,10 +518,11 @@ export class ShopHub extends BaseDurableObject<Env> {
 
   /**
    * Something the device boards list changed. As with pages, the hub computes
-   * nothing: it passes this on and each board reads its list again.
+   * nothing: it passes this on and each board reads its list again. `deviceId`
+   * says which resource it is about, for the parts of a page that show one.
    */
-  async boardsChanged(what: string): Promise<void> {
-    this.toBoards({ type: "changed", what });
+  async boardsChanged(what: string, deviceId?: string): Promise<void> {
+    this.toBoards({ type: "changed", what, ...(deviceId ? { deviceId } : {}) });
   }
 
   /** Only the page of the player waiting to add a card at this device. */

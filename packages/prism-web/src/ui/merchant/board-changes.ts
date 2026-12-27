@@ -10,8 +10,14 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
  * - `tasks`: a launcher finished a download or an unpacking, or needs a captcha.
  * - `devices`: anything else about a resource (the game running, maintenance, a setting).
  *
- * All three move when the connection to the hub comes back, and on each
- * fallback read while it is down: what changed meanwhile was never said.
+ * The hub says which resource a change is about when there is one, and the
+ * counts are kept for each: a page about one machine does not read because
+ * another machine of the shop started. A change that names no resource counts
+ * for all of them.
+ *
+ * All three move for every resource when the connection to the hub comes
+ * back, and on each fallback read while it is down: what changed meanwhile
+ * was never said.
  *
  * One event is often several changes: a machine that connects is a new
  * connection, its old one closing, and the version it then reports. What is
@@ -23,6 +29,21 @@ type Kind = keyof BoardChanges;
 
 export const noBoardChanges: BoardChanges = { nodes: 0, tasks: 0, devices: 0 };
 
+/** What a board has heard: of no resource in particular, and of each resource the hub named. */
+export type HeardChanges = { shop: BoardChanges; byDevice: Readonly<Record<string, BoardChanges>> };
+
+export const nothingHeard: HeardChanges = { shop: noBoardChanges, byDevice: {} };
+
+/** The counts for the parts of a page that show `deviceId`. */
+export function changesFor(heard: HeardChanges, deviceId: string): BoardChanges {
+  const own = heard.byDevice[deviceId] ?? noBoardChanges;
+  return {
+    nodes: heard.shop.nodes + own.nodes,
+    tasks: heard.shop.tasks + own.tasks,
+    devices: heard.shop.devices + own.devices,
+  };
+}
+
 /** How long the first change of a burst waits for the ones that follow it. */
 export const BURST_MS = 300;
 
@@ -32,20 +53,9 @@ function kindOf(what: string): Kind | null {
   return what === "nodes" || what === "tasks" ? what : "devices";
 }
 
-/** The counts after the hub said `what` changed. */
-export function countBoardChange(counts: BoardChanges, what: string): BoardChanges {
-  const kind = kindOf(what);
-  return kind ? { ...counts, [kind]: counts[kind] + 1 } : counts;
-}
-
-/** The counts after a stretch in which the hub could not be heard. */
-export function countMissedChanges(counts: BoardChanges): BoardChanges {
-  return { nodes: counts.nodes + 1, tasks: counts.tasks + 1, devices: counts.devices + 1 };
-}
-
 export type ChangeGatherer = {
-  /** The hub said `what` changed. */
-  heard(what: string): void;
+  /** The hub said `what` changed, of `deviceId` when it named one. */
+  heard(what: string, deviceId?: string): void;
   /** The hub could not be heard for a stretch. */
   missed(): void;
   stop(): void;
@@ -57,44 +67,59 @@ type GathererOptions = {
   clearTimer?: (timer: unknown) => void;
 };
 
+/** What was heard of no resource in particular is kept under this key. */
+const SHOP = "";
+
+const moved = (counts: BoardChanges, kinds: ReadonlySet<Kind>): BoardChanges => {
+  const next = { ...counts };
+  for (const kind of kinds) next[kind] += 1;
+  return next;
+};
+
 /**
  * Gathers what is heard into one move of the counts per burst. The wait runs
  * from the first change and is not put off by the ones that follow, so a shop
  * in which something always changes is still told.
  */
 export function createChangeGatherer(
-  move: (apply: (counts: BoardChanges) => BoardChanges) => void,
+  move: (apply: (heard: HeardChanges) => HeardChanges) => void,
   options: GathererOptions = {},
 ): ChangeGatherer {
   const waitMs = options.waitMs ?? BURST_MS;
   const setTimer = options.setTimer ?? ((run, ms) => setTimeout(run, ms));
   const clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
-  let gathered = new Set<Kind>();
+  let gathered = new Map<string, Set<Kind>>();
   let timer: unknown;
   let stopped = false;
   const tell = () => {
-    const kinds = gathered;
-    gathered = new Set();
+    const burst = gathered;
+    gathered = new Map();
     if (stopped) return;
-    move((counts) => {
-      const next = { ...counts };
-      for (const kind of kinds) next[kind] += 1;
-      return next;
+    move((heard) => {
+      const byDevice = { ...heard.byDevice };
+      let shop = heard.shop;
+      for (const [deviceId, kinds] of burst) {
+        if (deviceId === SHOP) shop = moved(shop, kinds);
+        else byDevice[deviceId] = moved(byDevice[deviceId] ?? noBoardChanges, kinds);
+      }
+      return { shop, byDevice };
     });
   };
-  const gather = (kinds: readonly Kind[]) => {
-    if (stopped || !kinds.length) return;
+  const gather = (deviceId: string, kinds: readonly Kind[]) => {
+    if (stopped) return;
     const waiting = gathered.size > 0;
-    for (const kind of kinds) gathered.add(kind);
+    const known = gathered.get(deviceId) ?? new Set<Kind>();
+    for (const kind of kinds) known.add(kind);
+    gathered.set(deviceId, known);
     if (!waiting) timer = setTimer(tell, waitMs);
   };
   return {
-    heard(what) {
+    heard(what, deviceId) {
       const kind = kindOf(what);
-      if (kind) gather([kind]);
+      if (kind) gather(deviceId || SHOP, [kind]);
     },
     missed() {
-      gather(["nodes", "tasks", "devices"]);
+      gather(SHOP, ["nodes", "tasks", "devices"]);
     },
     stop() {
       stopped = true;
@@ -103,9 +128,9 @@ export function createChangeGatherer(
   };
 }
 
-/** The counts for a board, and what tells them of a change. */
-export function useGatheredChanges(): { changes: BoardChanges; heard(what: string): void; missed(): void } {
-  const [changes, setChanges] = useState(noBoardChanges);
+/** What a board has heard, and what tells it of a change. */
+export function useGatheredChanges(): { changes: HeardChanges; heard(what: string, deviceId?: string): void; missed(): void } {
+  const [changes, setChanges] = useState(nothingHeard);
   const gatherer = useRef<ChangeGatherer | null>(null);
   useEffect(() => {
     const created = createChangeGatherer(setChanges);
@@ -115,11 +140,12 @@ export function useGatheredChanges(): { changes: BoardChanges; heard(what: strin
       gatherer.current = null;
     };
   }, []);
-  const heard = useCallback((what: string) => gatherer.current?.heard(what), []);
+  const heard = useCallback((what: string, deviceId?: string) => gatherer.current?.heard(what, deviceId), []);
   const missed = useCallback(() => gatherer.current?.missed(), []);
   return { changes, heard, missed };
 }
 
+/** The counts for the resource the page is about. */
 export const BoardChangesContext = createContext<BoardChanges>(noBoardChanges);
 
 export const useBoardChanges = (): BoardChanges => useContext(BoardChangesContext);

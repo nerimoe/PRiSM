@@ -141,7 +141,7 @@ export function useResourceBoard(shopId: string) {
         // A coin or a card moves the credit a card shows as well as who is on it.
         if (frame.what === "occupancy") askOccupancy();
         askList();
-        heard(frame.what);
+        heard(frame.what, frame.deviceId);
         return;
       }
       const now = Date.now();

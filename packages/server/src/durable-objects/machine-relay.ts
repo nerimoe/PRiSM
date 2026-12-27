@@ -37,6 +37,7 @@ import {
   type NodeRuntimeConfig,
 } from "../hardware/node-protocol.js";
 import {
+  agentMachineId,
   deriveNodeRuntimeConfig,
   findHinataMachineForNode,
   findHostMachineForNode,
@@ -241,7 +242,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     const encoded = JSON.stringify(presence);
     if (this.presenceSent === undefined) this.presenceSent = (await this.ctx.storage.get<string>(PRESENCE_KEY)) ?? null;
     if (this.presenceSent === encoded) {
-      if (arrived) await boardsChanged(this.env, channel.shopId, "nodes");
+      if (arrived) await boardsChanged(this.env, channel.shopId, "nodes", await this.shownOn(channel));
       return;
     }
     try {
@@ -253,7 +254,17 @@ export class MachineRelay extends BaseDurableObject<Env> {
     }
     this.presenceSent = encoded;
     await this.ctx.storage.put(PRESENCE_KEY, encoded);
-    await boardsChanged(this.env, channel.shopId, "nodes");
+    await boardsChanged(this.env, channel.shopId, "nodes", await this.shownOn(channel));
+  }
+
+  /**
+   * The resource whose pages show this node, so that only they read when it
+   * changes: the machine a Launcher or an IO is bound to, the machine an Agent
+   * serves. Undefined for a node bound to nothing, and every page reads.
+   */
+  private async shownOn(channel: Channel): Promise<string | undefined> {
+    if (channelKind(channel) === "agent") return channel.machineId ?? (channel.nodeId ? agentMachineId(channel.nodeId) ?? undefined : undefined);
+    return (await this.resolveMachineId(channel)) ?? undefined;
   }
 
   private socketKind(ws: WebSocket): NodeKind {
@@ -1002,7 +1013,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
         }),
       );
       // The task list on an open board is read again now, instead of on a timer.
-      await boardsChanged(this.env, channel.shopId, "tasks");
+      await boardsChanged(this.env, channel.shopId, "tasks", machineId);
       return;
     }
 
@@ -1055,7 +1066,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
           },
         }),
       );
-      await boardsChanged(this.env, channel.shopId, "tasks");
+      await boardsChanged(this.env, channel.shopId, "tasks", machineId);
       return;
     }
 
