@@ -1145,7 +1145,8 @@ it("tests receipt recognition using saved recipient rules without granting or re
     // The fixture shop names no zone, so it is on Asia/Shanghai: eight hours ahead of UTC all year.
     const paid = new Date(Date.now() - 60_000 + 8 * 3_600_000).toISOString().slice(0, 19);
     let recipient = "月见游戏室";
-    mock.mockImplementation(Object.assign(async () => Response.json({ choices: [{ message: { content: JSON.stringify({ status: "ok", amountCents: 1000, platform: "wechat", orderNumber: "12345678901234567890", paymentTime: paid, recipient, tampering: "none", orderNumberTime: "match" }) } }] }), { preconnect: globalThis.fetch.preconnect }));
+    let avatarMatch = "none";
+    mock.mockImplementation(Object.assign(async () => Response.json({ choices: [{ message: { content: JSON.stringify({ status: "ok", amountCents: 1000, platform: "wechat", orderNumber: "12345678901234567890", paymentTime: paid, recipient, avatarMatch, tampering: "none", orderNumberTime: "match" }) } }] }), { preconnect: globalThis.fetch.preconnect }));
     const input = { expectedAmountCents: 1000, proof: "data:image/png;base64,YQ==" };
     const test = async () => (await (await request("model/test-receipt", "POST", input)).json() as { data: { result: { passed: boolean; reasons: string[]; extracted: { recipient: string } } } }).data.result;
     const passed = await test();
@@ -1162,6 +1163,16 @@ it("tests receipt recognition using saved recipient rules without granting or re
     expect(await recipients()).toEqual({ keywords: ["月见"], enabled: false });
     expect((await test()).passed).toBe(true);
     expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"], recipientCheck: true })).status).toBe(200);
+    expect(await recipients()).toEqual({ keywords: ["月见"], enabled: true });
+    // A reference picture lets a receipt through under a name no keyword has; a save that names no pictures keeps them.
+    const avatar = "data:image/png;base64,iVBORw0KGgo=";
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"], avatars: [avatar, avatar] })).status).toBe(200);
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"] })).status).toBe(200);
+    expect(await recipients()).toEqual({ keywords: ["月见"], enabled: true, avatars: [avatar] });
+    avatarMatch = "match";
+    expect((await test()).passed).toBe(true);
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"], avatars: ["https://example.com/a.png"] })).status).toBe(422);
+    expect((await request("model/receipt-settings", "PUT", { keywords: ["月见"], avatars: [] })).status).toBe(200);
     expect(await recipients()).toEqual({ keywords: ["月见"], enabled: true });
     recipient = "月见游戏室";
     sqlite.run("INSERT INTO verified_payment_receipts (shop_id,platform,order_number,purchase_id,amount_cents,payment_time,time_zone,created_at) VALUES ('shop','wechat','12345678901234567890','old',1000,'2026-11-29T12:00:00','UTC',?)", [NOW]);

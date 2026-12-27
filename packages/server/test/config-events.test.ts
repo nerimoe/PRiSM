@@ -369,6 +369,11 @@ describe("editing a shop's setup is an event", () => {
     expect(lines(one())).toEqual(["修改设置「收款方信息」：开关 空 → 关"]);
     expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店", "老板"], recipientCheck: true })).status).toBe(200);
     expect(lines(one())).toEqual(["修改设置「收款方信息」：开关 关 → 开"]);
+    // The log keeps how many reference pictures there are, never the pictures.
+    expect((await call("PUT", `${staff}/model/receipt-settings`, { keywords: ["本店", "老板"], avatars: ["data:image/png;base64,iVBORw0KGgo="] })).status).toBe(200);
+    const pictured = one();
+    expect(lines(pictured)).toEqual(["修改设置「收款方信息」：收款方头像 空 → 1"]);
+    expect(JSON.stringify(pictured)).not.toContain("iVBORw0KGgo");
     expect(sqlite.query("SELECT COUNT(*) AS n FROM app_settings WHERE shop_id='shop' AND key IN ('venue.operations','devices.ttlock_connection','devices.idle_power','reports.settings')").get()).toEqual({ n: 0 });
   });
 
