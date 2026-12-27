@@ -26,7 +26,9 @@ import {
 import { vkFromKeyText } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { HostInstallWizard } from "./HostInstallWizard";
+import { useBoardChanges } from "./board-changes";
 import { HostFileManager } from "./HostFileManager";
+import { asksTransfers, statusReadDue } from "./host-status-read";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
 import { launcherReachable } from "./task-read";
@@ -214,12 +216,30 @@ export function HostControls({
   /** Commands sent from here that start or change a task: the task center reads its list again after each. */
   const [taskCommands, setTaskCommands] = useState(0);
 
-  const loadStatus = useCallback(async () => {
+  // A node connecting or leaving may be this machine: see `host-status-read.ts`.
+  const { nodes } = useBoardChanges();
+  const nodesNow = useRef(nodes);
+  nodesNow.current = nodes;
+  /** The count of node changes the status on screen was read at. */
+  const statusAt = useRef(nodes);
+  /** Whether the last read found the launcher connected. */
+  const wasOnline = useRef(false);
+  /** Reads started so far: an answer to an earlier one loses to a later one. */
+  const statusReads = useRef(0);
+
+  /** `heard` is a read the hub caused, not one somebody asked for. */
+  const loadStatus = useCallback(async (heard = false) => {
     setLoading(true);
+    statusAt.current = nodesNow.current;
+    const read = ++statusReads.current;
     try {
       const next = await Api.hostStatus(device.id);
+      if (read !== statusReads.current) return;
       setStatus(next);
-      if (next.config) {
+      const transfers = asksTransfers({ online: next.online === true, heard, wasOnline: wasOnline.current });
+      wasOnline.current = next.online === true;
+      // The update source may be half edited: only a read somebody asked for puts the stored one back.
+      if (next.config && !heard) {
         const src = next.config.updateSource;
         setUpdateMode(src?.mode ?? "platform");
         setUpdatePrefix(src?.mode === "mirror" ? src.prefix : "");
@@ -228,7 +248,7 @@ export function HostControls({
       const fallbackDir = next.config?.allowedRoots?.[0] || "C:\\";
       setFsPath((prev) => prev || fallbackDir);
       setDlDestDir((prev) => prev || fallbackDir);
-      if (next.online) {
+      if (transfers) {
         const [dlRes, arcRes] = await Promise.all([
           Api.hostDownloadStatus(device.id).catch(() => null),
           Api.hostArchiveStatus(device.id).catch(() => null),
@@ -239,13 +259,18 @@ export function HostControls({
     } catch {
       // Keep last known status.
     } finally {
-      setLoading(false);
+      if (read === statusReads.current) setLoading(false);
     }
   }, [device.id]);
 
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  const wizardOpen = !!installing;
+  useEffect(() => {
+    if (statusReadDue({ shown: view !== null, installing: wizardOpen, readAt: statusAt.current, nodes })) void loadStatus(true);
+  }, [nodes, view, wizardOpen, loadStatus]);
 
   useEffect(() => {
     if (tab === "files") setFilesMounted(true);
