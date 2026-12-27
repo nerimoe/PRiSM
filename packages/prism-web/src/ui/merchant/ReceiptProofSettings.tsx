@@ -6,7 +6,7 @@ import { pictureDataUrl, UPLOAD_TYPES } from "../page-blocks/picture";
 import { parseYuanToCents, formatCents } from "./gift-store-price";
 import { ActionForm, Field, State, input, useResource, useStaffApi, useMerchant, segment, buttonQuiet } from "./shared";
 
-type Recipients = { keywords: string[] };
+type Recipients = { keywords: string[]; enabled?: boolean };
 type TestResult = { passed: boolean; reasons: string[]; extracted: Record<string, unknown> | null; checkedAt: string; timeZone: string };
 const cleanKeywords = (values: string[]) => [...new Set(values.map(value => value.trim()).filter(Boolean))];
 
@@ -17,6 +17,7 @@ export function ReceiptProofSettings() {
   const [enabled, setEnabled] = useState(false);
   const current = useResource<{ recipients: Recipients; enabled: boolean; modelConfigured: boolean }>("model/receipt-settings");
   const [keywords, setKeywords] = useState<string[]>([]);
+  const [checkRecipient, setCheckRecipient] = useState(true);
   const [saved, setSaved] = useState(false);
   const [proof, setProof] = useState("");
   const [reading, setReading] = useState(false);
@@ -26,10 +27,12 @@ export function ReceiptProofSettings() {
     if (!current.data) return;
     setEnabled(current.data.enabled);
     setKeywords(current.data.recipients.keywords);
+    setCheckRecipient(current.data.recipients.enabled !== false);
   }, [current.data]);
   if (!current.data) return <State error={current.error} />;
   const modelConfigured = current.data.modelConfigured;
-  const dirty = enabled !== current.data.enabled || JSON.stringify({ keywords: cleanKeywords(keywords) }) !== JSON.stringify(current.data.recipients);
+  const dirty = enabled !== current.data.enabled || checkRecipient !== (current.data.recipients.enabled !== false)
+    || JSON.stringify(cleanKeywords(keywords)) !== JSON.stringify(current.data.recipients.keywords);
   async function take(file?: File) {
     setResult(null);
     setProof("");
@@ -56,14 +59,12 @@ export function ReceiptProofSettings() {
       <Link className="focus-ring shrink-0 rounded text-sm text-mint underline underline-offset-4" to={`/merchant/${segment(shopCode)}/settings?group=model`}>{t(modelConfigured ? "管理模型连接" : "配置模型连接")}</Link>
     </header>
     <div className="py-5">
-      <ActionForm label="保存审核设置" done={() => { setSaved(true); setResult(null); current.reload(); }} submit={() => request("model/receipt-settings", "PUT", { ...(modelConfigured || enabled ? { enabled } : {}), keywords: cleanKeywords(keywords) })}>
+      <ActionForm label="保存审核设置" done={() => { setSaved(true); setResult(null); current.reload(); }} submit={() => request("model/receipt-settings", "PUT", { ...(modelConfigured || enabled ? { enabled } : {}), recipientCheck: checkRecipient, keywords: cleanKeywords(keywords) })}>
         <label className="flex cursor-pointer items-start justify-between gap-4 text-sm"><span><span className="block font-medium">{t("启用模型审核")}</span><span className="mt-1 block text-xs leading-relaxed text-ink/55">{t("检查金额、支付时间、订单号与时间是否匹配、收款方、订单重复及可见篡改迹象；模型带有 SynthID 检测工具时一并检测 AI 生成水印。")}</span></span><input type="checkbox" role="switch" className="admin-switch mt-0.5" checked={enabled} disabled={!modelConfigured && !enabled} onChange={e => { setEnabled(e.target.checked); setSaved(false); }} /></label>
         {!modelConfigured && <p className="text-sm text-coral">{t("请先保存大模型连接")}</p>}
-        <div className="mt-1 border-t border-ink/10 pt-4">
-          <h4 className="text-sm font-medium">{t("收款方关键词")}</h4>
-          <p className="mt-1 max-w-prose text-xs leading-relaxed text-ink/55">{t("用于核对支付凭证中的收款方，请填写店铺的收款名称、昵称或账号 ID。")}</p>
-        </div>
-        <div className="grid gap-2">
+        <label className="mt-1 flex cursor-pointer items-start justify-between gap-4 border-t border-ink/10 pt-4 text-sm"><span><span className="block font-medium">{t("核对收款方")}</span><span className="mt-1 block max-w-prose text-xs leading-relaxed text-ink/55">{t("凭证里的收款方须包含下面任一关键词，请填写店铺的收款名称、昵称或账号 ID。关闭后，付给其他人的转账也能通过审核。")}</span></span><input type="checkbox" role="switch" className="admin-switch mt-0.5" checked={checkRecipient} onChange={e => { setCheckRecipient(e.target.checked); setSaved(false); }} /></label>
+        <fieldset className="grid min-w-0 gap-2 disabled:opacity-50" disabled={!checkRecipient}>
+          <legend className="sr-only">{t("收款方关键词")}</legend>
           {(keywords.length < 40 ? [...keywords, ""] : keywords).map((keyword, index) => {
             const draft = index === keywords.length;
             return <div key={index} className="flex items-center gap-2">
@@ -77,7 +78,8 @@ export function ReceiptProofSettings() {
               {!draft && <button type="button" className={`${buttonQuiet} size-11 shrink-0 justify-center`} aria-label={`${t("移除关键词")} ${index + 1}`} onClick={() => { setKeywords(values => values.filter((_, i) => i !== index)); setSaved(false); }}><X size={16} /></button>}
             </div>;
           })}
-        </div>
+        </fieldset>
+        {checkRecipient && !cleanKeywords(keywords).length && <p className="text-sm text-coral">{t("还没有填写关键词，收款方不会被核对")}</p>}
         {saved && <p role="status" className="text-sm text-mint">{t("已保存")}</p>}
       </ActionForm>
     </div>
@@ -113,7 +115,7 @@ export function ReceiptProofSettings() {
             : key === "synthid"
               ? { detected: t("检测到 AI 生成水印"), not_detected: t("未检测到水印"), unavailable: t("模型没有检测能力，已跳过") }
               : key === "recipientMatch"
-                ? { match: t("与配置的收款方相符"), mismatch: t("与配置的收款方不符"), none: t("未配置或未识别收款方") }
+                ? { match: t("与配置的收款方相符"), mismatch: t("与配置的收款方不符"), none: t("未核对或未识别收款方") }
                 : { wechat: t("微信"), alipay: t("支付宝"), none: t("未发现可见篡改迹象"), suspected: t("疑似篡改"), uncertain: t("无法判断是否篡改") };
           const reason = key === "recipientMatch" && typeof result.extracted?.recipientMatchReason === "string" && result.extracted.recipientMatchReason.trim()
             ? result.extracted.recipientMatchReason.trim()

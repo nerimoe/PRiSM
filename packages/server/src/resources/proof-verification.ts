@@ -116,7 +116,7 @@ export function validateReceipt(value: unknown, zone: string, now = new Date(), 
   const result = receiptSchema.safeParse(value);
   if (!result.success) throw incompleteProof(withReason("缺少或无法识别完整的支付信息，请重新上传"));
   const receipt = result.data;
-  const keywords = recipients.keywords;
+  const keywords = checkedKeywords(recipients);
   if (keywords.length) {
     if (!receipt.recipient) throw incompleteProof(withReason("未识别到收款方名称或 ID，请上传显示收款方的完整截图"));
     const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
@@ -159,10 +159,11 @@ export const PROOF_MODEL_TIMEOUT_MS = 90_000;
 export const PROOF_MODEL_MAX_TOKENS = DEFAULT_SHOP_MODEL_MAX_TOKENS;
 
 export function buildProofSystemPrompt(recipients: ProofRecipients = { keywords: [] }): string {
-  const recipientSection = recipients.keywords.length
+  const keywords = checkedKeywords(recipients);
+  const recipientSection = keywords.length
     ? [
         "### 4. 收款方提取与核对",
-        `- 店铺配置的合法收款方名称/关键词列表：${JSON.stringify(recipients.keywords)}`,
+        `- 店铺配置的合法收款方名称/关键词列表：${JSON.stringify(keywords)}`,
         "- `recipient`：严格按截图画面原样抄写收款方名称或收款账号 ID（注意不是付款方）；看不到填 `null`，禁止推测、补全，也禁止直接用上方列表中的原文覆盖截图实际字面。",
         "- `recipientMatch`：将截图中的收款方与上方列表逐一视觉比对：",
         '  - `"match"`：与任一配置项相符（包括完全一致、包含关键词、因手机花体/艺术字/压缩模糊导致的个别形近字差异、平台星号脱敏如 `张*三` 对应 `张三`，或常见前后缀/截断）。',
@@ -173,7 +174,7 @@ export function buildProofSystemPrompt(recipients: ProofRecipients = { keywords:
     : [
         "### 4. 收款方提取",
         "- `recipient`：原样读取截图显示的收款方名称或收款账号 ID（不是付款方）；看不到填 `null`，禁止推测或补全。",
-        '- `recipientMatch`：当前未配置收款方名单，固定填 `"none"`。',
+        '- `recipientMatch`：当前不核对收款方，固定填 `"none"`。',
         "- `recipientMatchReason`：固定填 `null`。",
       ];
 
@@ -243,8 +244,11 @@ export async function proofVerificationEnabled(db: D1DatabaseLike, shopId: strin
 
 export const PROOF_RECIPIENTS_KEY = "store.proof_recipients";
 const keywordsSchema = z.array(z.string().trim().min(1).max(100)).max(40);
-export const proofRecipientsSchema = z.object({ keywords: keywordsSchema });
+/** A shop that never said `enabled` checks the recipient against its keywords. */
+export const proofRecipientsSchema = z.object({ keywords: keywordsSchema, enabled: z.boolean().optional() });
 export type ProofRecipients = z.infer<typeof proofRecipientsSchema>;
+/** The keywords a receipt's recipient is held to: none when the shop turned the check off or named none. */
+export const checkedKeywords = (recipients: ProofRecipients) => recipients.enabled === false ? [] : recipients.keywords;
 export async function readProofRecipients(db: D1DatabaseLike, shopId: string): Promise<ProofRecipients> {
   const row = await db.prepare("SELECT value_json FROM app_settings WHERE shop_id=? AND key=?")
     .bind(shopId, PROOF_RECIPIENTS_KEY).first<{ value_json: string }>();

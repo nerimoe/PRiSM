@@ -105,7 +105,18 @@ test("buildProofSystemPrompt structures rules and embeds configured recipient ke
 
   const withoutKeywords = buildProofSystemPrompt({ keywords: [] });
   expect(withoutKeywords).toContain("### 4. 收款方提取");
-  expect(withoutKeywords).toContain("当前未配置收款方名单");
+  expect(withoutKeywords).toContain("当前不核对收款方");
+  // Switched off, the keywords are kept but never reach the model.
+  const switchedOff = buildProofSystemPrompt({ keywords: ["月见游戏室"], enabled: false });
+  expect(switchedOff).toContain("当前不核对收款方");
+  expect(switchedOff).not.toContain("月见游戏室");
+});
+
+test("a shop that turned the recipient check off accepts any recipient, or none shown", () => {
+  const off = { keywords: ["月见游戏室"], enabled: false };
+  expect(() => validateReceipt({ ...receipt, recipient: "张三", recipientMatch: "mismatch" }, "Asia/Tokyo", now, off)).not.toThrow();
+  expect(() => validateReceipt(receipt, "Asia/Tokyo", now, off)).not.toThrow();
+  expect(() => validateReceipt({ ...receipt, recipient: "张三" }, "Asia/Tokyo", now, { ...off, enabled: true })).toThrow("staff");
 });
 
 test("model-provided failure reasons are appended to rejection details", () => {
