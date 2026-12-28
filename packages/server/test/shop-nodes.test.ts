@@ -579,6 +579,44 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(told).toHaveLength(5);
   });
 
+  it("stores a game a command started once, and tells the boards once", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    const told: string[] = [];
+    const hub = {
+      async boardsChanged(what: string) { told.push(what); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {},
+    };
+    const { relay, sockets } = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+    await relay.fetch(new Request("https://prism.test/node/ws", {
+      headers: {
+        Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": "ln-1",
+        "x-prism-relay-kind": "launcher", "x-prism-relay-channel": "ln_chan1",
+      },
+    }));
+    const socket = sockets.at(-1)!;
+    await relay.webSocketMessage(socket as any, JSON.stringify({ jsonrpc: "2.0", method: "node.heartbeat", params: { program: null } }));
+    const writes = () => (sqlite.query("SELECT COUNT(*) AS n FROM node_presence_writes").get() as any).n;
+    // Every write of the node's row, counted.
+    sqlite.run("CREATE TABLE node_presence_writes(at INTEGER PRIMARY KEY AUTOINCREMENT)");
+    sqlite.run("CREATE TRIGGER count_presence_insert AFTER INSERT ON node_presence BEGIN INSERT INTO node_presence_writes(at) VALUES (NULL); END");
+    sqlite.run("CREATE TRIGGER count_presence_update AFTER UPDATE ON node_presence BEGIN INSERT INTO node_presence_writes(at) VALUES (NULL); END");
+    told.length = 0;
+
+    // The launcher's answer is a message from the node, and the command waits for it: both look
+    // at what the node shows now, at the same moment. Only one of them has something to say.
+    const called = relay.callNode("host.switch", { name: "music" }, { id: "switch-1" });
+    const answered = relay.webSocketMessage(socket as any, JSON.stringify({ jsonrpc: "2.0", id: "switch-1", result: { program: "music" } }));
+    expect((await called).ok).toBe(true);
+    await answered;
+    expect(sqlite.query("SELECT program FROM node_presence WHERE channel='ln_chan1'").get()).toEqual({ program: "music" });
+    expect(told).toEqual(["nodes"]);
+    expect(writes()).toBe(1);
+  });
+
   it("tells the boards when a node connects again or ends a task, which change nothing a listing shows", async () => {
     const { sqlite, db } = createDb();
     sqlite.run(

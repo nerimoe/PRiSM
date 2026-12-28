@@ -217,6 +217,9 @@ export class MachineRelay extends BaseDurableObject<Env> {
   /** `PRESENCE_KEY` as last read or written; undefined until this wake has looked. */
   private presenceSent: string | null | undefined;
 
+  /** The last `publishPresence` asked for: each one waits for those before it. */
+  private presenceTurn: Promise<void> = Promise.resolve();
+
   /**
    * Store what listings show of this node (`node_presence`) and tell the open
    * boards, when it differs from what is stored. Listings read the row, so
@@ -226,8 +229,21 @@ export class MachineRelay extends BaseDurableObject<Env> {
    * back before its old connection is seen to have gone (a machine that lost
    * power and started again) shows the same presence as before, and a page
    * waiting for the machine to restart still has to hear of it.
+   *
+   * One at a time. A command's answer is a message from the node, so the
+   * answer and the command that waited for it both come here at once: the
+   * second finds what the first stored and says nothing, where it used to
+   * store the same presence again and tell the boards twice. It also keeps
+   * two different presences from being stored out of order.
    */
-  private async publishPresence(arrived = false): Promise<void> {
+  private publishPresence(arrived = false): Promise<void> {
+    const turn = this.presenceTurn.then(() => this.publishPresenceNow(arrived));
+    // A turn that fails must not stop the ones after it.
+    this.presenceTurn = turn.catch(() => {});
+    return turn;
+  }
+
+  private async publishPresenceNow(arrived: boolean): Promise<void> {
     const channel = await this.channel();
     if (!channel?.channel) return;
     const live = this.liveAgents();

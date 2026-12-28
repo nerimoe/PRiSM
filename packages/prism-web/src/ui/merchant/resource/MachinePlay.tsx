@@ -1,10 +1,11 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { Camera, CreditCard, Play, RotateCw, Square, Type, Wrench } from "lucide-react";
-import { Api, type HostProgram, type Resource, type ResourceOccupancyView } from "../../../api";
+import type { HostProgram, Resource, ResourceOccupancyView } from "../../../api";
 import { useI18n } from "../../../i18n";
 import { deviceActions } from "../resource-capabilities";
 import { stayLength, tileView } from "../resource-tile";
 import { ZoomPicture } from "../ZoomPicture";
+import { overtaken, shownNow, type Commanded } from "./machine-now";
 import { CoinDots, Confirm, TaskResult, field, plainButton, primaryButton, quietButton, tileColor } from "./ui";
 import { useActions, type PaneContext } from "./use-actions";
 
@@ -33,19 +34,22 @@ export function MachinePlay({ context, game, occupancy }: {
   const [typing, setTyping] = useState<"card" | "text" | null>(null);
   const [card, setCard] = useState("");
   const [text, setText] = useState("");
-  // What was just started or stopped, until the machine says so itself.
-  const [asked, setAsked] = useState<{ program: string | null; before: string | null | undefined } | null>(null);
-  /** The Launcher holds its automatic start back. It keeps doing so when the machine restarts, so it is asked. */
-  const [paused, setPaused] = useState(false);
-  const asks = !!device.host && canManage && device.hostOnline === true;
+  // What was just started or stopped, and maintenance just ended, until the machine says so itself: see `machine-now.ts`.
+  const [asked, setAsked] = useState<Commanded<string | null> | null>(null);
+  const [ended, setEnded] = useState<Commanded<boolean> | null>(null);
   useEffect(() => {
-    if (!asks) return;
-    let gone = false;
-    void Api.hostTasks(device.id).then((now) => { if (!gone) setPaused(!!now.maintenance); }).catch(() => {});
-    return () => { gone = true; };
-  }, [asks, device.id]);
+    if (asked && overtaken(device.hostProgram, asked)) setAsked(null);
+  }, [asked, device.hostProgram]);
+  useEffect(() => {
+    if (ended && overtaken(device.hostMaintenance, ended)) setEnded(null);
+  }, [ended, device.hostMaintenance]);
+  /**
+   * The Launcher holds its automatic start back. The shop's list says so, as it says which game
+   * runs, and the hub says when either changed: the machine is not asked for it.
+   */
+  const paused = !!device.host && canManage && shownNow(device.hostMaintenance, ended) === true;
   const reported = device.hostOnline === false ? null : device.hostProgram ?? null;
-  const program = asked && asked.before === device.hostProgram ? asked.program : reported;
+  const program = asked && !overtaken(device.hostProgram, asked) ? asked.value : reported;
 
   const running = !!game && program === game.name;
   // Coins, cards and keys go to whatever runs. While no game is known to run they can still be sent through the IO.
@@ -64,15 +68,14 @@ export function MachinePlay({ context, game, occupancy }: {
 
   async function start() {
     if (!await actions.command({ action: "switch", name: game!.name }, t("正在启动{name}", { name: title }))) return;
-    setAsked({ program: game!.name, before: device.hostProgram });
+    setAsked({ value: game!.name, before: device.hostProgram });
+    // The relay has stored what runs before the command answers, so this read shows it.
     void reload();
-    const now = await Api.hostTasks(device.id).catch(() => null);
-    if (now) setPaused(now.maintenance);
   }
   /** Closes this game and nothing else: it stays closed, and the next boot is an ordinary one. */
   async function stop() {
     if (!await actions.command({ action: "stop" }, t("已停止"))) return;
-    setAsked({ program: null, before: device.hostProgram });
+    setAsked({ value: null, before: device.hostProgram });
     void reload();
   }
   /** The Launcher ends what runs before it opens a game, the same one too. */
@@ -80,11 +83,10 @@ export function MachinePlay({ context, game, occupancy }: {
     if (await actions.command({ action: "switch", name: game!.name }, t("正在重开{name}", { name: title }), "restart")) void reload();
   }
   async function resume() {
-    await actions.command({ action: "maintenance.set", enabled: false }, t("已结束维护"), "resume");
-    // Also after a failure: maintenance may have ended without the default game starting.
-    const now = await Api.hostTasks(device.id).catch(() => null);
-    if (now) setPaused(now.maintenance);
-    void reload();
+    const answer = await actions.command({ action: "maintenance.set", enabled: false }, t("已结束维护"), "resume");
+    // The Launcher says it has ended with its next beat, after this answer: the hub's word of that
+    // brings the read. That holds after a failure too, when maintenance ended and the default game did not start.
+    if (answer?.maintenance === false) setEnded({ value: false, before: device.hostMaintenance });
   }
   async function takeScreen() {
     const answer = await actions.command({ action: "screenshot" }, "", "screenshot");

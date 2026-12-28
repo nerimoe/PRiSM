@@ -206,6 +206,74 @@ describe("the Bun server with its Durable Objects", () => {
     await eventually(() => said("tasks") === 1);
   });
 
+  it("tells a board once of a game a command started, and lists a launcher's maintenance without asking it", async () => {
+    const running = start();
+    const session = "board-session-token";
+    running.db.run(
+      "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at, created_at) VALUES ('board', 'admin', ?, ?, CURRENT_TIMESTAMP)",
+      [await sha256(session), new Date(Date.now() + 3_600_000).toISOString()],
+    );
+    const board = connect(running, "/api/v1/merchant/machines/ws?shopId=default", session);
+    expect(await board.opened).toBe(true);
+    const said = (what: string) => board.frames.filter((frame) => frame.type === "changed" && frame.what === what).length;
+
+    const node = await addNode(running, "launcher", "ln7");
+    running.db.run("INSERT INTO machines (id, public_id, shop_id, name) VALUES ('pc-7', 'pc-7-public', 'default', 'PC 7')");
+    running.db.run(
+      `INSERT INTO device_capabilities (shop_id, device_id, capability, config_json, secret_json, credential_hash, created_at, updated_at)
+       VALUES ('default', 'pc-7', 'host', ?, '{}', NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+      [JSON.stringify({ nodeId: "ln7", defaultProgram: null, programs: [{ name: "music", path: "D:\\music.exe" }], keys: [] })],
+    );
+    const launcher = connect(running, "/node/ws", node.token);
+    expect(await launcher.opened).toBe(true);
+    const beat = (program: string | null, maintenance: boolean) =>
+      launcher.send({ jsonrpc: "2.0", method: "node.heartbeat", params: { program, maintenance } });
+    launcher.send({ jsonrpc: "2.0", method: "node.hello", params: { version: "0.3.14", model: "Win11" } });
+    beat(null, false);
+    await eventually(() => presence(running, node.channel)?.version === "0.3.14");
+    // What the connection itself made the hub say has passed.
+    await Bun.sleep(100);
+
+    /** The machine as the shop's list gives it; the list reads the database and asks no relay. */
+    const listed = async () => {
+      const response = await fetch(`http://localhost:${running.port}/api/v1/merchant/machines?shopId=default`, {
+        headers: { Authorization: `Bearer ${session}` },
+      });
+      expect(response.status).toBe(200);
+      // This server answers in an envelope, as the web client reads it.
+      const answer = (await response.json()) as { data: { machines: Frame[] } };
+      return answer.data.machines.find((machine) => machine.id === "pc-7")!;
+    };
+    expect(await listed()).toMatchObject({ hostOnline: true, hostProgram: null, hostMaintenance: false });
+
+    // A game is started. The launcher's answer and the command waiting for it both store what
+    // the node shows now: the board hears of it once, not twice.
+    const nodesBefore = said("nodes");
+    const relay = (running.env.MACHINE_RELAY as any).getByName(node.channel);
+    const called = relay.callNode("host.switch", { name: "music" }) as Promise<{ ok: boolean }>;
+    const command = await launcher.frame((frame) => frame.method === "host.switch");
+    launcher.send({ jsonrpc: "2.0", id: command.id, result: { program: "music" } });
+    expect((await called).ok).toBe(true);
+    // The relay stored it before the command answered: the page's read right after shows it.
+    expect(await listed()).toMatchObject({ hostProgram: "music", hostMaintenance: false });
+    beat("music", false);
+    await Bun.sleep(150);
+    expect(said("nodes") - nodesBefore).toBe(1);
+
+    // The launcher enters maintenance and says so with its next beat: the page that shows the
+    // banner is told to read its list, and the list says it. The machine is asked nothing.
+    const asked = launcher.frames.length;
+    const devicesBefore = said("device");
+    beat("music", true);
+    await eventually(() => said("device") > devicesBefore);
+    expect((await listed()).hostMaintenance).toBe(true);
+    const devicesIn = said("device");
+    beat("music", false);
+    await eventually(() => said("device") > devicesIn);
+    expect((await listed()).hostMaintenance).toBe(false);
+    expect(launcher.frames.length).toBe(asked);
+  });
+
   it("keeps an object's alarm and storage in the file beside the database", async () => {
     const folder = mkdtempSync(join(tmpdir(), "prism-objects-"));
     folders.push(folder);

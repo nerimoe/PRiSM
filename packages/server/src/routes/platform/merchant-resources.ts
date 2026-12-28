@@ -245,6 +245,7 @@ async function presentResource(
     hostOnline: null as boolean | null,
     hostVersion: null as string | null,
     hostProgram: null as string | null,
+    hostMaintenance: null as boolean | null,
     iot,
     hasIotToken: !!iot && !!iotNode?.hasToken,
     iotWsUrl: iot ? wsUrl : null,
@@ -359,11 +360,35 @@ async function ioSummaries(c: C, devices: readonly Resource[]): Promise<Map<stri
   return summaries;
 }
 
+/**
+ * The machines whose Launcher holds its automatic start back, as its relay
+ * stored it when the Launcher last said so (`host` / `maintenance`). One read
+ * by primary key for the shop's Launcher machines, and no relay is asked: a
+ * page that shows the maintenance banner does not ask the machine for it.
+ */
+async function launchersInMaintenance(c: C, devices: readonly Resource[]): Promise<Set<string>> {
+  const hosts = devices.filter((device) => hostConfigOf(device)?.nodeId);
+  const shopId = hosts[0]?.shopId;
+  if (!shopId) return new Set();
+  try {
+    const rows = (await c.env.DB.prepare(
+      `SELECT device_id FROM device_state
+       WHERE shop_id = ? AND capability = 'host' AND key = 'maintenance' AND value_json = 'true'
+         AND device_id IN (SELECT value FROM json_each(?))`,
+    ).bind(shopId, JSON.stringify(hosts.map((device) => device.id))).all<{ device_id: string }>()).results;
+    return new Set(rows.map((row) => row.device_id));
+  } catch {
+    // Left unreported rather than breaking the listing.
+    return new Set();
+  }
+}
+
 async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicId: string, canConfigure: boolean) {
   const shopId = devices[0]?.shopId;
   const doorDeviceIds = devices.filter((device) => device.capabilities.has("door")).map((device) => device.id);
-  const [statuses, bindings, io, nodeBindings, locationSettings, doorSummaries, stocks] = await Promise.all([
+  const [statuses, maintained, bindings, io, nodeBindings, locationSettings, doorSummaries, stocks] = await Promise.all([
     liveNodeStatuses(c, devices),
+    launchersInMaintenance(c, devices),
     billingBindings(c, devices),
     ioSummaries(c, devices),
     shopId ? bindingsByNode(c.env.DB, shopId) : new Map<string, NodeResourceBinding[]>(),
@@ -413,6 +438,8 @@ async function presentWithStatus(c: C, devices: readonly Resource[], shopPublicI
       hostOnline: liveHost ? liveHost.online : null,
       hostVersion: liveHost?.version ?? null,
       hostProgram: liveHost?.program ?? null,
+      // What the Launcher last said; it keeps maintenance over a restart, so this holds while it is off too.
+      hostMaintenance: liveHost ? maintained.has(device.id) : null,
       iotOnline: liveIot ? liveIot.online : null,
       iotVersion: liveIot?.version ?? null,
       iotModel: liveIot?.model ?? null,

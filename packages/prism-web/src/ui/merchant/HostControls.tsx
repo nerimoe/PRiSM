@@ -222,6 +222,8 @@ export function HostControls({
   nodesNow.current = nodes;
   /** The count of node changes the status on screen was read at. */
   const statusAt = useRef(nodes);
+  /** The same once that read has answered: the task center asks a machine only after it is known to be there. */
+  const [statusNodes, setStatusNodes] = useState(nodes);
   /** Whether the last read found the launcher connected. */
   const wasOnline = useRef(false);
   /** Reads started so far: an answer to an earlier one loses to a later one. */
@@ -230,12 +232,14 @@ export function HostControls({
   /** `heard` is a read the hub caused, not one somebody asked for. */
   const loadStatus = useCallback(async (heard = false) => {
     setLoading(true);
-    statusAt.current = nodesNow.current;
+    const at = nodesNow.current;
+    statusAt.current = at;
     const read = ++statusReads.current;
     try {
       const next = await Api.hostStatus(device.id);
       if (read !== statusReads.current) return;
       setStatus(next);
+      setStatusNodes(at);
       const transfers = asksTransfers({ online: next.online === true, heard, wasOnline: wasOnline.current });
       wasOnline.current = next.online === true;
       // The update source may be half edited: only a read somebody asked for puts the stored one back.
@@ -257,7 +261,8 @@ export function HostControls({
         if (arcRes?.ok && arcRes.task) setArcTask(arcRes.task);
       }
     } catch {
-      // Keep last known status.
+      // Keep last known status, and let what waits for this read go on with it.
+      if (read === statusReads.current) setStatusNodes(at);
     } finally {
       if (read === statusReads.current) setLoading(false);
     }
@@ -267,10 +272,11 @@ export function HostControls({
     void loadStatus();
   }, [loadStatus]);
 
-  const wizardOpen = !!installing;
+  // The wizard is only drawn in the Windows view. While another view is open the status is read as ever.
+  const wizardShown = !!installing && view === "windows";
   useEffect(() => {
-    if (statusReadDue({ shown: view !== null, installing: wizardOpen, readAt: statusAt.current, nodes })) void loadStatus(true);
-  }, [nodes, view, wizardOpen, loadStatus]);
+    if (statusReadDue({ shown: view !== null, installing: wizardShown, readAt: statusAt.current, nodes })) void loadStatus(true);
+  }, [nodes, view, wizardShown, loadStatus]);
 
   useEffect(() => {
     if (tab === "files") setFilesMounted(true);
@@ -718,7 +724,7 @@ export function HostControls({
       )}
       <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => setStatus((now) => programAfter(now, { action: "stop" }))} machineId={device.id} visible={tab === "windows"} disabled={disabled || !launcherReachable(status, device.hostOnline)} commands={taskCommands}
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => setStatus((now) => programAfter(now, { action: "stop" }))} machineId={device.id} shown={view !== null && !wizardShown} visible={tab === "windows"} disabled={disabled || !launcherReachable(status, device.hostOnline)} nodes={statusNodes} commands={taskCommands}
         onDownload={() => { onView("downloads"); void loadStatus(); }}
         onArchive={() => { onView("files"); void loadStatus(); }} />
 

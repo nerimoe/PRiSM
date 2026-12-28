@@ -242,7 +242,7 @@ Launcher 本地每秒检查最后成功启动的游戏 Job Object；全部进程
 
 ### Launcher 任务中心与维护
 
-`GET /api/v1/merchant/machines/:id/host/tasks` 经设备管理权限校验调用 `host.tasks.list`，返回 `{ok,maintenance,program,tasks:[{kind,startedAt,canRetry,task}]}`；只读，不写操作审计。页面不再定时读它：打开、发出指令、以及看板通道说机台有变化时读，只有任务正在进行且任务中心可见时才每 3 秒读一次进度（见[集成与机台](integrations-and-machines.md)的看板一节）。下载/解包任务快照沿用现有字段，历史最多 30 项且只保存在 Launcher 当前进程内，重开页面可恢复进度。
+`GET /api/v1/merchant/machines/:id/host/tasks` 经设备管理权限校验调用 `host.tasks.list`，返回 `{ok,maintenance,program,tasks:[{kind,startedAt,canRetry,task}]}`；只读，不写操作审计。页面不再定时读它：任务中心在屏幕上时，打开、发出指令、以及看板通道说机台有变化时读，只有任务正在进行且任务列表可见时才每 3 秒读一次进度；游戏项不读它，维护状态和当前游戏取自店铺列表的 `hostMaintenance`、`hostProgram`（见[集成与机台](integrations-and-machines.md)的看板一节）。下载/解包任务快照沿用现有字段，历史最多 30 项且只保存在 Launcher 当前进程内，重开页面可恢复进度。
 
 主机命令 `maintenance.set {enabled:boolean}`、`tasks.retry {taskId}` 经 DeviceBus 审计，分别转为 `host.maintenance.set` / `host.tasks.retry`。维护开关持久保存到节点本地，暂停自动启动与崩溃守护但不终止当前游戏；结束后恢复。任务重试只接受失败/取消的历史任务，用当前目录限制重新验证；敏感下载参数和解包密码只留在 Launcher 内存，不经列表返回。取消沿用 download.cancel/archive.cancel。详情见 Launcher README。
 

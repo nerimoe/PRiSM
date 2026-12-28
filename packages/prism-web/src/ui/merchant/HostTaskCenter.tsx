@@ -5,7 +5,7 @@ import { Api, type HostCommandInput, type HostTaskEntry } from "../../api";
 import { useI18n } from "../../i18n";
 import { useBoardChanges } from "./board-changes";
 import { buttonQuiet } from "./shared";
-import { taskReadWait } from "./task-read";
+import { readsAfter, taskReadDue, taskReadWait } from "./task-read";
 
 const labels: Record<string, string> = {
   downloading: "下载中", extracting: "解包中", awaiting_confirm: "待确认放置", placing: "正在放置",
@@ -20,8 +20,15 @@ function bytes(value: number) {
   return `${Math.round(value / 1024)} KB`;
 }
 
-export function HostTaskCenter({ machineId, visible, disabled, commands = 0, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
-  machineId: string; visible: boolean; disabled: boolean;
+export function HostTaskCenter({ machineId, shown, visible, disabled, nodes, commands = 0, entryTarget, program, programLabel = (name) => name, onStopped, onDownload, onArchive }: {
+  machineId: string;
+  /** Something of it is on screen: the list, or the maintenance banner the launcher's other views show. */
+  shown: boolean;
+  /** The list is on screen. */
+  visible: boolean;
+  disabled: boolean;
+  /** The count of node changes the machine's status around this was last read for. */
+  nodes: number;
   /** Moves when the page around this sent the machine a command that starts or changes a task. */
   commands?: number;
   entryTarget?: HTMLElement | null; program?: string | null; programLabel?: (name: string) => string; onStopped?: () => void; onDownload: () => void; onArchive?: () => void;
@@ -36,9 +43,13 @@ export function HostTaskCenter({ machineId, visible, disabled, commands = 0, ent
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   // Read when it is opened, after a command, and when the hub says something about the machine
-  // changed: a task ended, the game or maintenance changed, the launcher came back. See `task-read.ts`.
+  // changed: a task ended, the game or maintenance changed, the launcher came back. A node that
+  // changed is read for once the status around this has been: `nodes`. See `task-read.ts`.
   const heard = useBoardChanges();
-  const changes = heard.tasks + heard.devices + heard.nodes;
+  const settled = heard.nodes === nodes;
+  const asked = `${revision}:${commands}:${heard.tasks + heard.devices}:${nodes}`;
+  /** What the list on screen was read for. */
+  const readFor = useRef<string | null>(null);
   const running = useRef(false);
   useEffect(() => {
     let stopped = false;
@@ -49,6 +60,7 @@ export function HostTaskCenter({ machineId, visible, disabled, commands = 0, ent
         const res = await Api.hostTasks(machineId);
         if (stopped) return;
         if (!res.ok) throw new Error(res.error || t("无法读取任务中心"));
+        readFor.current = asked;
         running.current = res.tasks.some(entry => active(entry.task.status));
         const now = Date.now();
         setTasks(res.tasks.map(entry => {
@@ -72,9 +84,11 @@ export function HostTaskCenter({ machineId, visible, disabled, commands = 0, ent
         if (!stopped && wait) timer = setTimeout(() => void refresh(), wait);
       }
     }
-    if (!disabled) void refresh();
+    if (taskReadDue({ shown, reachable: !disabled, settled, changed: readFor.current !== asked, progress: visible && running.current })) void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [machineId, visible, disabled, revision, commands, changes, t]);
+  }, [machineId, shown, visible, disabled, settled, asked, t]);
+  // What went wrong with a machine that has since left says nothing about it now.
+  useEffect(() => { if (disabled) setError(""); }, [disabled]);
   async function command(input: HostCommandInput) {
     setBusy(true);
     try {
@@ -83,7 +97,7 @@ export function HostTaskCenter({ machineId, visible, disabled, commands = 0, ent
       if (typeof res.result?.maintenance === "boolean") setMaintenance(res.result.maintenance);
       if (input.action === "tasks.remove") setTasks(tasks => tasks.filter(entry => entry.task.taskId !== input.taskId));
       if (input.action === "stop") { setCurrentProgram(null); onStopped?.(); }
-      setRevision(n => n + 1);
+      if (readsAfter(input.action)) setRevision(n => n + 1);
     } catch (e) { setError(e instanceof Error ? e.message : t("指令执行失败")); }
     finally { setBusy(false); }
   }
