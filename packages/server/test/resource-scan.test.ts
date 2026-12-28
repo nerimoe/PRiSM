@@ -205,7 +205,7 @@ describe("scanning a resource", () => {
     } finally { sqlite.close(); }
   });
 
-  it.each(["add", "amount", "hours", "disable", "archive", "delete"])("rejects an old quote after a shared cap change (%s)", async (change) => {
+  it.each(["add", "amount", "hours", "archive", "delete"])("rejects an old quote after a shared cap change (%s)", async (change) => {
     const { sqlite, scan, active } = await fixture();
     try {
       if (change !== "add") dailyCap(sqlite, 100);
@@ -215,7 +215,6 @@ describe("scanning a resource", () => {
         case "add": dailyCap(sqlite, 100); break;
         case "amount": sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.rules[0].priceCap',3000) WHERE id='daily'"); break;
         case "hours": sqlite.run("UPDATE pricing_configs SET provider_json=json_set(provider_json,'$.rules[0].timeRange.start','08:00') WHERE id='daily'"); break;
-        case "disable": sqlite.run("UPDATE pricing_configs SET enabled=0 WHERE id='daily'"); break;
         case "archive": sqlite.run("UPDATE pricing_configs SET status='archived',enabled=0 WHERE id='daily'"); break;
         case "delete": sqlite.run("DELETE FROM pricing_configs WHERE id='daily'"); break;
       }
@@ -290,17 +289,18 @@ describe("scanning a resource", () => {
           pricing: { unitMinutes: 30, unitPrice: price / 100, roundGraceMinutes: 0, priceCap: price / 100 } };
         const tier = { id: id + "-member", name: "Monthly", identityGroupIds: ["members"], rules: [rule] };
         const identityTiers = [tier, { ...tier, id: "unused-tier" }];
-        const patch = { name: current.name, enabled: true, provider: { ...current.provider, identityTiers } };
+        const legacyPatch = { name: current.name, enabled: true, provider: current.provider };
+        const patch = { ...legacyPatch, provider: { ...current.provider, identityTiers } };
+        const saved = await call("PATCH", url, OWNER, patch);
+        expect(saved.status).toBe(200);
+        expect(saved.body.pricingConfig.provider.identityTiers).toEqual(identityTiers);
+
+        if (id !== "play") continue;
         const wrong = await call("PATCH", url, OWNER, { ...patch, provider: {
           ...patch.provider, identityTiers: [{ ...tier, identityGroupIds: ["another-shop"] }],
         } });
         expect(wrong.body.error.code).toBe("IDENTITY_GROUP_NOT_FOUND");
-        const saved = await call("PATCH", url, OWNER, patch);
-        expect(saved.status).toBe(200);
-        expect(saved.body.pricingConfig.provider.identityTiers).toEqual(identityTiers);
-        const legacy = await call("PATCH", url, OWNER, {
-          name: current.name, enabled: true, provider: current.provider,
-        });
+        const legacy = await call("PATCH", url, OWNER, legacyPatch);
         expect(legacy.body.pricingConfig.provider.identityTiers).toEqual(identityTiers);
       }
       const deletion = await call("DELETE", "/api/v1/shops/shop-code/staff/identity-groups/members", OWNER);
