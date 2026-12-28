@@ -167,6 +167,9 @@ export function mintNodeChannel(kind: NodeKind): string {
 /** A resource's PRiSM Agent node. The id is the binding: the Agent serves that machine and no other. */
 export const agentNodeId = (machineId: string) => `ag_${machineId}`;
 
+/** The machine an Agent node serves, or null for a node that is not one. */
+export const agentMachineId = (nodeId: string) => (nodeId.startsWith("ag_") && nodeId.length > 3 ? nodeId.slice(3) : null);
+
 /** Create a machine's Agent node, or give the existing one a new credential. */
 export function agentNodeEffect(
   db: D1DatabaseLike,

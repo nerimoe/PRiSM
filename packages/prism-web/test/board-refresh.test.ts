@@ -104,6 +104,38 @@ describe("reading the board again when the hub says something changed", () => {
     expect(reads).toBe(1);
   });
 
+  test("a read the page makes itself answers the changes heard before it", () => {
+    const time = clock();
+    let reads = 0;
+    const refresher = createRefresher(() => reads++, { ...time, visible: () => true, soonMs: 300, everyMs: 15_000 });
+    // The hub says a game started; the command that started it answers a moment later, and the page reads.
+    refresher.ask();
+    refresher.ask();
+    time.advance(20);
+    refresher.answered();
+    time.advance(60_000);
+    expect(reads).toBe(0);
+    expect(time.pending()).toBe(0);
+  });
+
+  test("what is heard after such a read is read for as soon as ever", () => {
+    const time = clock();
+    let reads = 0;
+    const refresher = createRefresher(() => reads++, { ...time, visible: () => true, soonMs: 300, everyMs: 15_000 });
+    refresher.answered();
+    time.advance(50);
+    // Something newer than what the page just read: not held back by the least interval.
+    refresher.ask();
+    time.advance(300);
+    expect(reads).toBe(1);
+    // And a change while the hub's own read waits is still one read.
+    refresher.ask();
+    refresher.answered();
+    refresher.ask();
+    time.advance(15_000);
+    expect(reads).toBe(2);
+  });
+
   test("stops", () => {
     const time = clock();
     let reads = 0;
@@ -121,6 +153,9 @@ describe("the hub's word that something changed", () => {
   test("is a frame that says what, and nothing about any device", () => {
     expect(parseBoardFrame(JSON.stringify({ type: "changed", what: "occupancy" }))).toEqual({ type: "changed", what: "occupancy" });
     expect(parseBoardFrame(JSON.stringify({ type: "changed" }))).toEqual({ type: "changed", what: "" });
+    // Which resource it is about, when the hub names one; still no value.
+    expect(parseBoardFrame(JSON.stringify({ type: "changed", what: "nodes", deviceId: "m1" }))).toEqual({ type: "changed", what: "nodes", deviceId: "m1" });
+    expect(parseBoardFrame(JSON.stringify({ type: "changed", what: "nodes", deviceId: 7 }))).toEqual({ type: "changed", what: "nodes" });
     const states = { m1: { watching: true, power: "on" as const } };
     expect(applyBoardFrame(states, { type: "changed", what: "nodes" })).toBe(states);
     expect(framedDevices({ type: "changed", what: "nodes" })).toEqual([]);

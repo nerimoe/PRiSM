@@ -94,7 +94,7 @@
 
 1. **开始计费前**：`resourceBilling` 的 `planOf`、`preview`、`activate`、`rulesOf`、`admits`（`middleware/tenant.ts`），以及桌游的每次操作与预览（`routes/platform/table.ts`），都先调用 `applyDuePricingChanges`。所以切换时刻之后入场的玩家一定拿到新价目。每个店铺下一次到期时间在进程内缓存 30 秒，平时不增加查询；本进程保存或取消计划时清掉缓存。
 2. **读计费规则页、修改记录时**：同上，管理端看到的总是已生效的状态。
-3. **整点 cron**（`worker.scheduled`）和本地 Bun 运行时每分钟的定时器：扫描所有到期计划，绕过缓存。
+3. **整点 cron**（`worker.scheduled`，本地 Bun 运行时同样在每小时第 17 分钟执行它）和本地 Bun 运行时每分钟的定时器：扫描所有到期计划，绕过缓存。
 
 到点时仍在店的玩家沿用入场时锁定的版本，结账后再入场才用新价目（与[计费版本](pricing-versions.md)一致）。被改规则生成新版本后，它的时段封顶从零累计，所以编辑器默认生效时刻为店铺时区次日 00:00，选非零点时会提示。
 

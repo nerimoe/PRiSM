@@ -8,6 +8,12 @@ import type { ResourceOccupancyView } from "../../api";
  * says something changed, and when its connection to the hub comes back. A
  * burst of changes is one read, and a tab nobody is looking at reads nothing
  * until it is shown again.
+ *
+ * The page also reads for reasons of its own: after an action, on the refresh
+ * button. The hub says a change once it is stored, so such a read shows what
+ * every change heard before it was about, and those ask for no read of their
+ * own (`answered`). The page that starts a game hears of it from the hub as
+ * well as from the command's answer, and reads its list once.
  */
 
 export type Refresher = {
@@ -15,6 +21,8 @@ export type Refresher = {
   ask(): void;
   /** The tab was shown again: read now if something changed meanwhile. */
   shown(): void;
+  /** A read is being made for another reason: the changes heard so far need none of their own. */
+  answered(): void;
   stop(): void;
 };
 
@@ -59,6 +67,11 @@ export function createRefresher(read: () => void, options: RefresherOptions = {}
       plan();
     },
     shown: plan,
+    answered() {
+      // The timer, if one waits, finds nothing asked. The least interval is not moved: what is
+      // heard after this read is about something newer and is read as soon as ever.
+      asked = false;
+    },
     stop() {
       stopped = true;
       if (waiting) clearTimer(timer);
@@ -66,8 +79,11 @@ export function createRefresher(read: () => void, options: RefresherOptions = {}
   };
 }
 
-/** `ask` for a read that follows the hub's changes: bursts are one read, a hidden tab waits until it is shown. */
-export function useRefresher(read: () => void, everyMs?: number): () => void {
+/**
+ * `ask` for a read that follows the hub's changes: bursts are one read, a hidden tab waits until
+ * it is shown. `answered` is for the reads the page makes for other reasons.
+ */
+export function useRefresher(read: () => void, everyMs?: number): Pick<Refresher, "ask" | "answered"> {
   const latest = useRef(read);
   latest.current = read;
   const refresher = useRef<Refresher | null>(null);
@@ -84,7 +100,9 @@ export function useRefresher(read: () => void, everyMs?: number): () => void {
       refresher.current = null;
     };
   }, [everyMs]);
-  return useCallback(() => refresher.current?.ask(), []);
+  const ask = useCallback(() => refresher.current?.ask(), []);
+  const answered = useCallback(() => refresher.current?.answered(), []);
+  return useMemo(() => ({ ask, answered }), [ask, answered]);
 }
 
 /**

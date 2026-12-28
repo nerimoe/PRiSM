@@ -11,6 +11,7 @@ import {
   type BoardStates,
   type BoardWatchers,
 } from "../board-state";
+import { useGatheredChanges } from "../board-changes";
 import { useCurrentOccupancy, useFallbackReads, useRefresher } from "../board-refresh";
 import { isDirectConnect, resourceCapabilities } from "../resource-capabilities";
 import { useBoardLive } from "../use-board-live";
@@ -63,7 +64,7 @@ export function useResourceBoard(shopId: string) {
   const [occupancy, setOccupancy] = useState<Record<string, ResourceOccupancyView>>({});
   /** When the idle rules will switch each device off, for devices counting down. */
   const [powerOffAt, setPowerOffAt] = useState<Record<string, string>>({});
-  const readOccupancy = useCallback(async () => {
+  const fetchOccupancy = useCallback(async () => {
     try {
       const r = await api<{ resources: ResourceOccupancyView[]; powerOffAt?: Record<string, string> }>(
         `/api/v1/merchant/machines/occupancy?shopId=${encodeURIComponent(shopId)}`,
@@ -74,6 +75,16 @@ export function useResourceBoard(shopId: string) {
       // The cards simply show no occupancy until the next read.
     }
   }, [shopId]);
+  // No timer reads the list or who is on a resource: the hub says when either changed. A burst of
+  // changes is one read, and a tab nobody looks at reads when it is shown again.
+  const occupancyReads = useRefresher(() => void fetchOccupancy(), CHANGE_READ_MS);
+  // A read the page makes itself (it opened, an action was sent) shows what the hub's changes so
+  // far were about: see `board-refresh.ts`.
+  const readOccupancy = useCallback(() => {
+    occupancyReads.answered();
+    return fetchOccupancy();
+  }, [occupancyReads, fetchOccupancy]);
+  const askOccupancy = occupancyReads.ask;
   useEffect(() => {
     setOccupancy({});
     setPowerOffAt({});
@@ -92,7 +103,7 @@ export function useResourceBoard(shopId: string) {
     await Promise.all([readStates(), readOccupancy(), load().catch((e) => setError(e.message))]);
     setRefreshing(false);
   }
-  const load = useCallback(
+  const fetchList = useCallback(
     () =>
       Api.machines(shopId).then((r) => {
         machineCache.set(shopId, r.machines);
@@ -100,16 +111,20 @@ export function useResourceBoard(shopId: string) {
       }),
     [shopId],
   );
+  const listReads = useRefresher(() => void fetchList().catch(() => {}), CHANGE_READ_MS);
+  const load = useCallback(() => {
+    listReads.answered();
+    return fetchList();
+  }, [listReads, fetchList]);
+  const askList = listReads.ask;
   useEffect(() => {
     load().catch((e) => setError(e.message));
   }, [load]);
   const hasConnections = (devices ?? []).some(
     (device) => isDirectConnect(device) || device.host || device.iot,
   );
-  // No timer reads the list or who is on a resource: the hub says when either changed. A burst of
-  // changes is one read, and a tab nobody looks at reads when it is shown again.
-  const askList = useRefresher(() => void load().catch(() => {}), CHANGE_READ_MS);
-  const askOccupancy = useRefresher(() => void readOccupancy(), CHANGE_READ_MS);
+  /** What the hub has said changed, for the parts of the page that read something of their own: see `board-changes.ts`. */
+  const { changes, heard, missed } = useGatheredChanges();
   /** Whether the hub can be reached: null until the connection has opened or failed once. */
   const [linked, setLinked] = useState<boolean | null>(null);
   const wasLinked = useRef<boolean | null>(null);
@@ -138,27 +153,30 @@ export function useResourceBoard(shopId: string) {
         // A coin or a card moves the credit a card shows as well as who is on it.
         if (frame.what === "occupancy") askOccupancy();
         askList();
+        heard(frame.what, frame.deviceId);
         return;
       }
       const now = Date.now();
       for (const id of framedDevices(frame)) pushedAt.current[id] = now;
       setStates((previous) => applyBoardFrame(previous, frame));
-    }, [askList, askOccupancy]),
+    }, [askList, askOccupancy, heard]),
     useCallback((open: boolean) => {
       // What changed while the hub could not be reached was never said. The first
       // connection follows the reads the board made when it opened.
       if (open && wasLinked.current !== null) {
         askList();
         askOccupancy();
+        missed();
       }
       wasLinked.current = open;
       setLinked(open);
-    }, [askList, askOccupancy]),
+    }, [askList, askOccupancy, missed]),
   );
   // Only while the hub cannot be reached is there anything to read on a timer.
   useFallbackReads(hasDevices && linked === false, () => {
     void load().catch(() => {});
     void readOccupancy();
+    missed();
   });
   const current = useCurrentOccupancy(occupancy);
   // If the hub gives the board no state (it cannot connect, or says nothing), read it over HTTP;
@@ -175,6 +193,6 @@ export function useResourceBoard(shopId: string) {
   }, [hasStateDevices, unread, awaiting, statesFailed, readStates]);
   return {
     devices, error, load, states, statesFailed, watchers, setWatchers, occupancy: current, powerOffAt, readOccupancy,
-    setDeviceState, refresh, refreshing, hasStateDevices, hasConnections,
+    setDeviceState, refresh, refreshing, hasStateDevices, hasConnections, changes,
   };
 }

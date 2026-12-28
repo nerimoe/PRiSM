@@ -168,8 +168,8 @@ export function DashboardPage() {
 
   // No timer reads who is on a resource: the hub says when it changed. A burst of changes is one
   // read, and a tab nobody looks at reads when it is shown again.
-  const askDevices = useRefresher(() => void loadDevices(), CHANGE_READ_MS);
-  const askOccupancy = useRefresher(() => void readOccupancy(), CHANGE_READ_MS);
+  const { ask: askDevices } = useRefresher(() => void loadDevices(), CHANGE_READ_MS);
+  const { ask: askOccupancy } = useRefresher(() => void readOccupancy(), CHANGE_READ_MS);
   /** Whether the hub can be reached: null until the connection has opened or failed once. */
   const [linked, setLinked] = useState<boolean | null>(null);
   const wasLinked = useRef<boolean | null>(null);

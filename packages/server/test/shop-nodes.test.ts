@@ -579,6 +579,145 @@ describe("IoT & Launcher server-driven node architecture", () => {
     expect(told).toHaveLength(5);
   });
 
+  it("stores a game a command started once, and tells the boards once", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    const told: string[] = [];
+    const hub = {
+      async boardsChanged(what: string) { told.push(what); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {},
+    };
+    const { relay, sockets } = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+    await relay.fetch(new Request("https://prism.test/node/ws", {
+      headers: {
+        Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": "ln-1",
+        "x-prism-relay-kind": "launcher", "x-prism-relay-channel": "ln_chan1",
+      },
+    }));
+    const socket = sockets.at(-1)!;
+    await relay.webSocketMessage(socket as any, JSON.stringify({ jsonrpc: "2.0", method: "node.heartbeat", params: { program: null } }));
+    const writes = () => (sqlite.query("SELECT COUNT(*) AS n FROM node_presence_writes").get() as any).n;
+    // Every write of the node's row, counted.
+    sqlite.run("CREATE TABLE node_presence_writes(at INTEGER PRIMARY KEY AUTOINCREMENT)");
+    sqlite.run("CREATE TRIGGER count_presence_insert AFTER INSERT ON node_presence BEGIN INSERT INTO node_presence_writes(at) VALUES (NULL); END");
+    sqlite.run("CREATE TRIGGER count_presence_update AFTER UPDATE ON node_presence BEGIN INSERT INTO node_presence_writes(at) VALUES (NULL); END");
+    told.length = 0;
+
+    // The launcher's answer is a message from the node, and the command waits for it: both look
+    // at what the node shows now, at the same moment. Only one of them has something to say.
+    const called = relay.callNode("host.switch", { name: "music" }, { id: "switch-1" });
+    const answered = relay.webSocketMessage(socket as any, JSON.stringify({ jsonrpc: "2.0", id: "switch-1", result: { program: "music" } }));
+    expect((await called).ok).toBe(true);
+    await answered;
+    expect(sqlite.query("SELECT program FROM node_presence WHERE channel='ln_chan1'").get()).toEqual({ program: "music" });
+    expect(told).toEqual(["nodes"]);
+    expect(writes()).toBe(1);
+  });
+
+  it("tells the boards when a node connects again or ends a task, which change nothing a listing shows", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run("INSERT INTO machines(id,shop_id,name) VALUES ('pc-1','shop-1','1 号机')");
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+       VALUES ('shop-1','pc-1','host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [], keys: [] })],
+    );
+    const told: string[] = [];
+    const hub = {
+      async boardsChanged(what: string) { told.push(what); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {}, async shopEvent() {},
+    };
+    const { relay, sockets } = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+    const connect = () => relay.fetch(new Request("https://prism.test/node/ws", {
+      headers: {
+        Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": "ln-1",
+        "x-prism-relay-kind": "launcher", "x-prism-relay-channel": "ln_chan1",
+      },
+    }));
+    const presence = () => sqlite.query("SELECT online, version, program, updated_at FROM node_presence WHERE channel='ln_chan1'").get();
+
+    await connect();
+    expect(told).toEqual(["nodes"]);
+    const before = presence();
+
+    // The machine lost power and started again: the listing shows the same node, online as before,
+    // and a page waiting for the restart still hears that a connection arrived.
+    await connect();
+    expect(presence()).toEqual(before);
+    expect(told).toEqual(["nodes", "nodes"]);
+
+    // A task that ended is not in any listing either: the open task list is told to read again.
+    const say = (method: string, params: Record<string, unknown>) =>
+      relay.webSocketMessage(sockets.at(-1) as any, JSON.stringify({ jsonrpc: "2.0", method, params }));
+    await say("event.download", {
+      taskId: "dl_1", status: "completed", kind: "https", title: "game.zip", destDir: "D:\\Games",
+      totalFiles: 1, completedFiles: 1, skippedFiles: 0, failedFiles: 0, totalBytes: 10, downloadedBytes: 10,
+    });
+    expect(told).toEqual(["nodes", "nodes", "tasks"]);
+    await say("event.archive", {
+      taskId: "arc_1", status: "failed", format: "7z", sourcePath: "D:\\Games\\game.7z", destDir: "D:\\Games\\game",
+      extractedFiles: 0, skippedFiles: 0, extractedBytes: 0, error: "密码错误或压缩包损坏",
+    });
+    expect(told).toEqual(["nodes", "nodes", "tasks", "tasks"]);
+    // A beat ends no task and changes nothing shown: nobody is told.
+    await say("node.heartbeat", {});
+    expect(told).toHaveLength(4);
+  });
+
+  it("says which resource a node's change is about, so that only that resource's pages read", async () => {
+    const { sqlite, db } = createDb();
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at) VALUES
+        ('shop-1','ln-1','launcher','Launcher',1,'ln_chan1',NULL,'{}','2026-01-01','2026-01-01'),
+        ('shop-1','ag_pc-1','agent','Agent',1,'ag_chan1',NULL,'{}','2026-01-01','2026-01-01'),
+        ('shop-1','ln-9','launcher','Spare',1,'ln_chan9',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run("INSERT INTO machines(id,shop_id,name) VALUES ('pc-1','shop-1','1 号机')");
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+       VALUES ('shop-1','pc-1','host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [], keys: [] })],
+    );
+    const told: Array<[string, string | undefined]> = [];
+    const hub = {
+      async boardsChanged(what: string, deviceId?: string) { told.push([what, deviceId]); },
+      async pagesChanged() {}, async relayOnline() {}, async relayOffline() {}, async haReport() {}, async shopEvent() {},
+    };
+    const connect = async (node: string, kind: string, channel: string) => {
+      const made = createRelay(db, { SHOP_HUB: { getByName: () => hub } });
+      await made.relay.fetch(new Request("https://prism.test/node/ws", {
+        headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-node": node, "x-prism-relay-kind": kind, "x-prism-relay-channel": channel },
+      }));
+      return made;
+    };
+
+    // The launcher of a machine: the change is that machine's.
+    const launcher = await connect("ln-1", "launcher", "ln_chan1");
+    expect(told).toEqual([["nodes", "pc-1"]]);
+    // Its background service is a node of its own, and the same machine's.
+    await connect("ag_pc-1", "agent", "ag_chan1");
+    expect(told.at(-1)).toEqual(["nodes", "pc-1"]);
+    // A node no resource uses names none: every page reads.
+    await connect("ln-9", "launcher", "ln_chan9");
+    expect(told.at(-1)).toEqual(["nodes", undefined]);
+    // A task that ended is the machine's too.
+    await launcher.relay.webSocketMessage(launcher.sockets.at(-1) as any, JSON.stringify({
+      jsonrpc: "2.0", method: "event.download",
+      params: {
+        taskId: "dl_1", status: "completed", kind: "https", title: "game.zip", destDir: "D:\\Games",
+        totalFiles: 1, completedFiles: 1, skippedFiles: 0, failedFiles: 0, totalBytes: 10, downloadedBytes: 10,
+      },
+    }));
+    expect(told.at(-1)).toEqual(["tasks", "pc-1"]);
+  });
+
   it("asks the database nothing for a beat that says what the last one said", async () => {
     const { sqlite, db } = createDb();
     sqlite.run(

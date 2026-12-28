@@ -37,6 +37,7 @@ import {
   type NodeRuntimeConfig,
 } from "../hardware/node-protocol.js";
 import {
+  agentMachineId,
   deriveNodeRuntimeConfig,
   findHinataMachineForNode,
   findHostMachineForNode,
@@ -216,12 +217,33 @@ export class MachineRelay extends BaseDurableObject<Env> {
   /** `PRESENCE_KEY` as last read or written; undefined until this wake has looked. */
   private presenceSent: string | null | undefined;
 
+  /** The last `publishPresence` asked for: each one waits for those before it. */
+  private presenceTurn: Promise<void> = Promise.resolve();
+
   /**
    * Store what listings show of this node (`node_presence`) and tell the open
    * boards, when it differs from what is stored. Listings read the row, so
    * nothing has to ask this object how its node is doing.
+   *
+   * `arrived` is a connection that has just been accepted. A node that comes
+   * back before its old connection is seen to have gone (a machine that lost
+   * power and started again) shows the same presence as before, and a page
+   * waiting for the machine to restart still has to hear of it.
+   *
+   * One at a time. A command's answer is a message from the node, so the
+   * answer and the command that waited for it both come here at once: the
+   * second finds what the first stored and says nothing, where it used to
+   * store the same presence again and tell the boards twice. It also keeps
+   * two different presences from being stored out of order.
    */
-  private async publishPresence(): Promise<void> {
+  private publishPresence(arrived = false): Promise<void> {
+    const turn = this.presenceTurn.then(() => this.publishPresenceNow(arrived));
+    // A turn that fails must not stop the ones after it.
+    this.presenceTurn = turn.catch(() => {});
+    return turn;
+  }
+
+  private async publishPresenceNow(arrived: boolean): Promise<void> {
     const channel = await this.channel();
     if (!channel?.channel) return;
     const live = this.liveAgents();
@@ -235,7 +257,10 @@ export class MachineRelay extends BaseDurableObject<Env> {
     };
     const encoded = JSON.stringify(presence);
     if (this.presenceSent === undefined) this.presenceSent = (await this.ctx.storage.get<string>(PRESENCE_KEY)) ?? null;
-    if (this.presenceSent === encoded) return;
+    if (this.presenceSent === encoded) {
+      if (arrived) await boardsChanged(this.env, channel.shopId, "nodes", await this.shownOn(channel));
+      return;
+    }
     try {
       await writeNodePresence(this.env.DB, { shopId: channel.shopId, channel: channel.channel, presence });
     } catch (error) {
@@ -245,7 +270,17 @@ export class MachineRelay extends BaseDurableObject<Env> {
     }
     this.presenceSent = encoded;
     await this.ctx.storage.put(PRESENCE_KEY, encoded);
-    await boardsChanged(this.env, channel.shopId, "nodes");
+    await boardsChanged(this.env, channel.shopId, "nodes", await this.shownOn(channel));
+  }
+
+  /**
+   * The resource whose pages show this node, so that only they read when it
+   * changes: the machine a Launcher or an IO is bound to, the machine an Agent
+   * serves. Undefined for a node bound to nothing, and every page reads.
+   */
+  private async shownOn(channel: Channel): Promise<string | undefined> {
+    if (channelKind(channel) === "agent") return channel.machineId ?? (channel.nodeId ? agentMachineId(channel.nodeId) ?? undefined : undefined);
+    return (await this.resolveMachineId(channel)) ?? undefined;
   }
 
   private socketKind(ws: WebSocket): NodeKind {
@@ -558,7 +593,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       await this.ctx.storage.put(ONLINE_KEY, true);
       await this.setLink(true);
       await this.syncPresence();
-      await this.publishPresence();
+      await this.publishPresence(true);
     }
 
     if (kind === "hinata_io") {
@@ -993,6 +1028,8 @@ export class MachineRelay extends BaseDurableObject<Env> {
           },
         }),
       );
+      // The task list on an open board is read again now, instead of on a timer.
+      await boardsChanged(this.env, channel.shopId, "tasks", machineId);
       return;
     }
 
@@ -1045,6 +1082,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
           },
         }),
       );
+      await boardsChanged(this.env, channel.shopId, "tasks", machineId);
       return;
     }
 

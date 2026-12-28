@@ -235,6 +235,8 @@ export type Resource = {
   hostOnline?: boolean | null;
   hostVersion?: string | null;
   hostProgram?: string | null;
+  /** The Launcher holds its automatic start back, as it last said; null when the machine has no Launcher. */
+  hostMaintenance?: boolean | null;
   /** Hardware-agnostic IoT controller capability (`iot`). */
   iot?: IotConfig | null;
   hasIotToken?: boolean;

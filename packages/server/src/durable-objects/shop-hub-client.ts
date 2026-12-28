@@ -35,7 +35,7 @@ type ShopHubNamespace = {
     notifyUser(userId: string, frame: Record<string, unknown>): Promise<void>;
     botsChanged(): Promise<void>;
     pagesChanged(scope: PageScope, reason: string): Promise<void>;
-    boardsChanged(what: string): Promise<void>;
+    boardsChanged(what: string, deviceId?: string): Promise<void>;
     cardRead(userId: string, deviceId: string): Promise<void>;
     connectedBots(): Promise<string[]>;
     shopEvent(event: Record<string, unknown>): Promise<void>;
@@ -153,11 +153,12 @@ export async function pagesChanged(env: Env, shopId: string, scope: PageScope, r
 /**
  * Something the merchants' device boards list changed (a node connected or fell
  * silent, its version, the game it runs): open boards read their list again.
- * Never throws.
+ * `deviceId` is the resource it is about, when there is one: the parts of a
+ * page that show one resource read only for theirs. Never throws.
  */
-export async function boardsChanged(env: Env, shopId: string, what: string): Promise<void> {
+export async function boardsChanged(env: Env, shopId: string, what: string, deviceId?: string): Promise<void> {
   try {
-    await shopHub(env, shopId)?.boardsChanged(what);
+    await shopHub(env, shopId)?.boardsChanged(what, deviceId);
   } catch (error) {
     log.error(`could not tell the boards (${what}) that something changed`, { shopId, what, error });
   }

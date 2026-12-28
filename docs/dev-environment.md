@@ -19,7 +19,7 @@ bun run dev:all
 
 可通过 `PORT` 和 `WEB_PORT` 分别修改 API 和前端端口，代理与允许来源同步调整。平台登录需配置真实 OAuth 凭据；本地配置和数据库不提交到 Git。可用 `ASTRBOT_DIR` 指定可选 AstrBot 目录；Ctrl+C 或 SIGTERM 会停止开发进程。
 
-`bun run dev:local` 提供基于 Bun 原生 `Bun.serve` + `bun:sqlite` 的本地独立服务端运行时（入口为 `packages/server/src/serve.ts` / `local-server.ts`），支持离线单店开发与接口调试，自动初始化 SQLite 表结构及默认店铺计费配置。机台直连 `/io/ws` 需要 Durable Object，请用 `wrangler dev` 调试。
+`bun run dev:local` 提供基于 Bun 原生 `Bun.serve` + `bun:sqlite` 的本地独立服务端运行时（入口为 `packages/server/src/serve.ts` / `local-server.ts`），支持离线单店开发与接口调试，启动时按 `migrations/` 建表或升级（见[自托管](self-hosting.md)的「表结构与升级」），并建好默认店铺的计费配置。旧版本建出的开发库没有迁移台账，不会被升级，启动时有告警，删掉重建即可。三个 Durable Object 在同一进程里由 `packages/server/src/host/` 承载，机台直连 `/io/ws`、节点 `/node/ws` 和 Bot 连接都可以直接连本地端口调试；`packages/prism-web/dist` 已构建时页面也由它托管。它不读取 `.env` 里的平台变量（`APP_ORIGIN`、密钥等）；需要这些配置时用 `bun run start`，见[自托管](self-hosting.md)。
 
 ## 检查与发布
 

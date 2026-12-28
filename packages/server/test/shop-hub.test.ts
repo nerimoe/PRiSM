@@ -1187,8 +1187,21 @@ describe("ShopHub device pages", () => {
     // What moves an idle timer moves who is on a resource and when it switches off.
     await hub.idleEvents(SHOP, [{ kind: "sessions" }]);
     expect(board!.changed).toEqual(["nodes", "link", "shop", "occupancy"]);
-    // Nothing a board is told to read again carries a value.
-    expect(board!.all.filter((frame) => frame.type === "changed").every((frame) => Object.keys(frame).sort().join() === "type,what")).toBe(true);
+    // Nothing a board is told to read again carries a value: at most which resource it is about.
+    const changed = board!.all.filter((frame) => frame.type === "changed");
+    expect(changed).toEqual([
+      { type: "changed", what: "nodes" },
+      { type: "changed", what: "link", deviceId: "m1" },
+      { type: "changed", what: "shop" },
+      { type: "changed", what: "occupancy" },
+    ]);
+    // A node's change names the resource the node belongs to, when it has one.
+    await hub.boardsChanged("nodes", "m1");
+    await hub.boardsChanged("tasks", "m1");
+    expect(board!.all.filter((frame) => frame.type === "changed").slice(4)).toEqual([
+      { type: "changed", what: "nodes", deviceId: "m1" },
+      { type: "changed", what: "tasks", deviceId: "m1" },
+    ]);
   });
 
   it("keeps boards, device pages and bots apart", async () => {

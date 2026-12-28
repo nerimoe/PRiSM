@@ -12,8 +12,17 @@ import {
   serializePricingProviderConfig,
   sqliteSchema,
 } from "@prism/storage-sql";
+import { extname } from "node:path";
 import type { AppBindings, Env, TenantShop } from "./bindings.js";
-import app from "./app.js";
+import { LiveBilling } from "./durable-objects/live-billing.js";
+import { MachineRelay } from "./durable-objects/machine-relay.js";
+import { ShopHub } from "./durable-objects/shop-hub.js";
+import { applyMigrations } from "./host/migrations.js";
+import { ObjectHost, type HostedClass } from "./host/object-host.js";
+import { staticAssets } from "./host/static-assets.js";
+import { joinConnection, upgradeScope, type HostWebSocket, type Joined } from "./host/web-socket.js";
+import { logger } from "./log.js";
+import worker from "./worker.js";
 
 export const SHOP_QUERY = `SELECT s.id, s.public_id, s.name, s.latitude, s.longitude, s.radius_meters,
   COALESCE(b.auto_register, 0) AS auto_register,
@@ -382,6 +391,8 @@ export function createD1DatabaseFromSqlite(db: Database): SqliteD1Database {
 export function initializeLocalDatabase(
   db: Database,
   defaultShopCode = "default",
+  /** Whether to add the stand-in administrator and the default shop: see `CreateLocalServerOptions.seed`. */
+  seed = true,
 ): void {
   db.run("PRAGMA foreign_keys = OFF;");
 
@@ -789,6 +800,8 @@ export function initializeLocalDatabase(
 
   const now = new Date().toISOString();
 
+  if (!seed) return;
+
   // 1. Ensure default platform admin user
   const adminRow = db
     .query<{ id: string }, []>(
@@ -857,11 +870,12 @@ export function initializeLocalDatabase(
                 label: "全天",
                 priority: 0,
                 timeRange: allDayInUtc("Asia/Shanghai"),
+                // In yuan (the serializer stores cents): 30 an hour, 180 at most.
                 pricing: {
                   unitMinutes: 60,
-                  unitPrice: 3000,
+                  unitPrice: 30,
                   roundGraceMinutes: 5,
-                  priceCap: 18000,
+                  priceCap: 180,
                 },
               },
             ],
@@ -905,12 +919,58 @@ export type CreateLocalServerOptions = {
   hostname?: string;
   defaultShopCode?: string;
   env?: Partial<Env>;
+  /**
+   * Whether a database without them gets a stand-in administrator (`admin`, an
+   * account nobody can sign in to) and a default shop it owns: what development
+   * and tests work on. `false` leaves the accounts to the people who sign in, as
+   * on Cloudflare, where the first account to sign in becomes the platform
+   * administrator; with the stand-in there, nobody would. Default true.
+   */
+  seed?: boolean;
+  /**
+   * The folder of D1 migrations (`migrations/`). Given, a new database is built
+   * from them and an existing one gets the files its ledger (`d1_migrations`)
+   * does not name, before anything else touches it: see `host/migrations.ts`.
+   * Left out, the database only gets the tables `initializeLocalDatabase` knows.
+   */
+  migrations?: string;
+  /**
+   * The Durable Objects (shop hub, node relay, live billing), hosted in this
+   * process: see `host/object-host.ts`. `path` is the SQLite file that holds
+   * their storage and alarms; by default it sits beside the database
+   * (`prism.objects.sqlite`), or in memory when the database was handed in.
+   * `false` leaves them out, and with them every device and bot connection.
+   */
+  objects?: { path?: string; idleMs?: number } | false;
+  /** The built web client to serve (`packages/prism-web/dist`); none when omitted. */
+  webRoot?: string;
+  /**
+   * Set when a reverse proxy in front adds `X-Forwarded-For` and
+   * `X-Forwarded-Proto`: the client's address and `https` are taken from them.
+   * Otherwise the connection itself says who is calling, and those headers are dropped.
+   */
+  trustProxy?: boolean;
+  /** Serve HTTPS directly: paths of the certificate chain and its key, in PEM. */
+  tls?: { cert: string; key: string };
 };
 
-export type LocalServer = ReturnType<typeof Bun.serve<undefined>> & {
+type Connected = { socket: HostWebSocket; joined: Joined | null };
+
+export type LocalServer = ReturnType<typeof Bun.serve<Connected>> & {
   db: Database;
   env: Env;
+  /** The object host, unless the server was made without one. */
+  objects: ObjectHost | null;
 };
+
+const log = logger("local-server");
+
+/** `prism.sqlite` keeps its objects in `prism.objects.sqlite`. */
+export function objectsPathBeside(databasePath: string): string {
+  if (databasePath === ":memory:" || !databasePath) return ":memory:";
+  const extension = extname(databasePath);
+  return extension ? `${databasePath.slice(0, -extension.length)}.objects${extension}` : `${databasePath}.objects`;
+}
 
 export function createLocalServer(
   options: CreateLocalServerOptions = {},
@@ -920,43 +980,157 @@ export function createLocalServer(
   const db = options.db ?? new Database(databasePath);
   const defaultShopCode = options.defaultShopCode ?? "default";
 
-  initializeLocalDatabase(db, defaultShopCode);
+  if (options.migrations) {
+    const run = applyMigrations(db, options.migrations);
+    if (run.state === "unmanaged") {
+      log.warn("this database was not built from the migrations and is left as it is; some features may miss tables", {
+        database: databasePath,
+      });
+    } else if (run.applied.length) {
+      log.info(`applied ${run.applied.length} migration(s)`, { first: run.applied[0], last: run.applied.at(-1) });
+    }
+  }
+  initializeLocalDatabase(db, defaultShopCode, options.seed !== false);
 
   const d1 = createD1DatabaseFromSqlite(db);
   const port =
     options.port !== undefined
       ? options.port
       : Number.parseInt(process.env.PORT ?? "8787", 10);
-  const appOrigin = options.env?.APP_ORIGIN ?? `http://localhost:${port}`;
+  const appOrigin = options.env?.APP_ORIGIN ?? `${options.tls ? "https" : "http"}://localhost:${port}`;
 
   const env: Env = {
     DB: d1,
     APP_ORIGIN: appOrigin,
     PRISM_SQLITE_PATH: databasePath,
+    ...(options.webRoot ? { ASSETS: staticAssets(options.webRoot) as unknown as Fetcher } : {}),
     ...options.env,
   };
 
-  // Device software connects through the embedded relay on the Worker; this
-  // local runtime only serves the HTTP API.
-  const localExecutionCtx = {
+  let objects: ObjectHost | null = null;
+  let objectsDatabase: Database | null = null;
+  if (options.objects !== false) {
+    const path = options.objects?.path ?? (options.db ? ":memory:" : objectsPathBeside(databasePath));
+    objectsDatabase = new Database(path);
+    if (path !== ":memory:") {
+      // Objects write on every beat of every node; a log that syncs at checkpoints keeps that cheap.
+      objectsDatabase.run("PRAGMA journal_mode = WAL");
+      objectsDatabase.run("PRAGMA synchronous = NORMAL");
+    }
+    objects = new ObjectHost({ database: objectsDatabase, env, idleMs: options.objects?.idleMs });
+    const bind = (name: string, build: HostedClass) => objects!.namespace(name, build) as unknown as DurableObjectNamespace<any>;
+    env.LIVE_BILLING ??= bind("LiveBilling", LiveBilling);
+    env.MACHINE_RELAY ??= bind("MachineRelay", MachineRelay);
+    env.SHOP_HUB ??= bind("ShopHub", ShopHub);
+  }
+
+  const executionContext = {
     waitUntil(promise: Promise<unknown>) {
-      Promise.resolve(promise).catch(() => undefined);
+      Promise.resolve(promise).catch((error) => log.error("work left after a response failed", { error }));
     },
     passThroughOnException() {},
-  };
-  const server = Bun.serve({
+    props: {},
+  } as unknown as ExecutionContext;
+  const trustProxy = options.trustProxy === true;
+
+  const server = Bun.serve<Connected>({
     port,
     hostname: options.hostname,
-    fetch(request) {
-      return app.fetch(request, env, localExecutionCtx as unknown as ExecutionContext);
+    // Workers puts no limit on how long a response may take; this is Bun's longest.
+    idleTimeout: 255,
+    ...(options.tls ? { tls: { cert: Bun.file(options.tls.cert), key: Bun.file(options.tls.key) } } : {}),
+    // `server.fetch(request)` calls this without the server, so the one made here is used.
+    async fetch(request) {
+      const seen = asReceived(request, server.requestIP(request)?.address, trustProxy);
+      const upgrading = { socket: null as HostWebSocket | null };
+      let response: Response;
+      try {
+        response = await upgradeScope.run(upgrading, () => worker.fetch(seen, env, executionContext));
+      } catch {
+        // The Worker entry has logged it.
+        upgrading.socket?.close(1011, "Request failed");
+        return new Response("Internal Server Error", { status: 500 });
+      }
+      const socket = upgrading.socket;
+      if (response.status !== 101) {
+        // An object accepted a connection that was then refused further up.
+        socket?.close(1006);
+        return response;
+      }
+      if (socket && server.upgrade(request, { data: { socket, joined: null } })) return undefined;
+      socket?.close(1006);
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    },
+    websocket: {
+      open(ws) {
+        ws.data.joined = joinConnection(ws.data.socket, {
+          send: (data) => ws.send(data),
+          close: (code, reason) => ws.close(code, reason),
+        });
+      },
+      message(ws, message) {
+        ws.data.joined?.message(message);
+      },
+      close(ws, code, reason) {
+        ws.data.joined?.closed(code, reason);
+      },
     },
   });
+  objects?.start();
 
-  // No cron here: scheduled price changes are swept every minute instead.
+  // The Worker's cron runs at minute 17 of every hour; scheduled price changes
+  // are also swept every minute, so one does not wait for the hour here.
   const sweep = setInterval(() => {
     applyAllDuePricingChanges(env).catch(() => undefined);
   }, 60_000);
   (sweep as { unref?: () => void }).unref?.();
+  let hourly: ReturnType<typeof setTimeout>;
+  const scheduleHourly = () => {
+    const next = new Date();
+    next.setUTCMinutes(17, 0, 0);
+    if (next.getTime() <= Date.now()) next.setUTCHours(next.getUTCHours() + 1);
+    hourly = setTimeout(() => {
+      worker.scheduled({ cron: "17 * * * *", scheduledTime: next.getTime() }, env)
+        .catch((error) => log.error("the hourly run failed", { error }));
+      scheduleHourly();
+    }, next.getTime() - Date.now());
+    (hourly as { unref?: () => void }).unref?.();
+  };
+  scheduleHourly();
 
-  return Object.assign(server, { db, env });
+  const stop = server.stop.bind(server);
+  server.stop = async (closeActiveConnections?: boolean) => {
+    clearInterval(sweep);
+    clearTimeout(hourly);
+    // Not awaited: Bun 1.3 never settles this once the server has closed a WebSocket
+    // itself. Connections are closed by the time the call returns, which is all that is waited for.
+    stop(closeActiveConnections).catch(() => undefined);
+    await objects?.close();
+    objectsDatabase?.close();
+  };
+
+  return Object.assign(server, { db, env, objects });
+}
+
+/**
+ * The request as the Worker would have received it from Cloudflare: the
+ * client's address in `cf-connecting-ip`, and `https` in the URL when a
+ * trusted proxy ended TLS. A caller cannot name its own address: without a
+ * trusted proxy the forwarding headers it sent are dropped.
+ */
+export function asReceived(request: Request, address: string | undefined, trustProxy: boolean): Request {
+  const direct = address?.replace(/^::ffff:/, "") || "127.0.0.1";
+  if (!trustProxy) {
+    request.headers.set("cf-connecting-ip", direct);
+    request.headers.delete("x-forwarded-for");
+    request.headers.delete("x-forwarded-proto");
+    return request;
+  }
+  // The last address is the one the proxy itself saw; anything before it came from the caller.
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
+  request.headers.set("cf-connecting-ip", forwarded || direct);
+  if (request.headers.get("x-forwarded-proto")?.toLowerCase() === "https" && request.url.startsWith("http://")) {
+    return new Request(`https://${request.url.slice("http://".length)}`, request);
+  }
+  return request;
 }

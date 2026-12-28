@@ -26,9 +26,12 @@ import {
 import { vkFromKeyText } from "@prism/core";
 import { useI18n } from "../../i18n";
 import { HostInstallWizard } from "./HostInstallWizard";
+import { useBoardChanges } from "./board-changes";
 import { HostFileManager } from "./HostFileManager";
+import { asksTransfers, programAfter, statusReadDue } from "./host-status-read";
 import { HostTaskCenter } from "./HostTaskCenter";
 import { button, buttonQuiet, input, primary, useMerchant } from "./shared";
+import { launcherReachable } from "./task-read";
 import { ZoomPicture } from "./ZoomPicture";
 import { Confirm, Row, field, plainButton, primaryButton, quietButton } from "./resource/ui";
 
@@ -210,12 +213,37 @@ export function HostControls({
   const [manualSha256, setManualSha256] = useState("");
   const [manualForce, setManualForce] = useState(false);
 
-  const loadStatus = useCallback(async () => {
+  /** Commands sent from here that start or change a task: the task center reads its list again after each. */
+  const [taskCommands, setTaskCommands] = useState(0);
+
+  // A node connecting or leaving may be this machine: see `host-status-read.ts`.
+  const { nodes } = useBoardChanges();
+  const nodesNow = useRef(nodes);
+  nodesNow.current = nodes;
+  /** The count of node changes the status on screen was read at. */
+  const statusAt = useRef(nodes);
+  /** The same once that read has answered: the task center asks a machine only after it is known to be there. */
+  const [statusNodes, setStatusNodes] = useState(nodes);
+  /** Whether the last read found the launcher connected. */
+  const wasOnline = useRef(false);
+  /** Reads started so far: an answer to an earlier one loses to a later one. */
+  const statusReads = useRef(0);
+
+  /** `heard` is a read the hub caused, not one somebody asked for. */
+  const loadStatus = useCallback(async (heard = false) => {
     setLoading(true);
+    const at = nodesNow.current;
+    statusAt.current = at;
+    const read = ++statusReads.current;
     try {
       const next = await Api.hostStatus(device.id);
+      if (read !== statusReads.current) return;
       setStatus(next);
-      if (next.config) {
+      setStatusNodes(at);
+      const transfers = asksTransfers({ online: next.online === true, heard, wasOnline: wasOnline.current });
+      wasOnline.current = next.online === true;
+      // The update source may be half edited: only a read somebody asked for puts the stored one back.
+      if (next.config && !heard) {
         const src = next.config.updateSource;
         setUpdateMode(src?.mode ?? "platform");
         setUpdatePrefix(src?.mode === "mirror" ? src.prefix : "");
@@ -224,7 +252,7 @@ export function HostControls({
       const fallbackDir = next.config?.allowedRoots?.[0] || "C:\\";
       setFsPath((prev) => prev || fallbackDir);
       setDlDestDir((prev) => prev || fallbackDir);
-      if (next.online) {
+      if (transfers) {
         const [dlRes, arcRes] = await Promise.all([
           Api.hostDownloadStatus(device.id).catch(() => null),
           Api.hostArchiveStatus(device.id).catch(() => null),
@@ -233,15 +261,22 @@ export function HostControls({
         if (arcRes?.ok && arcRes.task) setArcTask(arcRes.task);
       }
     } catch {
-      // Keep last known status.
+      // Keep last known status, and let what waits for this read go on with it.
+      if (read === statusReads.current) setStatusNodes(at);
     } finally {
-      setLoading(false);
+      if (read === statusReads.current) setLoading(false);
     }
   }, [device.id]);
 
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  // The wizard is only drawn in the Windows view. While another view is open the status is read as ever.
+  const wizardShown = !!installing && view === "windows";
+  useEffect(() => {
+    if (statusReadDue({ shown: view !== null, installing: wizardShown, readAt: statusAt.current, nodes })) void loadStatus(true);
+  }, [nodes, view, wizardShown, loadStatus]);
 
   useEffect(() => {
     if (tab === "files") setFilesMounted(true);
@@ -339,8 +374,10 @@ export function HostControls({
       ) {
         setMessage(t("已发送"));
         if (command.action === "text") setTextInput("");
-        if (command.action === "switch") void loadStatus();
+        // What it left running is known, and the hub's word of it brings the read: see `host-status-read.ts`.
+        if (command.action === "switch" || command.action === "stop") setStatus((now) => programAfter(now, command));
       }
+      if (/^(update|download|archive|sync|tasks|maintenance)\./.test(command.action)) setTaskCommands((n) => n + 1);
       onChanged?.();
       return res.result ?? {};
     } catch (e) {
@@ -687,7 +724,7 @@ export function HostControls({
       )}
       <div className={installing && view === "windows" ? "hidden" : "contents"}>
 
-      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => void loadStatus()} machineId={device.id} visible={tab === "windows"} disabled={disabled || offline}
+      <HostTaskCenter key={device.id} entryTarget={maintenanceEntry} program={status?.program} programLabel={(name) => programs.find((prog) => prog.name === name)?.title || name} onStopped={() => setStatus((now) => programAfter(now, { action: "stop" }))} machineId={device.id} shown={view !== null && !wizardShown} visible={tab === "windows"} disabled={disabled || !launcherReachable(status, device.hostOnline)} nodes={statusNodes} commands={taskCommands}
         onDownload={() => { onView("downloads"); void loadStatus(); }}
         onArchive={() => { onView("files"); void loadStatus(); }} />
 

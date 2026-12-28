@@ -330,3 +330,48 @@ describe("embedded relay connection status", () => {
     expect(created.body.machine.relayE2ee).toBeNull();
   });
 });
+
+describe("a launcher's maintenance in the shop's list", () => {
+  /** A machine with a launcher, and what its relay stored of it. */
+  async function listed(maintenance?: boolean) {
+    const { app, env, sqlite, relayAsks } = fixture({ relay: "online" });
+    const id = (await create(app, env, {})).body.machine.id as string;
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+       VALUES ('shop-1',?,'host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [id, JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [] })],
+    );
+    sqlite.run("INSERT INTO node_presence(channel,shop_id,online,e2ee,program,updated_at) VALUES ('ln_chan','shop-1',1,0,'music','2026-01-01')");
+    if (maintenance !== undefined) sqlite.run(
+      `INSERT INTO device_state(shop_id,device_id,capability,key,value_json,authority,changed_at)
+       VALUES ('shop-1',?,'host','maintenance',?,'observed','2026-01-01')`,
+      [id, JSON.stringify(maintenance)],
+    );
+    // Another machine of the shop, with no launcher.
+    await create(app, env, { name: "Plain" });
+    relayAsks.count = 0;
+    const response = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines?shopId=shop-1"), env);
+    const machines = ((await response.json()) as any).machines as any[];
+    return { machine: machines.find((one) => one.id === id), plain: machines.find((one) => one.id !== id), relayAsks: relayAsks.count };
+  }
+
+  it("says a launcher in maintenance is, without asking it", async () => {
+    // The page shows its banner from this: it used to ask the machine for its task list to learn it.
+    const now = await listed(true);
+    expect(now.machine).toMatchObject({ hostOnline: true, hostProgram: "music", hostMaintenance: true });
+    expect(now.relayAsks).toBe(0);
+  });
+
+  it("says a launcher that left maintenance, or never said, is not in it", async () => {
+    expect((await listed(false)).machine.hostMaintenance).toBe(false);
+    expect((await listed()).machine.hostMaintenance).toBe(false);
+  });
+
+  it("says nothing of a machine with no launcher", async () => {
+    expect((await listed(true)).plain.hostMaintenance).toBeNull();
+  });
+});
