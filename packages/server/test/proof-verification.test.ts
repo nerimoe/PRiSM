@@ -114,6 +114,20 @@ test("buildProofSystemPrompt structures rules and embeds configured recipient ke
   expect(switchedOff).not.toContain("月见游戏室");
 });
 
+test("a WeChat receipt slip counts as a payment receipt, read by its own labels", () => {
+  // The slip page names neither WeChat nor a successful payment, so a model told nothing calls it invalid.
+  for (const prompt of [buildProofSystemPrompt({ keywords: ["月见游戏室"] }), buildProofSystemPrompt()]) {
+    expect(prompt).toContain("小票单详情");
+    expect(prompt).toContain("商家已收款");
+    expect(prompt).toContain("小票单取“合计”金额");
+    expect(prompt).toContain("小票单取“交易单号”");
+    expect(prompt).toContain("小票单的收款方是小票顶部头像旁的商家名称");
+  }
+  // What such a slip reads as: a 32-digit number whose date sits where a WeChat transfer's does.
+  const slip = { ...receipt, amountCents: 4200, orderNumber: "18000090882026122830011029434403", paymentTime: "2026-12-28T22:01:29", recipient: "しらたまちゃん", recipientMatch: "match" as const };
+  expect(() => validateReceipt(slip, "Asia/Shanghai", new Date("2026-12-28T14:05:00Z"), { keywords: ["しらたまちゃん"] })).not.toThrow();
+});
+
 test("a shop that turned the recipient check off accepts any recipient, or none shown", () => {
   const off = { keywords: ["月见游戏室"], enabled: false };
   expect(() => validateReceipt({ ...receipt, recipient: "张三", recipientMatch: "mismatch" }, "Asia/Tokyo", now, off)).not.toThrow();
