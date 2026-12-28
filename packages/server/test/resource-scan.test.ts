@@ -309,9 +309,8 @@ describe("scanning a resource", () => {
       expect(member.state.billing.preview.started.map((item: { pricingTierId: string }) => item.pricingTierId)).toEqual(["base-member", "play-member"]);
       expect(member.state.billing.rules.plans.map((item: any) => item.config.provider.rules[0].pricing.unitPrice)).toEqual([12.5, 0]);
       expect(member.state.billing.rules.plans[0].config.provider).not.toHaveProperty("identityTiers");
-      const priceChange = await scan("cabinet");
       sqlite.run("UPDATE pricing_configs SET name='Updated' WHERE shop_id='shop' AND id='play'");
-      expect((await priceChange.confirm({ expectedRevision: priceChange.state.billing.preview.revision })).body.error.code)
+      expect((await member.confirm({ expectedRevision: member.state.billing.preview.revision })).body.error.code)
         .toBe("PRICING_STATE_REVISION_MISMATCH");
       const latest = await scan("cabinet");
       sqlite.run("UPDATE asset_holdings SET expires_at='2000-01-01T00:00:00.000Z' WHERE id='card'");

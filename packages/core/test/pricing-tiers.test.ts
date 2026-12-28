@@ -34,7 +34,6 @@ describe("time plan identity tiers", () => {
       const config = plan([staff, member]);
       const groups = new Set<string>([group]);
       const tierId = selectPricingTierId(config.provider, groups);
-      groups.clear();
       const effective = resolveEffectivePricing(config, tierId);
       expect(effective.provider.identityTiers).toBeUndefined();
       const provider = createPricingProviderFromConfig(effective);
