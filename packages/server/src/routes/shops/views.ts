@@ -677,7 +677,7 @@ export function toBillingChangeView(result: {
   changed: boolean;
   created?: boolean;
   started: readonly { planName: string; pricingTierName?: string; pricingTierId?: string | null }[];
-  stopped: readonly { planName: string; pricingTierName?: string; pricingTierId?: string | null }[];
+  stopped: readonly { planName: string }[];
   kept: readonly { planName: string; pricingTierName?: string; pricingTierId?: string | null }[];
 }): Record<string, unknown> {
   const pricingTiers = [...result.started, ...result.kept].flatMap(item =>

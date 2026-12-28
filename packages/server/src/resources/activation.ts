@@ -226,11 +226,11 @@ export function createResourceBilling(dependencies: {
       if (!planId || await unpriced(input.playerId)) return null;
       const catalog = await dependencies.pricingCatalog(input.playerId);
       const graph = buildPricingRelationGraph(catalog.filter((config) => isStartablePricingKind(config.kind)));
+      const byId = new Map(catalog.map((config) => [config.id, config]));
       // Dependencies first from the graph; the resource's own plan leads on the page.
       const closure = graph.requireClosure(planId).reverse();
       const selections = new Map([...(input.selection?.started ?? []), ...(input.selection?.kept ?? [])]
         .map(item => [item.planId, item.pricingTierId]));
-      const byId = new Map(catalog.map(config => [config.id, config]));
       const caps = input.withCaps && dependencies.capProgress
         ? await dependencies.capProgress({ playerId: input.playerId || null, configs: catalog, planIds: closure, tierIds: selections })
         : undefined;

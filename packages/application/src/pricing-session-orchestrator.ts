@@ -317,7 +317,6 @@ export function createPricingSessionOrchestrator(
         plan,
         byPlan: state.byPlan,
         created: create,
-        starts,
         changed: close.length > 0 || create.length > 0,
         at,
       }),
