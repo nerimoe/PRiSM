@@ -845,9 +845,21 @@ describe("QQ Official Bot Webhook adapter", () => {
     ]);
     expect(staffLabels(undefined)).toEqual([["玩家概览", "查钱包", "游玩记录", "拥有物品"], ["打开后台"]]);
     expect(staffLabels(true, { mode: "broadcast" })).toEqual([["玩家概览", "打开后台"], ["代为退场", "免单结账"]]);
-    expect(staffLabels(undefined, { mode: "broadcast", announcementKey: "checkout.refused" })).toEqual([
+    // A refused checkout offers checking out again beside the waiver, in the shop or not known to be:
+    // the player may have paid staff directly and left.
+    for (const inShop of [true, undefined]) {
+      expect(staffLabels(inShop, { mode: "broadcast", announcementKey: "checkout.refused" })).toEqual([
+        ["玩家概览", "打开后台"],
+        ["代为退场", "免单结账"],
+      ]);
+    }
+    expect(staffLabels(true, { mode: "broadcast", announcementKey: "gift.purchase.refused" })).toEqual([
       ["玩家概览", "打开后台"],
-      ["免单结账", "游玩记录"],
+      ["代为退场", "免单结账"],
+    ]);
+    expect(staffLabels(false, { mode: "broadcast", announcementKey: "gift.purchase.refused" })).toEqual([
+      ["玩家概览", "打开后台"],
+      ["代为入场", "游玩记录"],
     ]);
 
     // Custom aliases and default Chinese names both resolve to the canonical runtime command
@@ -1472,7 +1484,7 @@ describe("QQ Official Bot Webhook adapter", () => {
         },
         announceGroups: groupsOf([
           {
-            events: ["session.started", "checkout.refused"],
+            events: ["session.started", "checkout.refused", "gift.purchase.refused"],
             sources: ["page"],
             to: ["qqbot:GRP_ADMIN", "qqbot:GRP_PLAYER", "qqbot:private:STAFF_OPENID"],
           },
@@ -1644,6 +1656,54 @@ describe("QQ Official Bot Webhook adapter", () => {
     expect(walletBtns.some((b: any) => b.id === "wal_web" && b.action.type === 0)).toBe(true);
     const webBtnRow = walletRows.find((r: any) => r.buttons.some((b: any) => b.id === "wal_web"));
     expect(webBtnRow && webBtnRow.buttons.length <= 2).toBe(true);
+
+    // 4b. A card whose event or command says nothing of where the player is looks it up,
+    // so staff are offered entry while the player is out and checkout once they are in.
+    const labelsOf = (message: { body: any } | undefined): string[][] =>
+      (message?.body.keyboard?.content?.rows ?? []).map((row: any) => row.buttons.map((b: any) => b.render_data.label));
+    const refusedRecharge = async () => {
+      const from = sent.length;
+      await deliverQqOfficialAnnouncements(env, "shop", {
+        key: "gift.purchase.refused",
+        resourceId: "",
+        resourceName: "",
+        player: { playerId: "p-guest", displayName: "路人昵称", identities: [] },
+        via: "page",
+        values: { reason: "不是有效的微信或支付宝成功支付凭证", bill: "⛔ 充值购买被拒绝（未发放）" },
+      });
+      return sent.slice(from).find((m) => m.url.includes("/GRP_ADMIN/"));
+    };
+    const staffSays = async (id: string, content: string) => {
+      const from = sent.length;
+      await sendSigned({ op: 0, id, t: "C2C_MESSAGE_CREATE", d: { id: `MSG_${id}`, content, author: { id: "STAFF_OPENID", user_openid: "STAFF_OPENID" } } });
+      return sent.slice(from).find((m) => m.body?.msg_type === 2);
+    };
+
+    const refusedOut = await refusedRecharge();
+    expect(labelsOf(refusedOut)).toEqual([["玩家概览", "打开后台"], ["代为入场", "游玩记录"]]);
+    expect(refusedOut?.body.markdown.content).not.toContain(encodeURIComponent("/overwrite p-guest "));
+    expect(labelsOf(await staffSays("evt-add-out", "/add p-guest 1"))).toEqual([
+      ["玩家概览", "查钱包", "游玩记录", "拥有物品"],
+      ["代为入场", "打开后台"],
+    ]);
+    // A command refused while acting for a player keeps that player's card.
+    expect(labelsOf(await staffSays("evt-logout-out", "/logout p-guest"))).toEqual([
+      ["玩家概览", "查钱包", "游玩记录", "拥有物品"],
+      ["代为入场", "打开后台"],
+    ]);
+
+    sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,payment_status,pricing_config_ids_json) VALUES ('shop','sess-guest','p-guest',?,'active','unpaid',?)", [
+      new Date(Date.now() - 5 * 60_000).toISOString(),
+      JSON.stringify(["base"]),
+    ]);
+    const refusedIn = await refusedRecharge();
+    expect(labelsOf(refusedIn)).toEqual([["玩家概览", "打开后台"], ["代为退场", "免单结账"]]);
+    expect(refusedIn?.body.markdown.content).toContain(encodeURIComponent("/overwrite p-guest "));
+    expect(labelsOf(await staffSays("evt-add-in", "/add p-guest 1"))).toEqual([
+      ["刷新账单", "查钱包", "游玩记录", "拥有物品"],
+      ["代为退场", "免单结账"],
+      ["代下桌", "打开后台"],
+    ]);
 
     // 5. QqBotOpenApiClient strips URL buttons (type=0) first while preserving callback buttons (type=1).
     const fbCalls: any[] = [];
