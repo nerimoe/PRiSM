@@ -1,19 +1,19 @@
+import { shopReads } from "../../../events/shop-repositories.js";
 import { HA_CONNECTION_PREFIX, HA_CONNECTION_SECRETS } from "../../../resources/capabilities/ha-connections.js";
 import type { LegacyD1Database as D1Database, LegacyD1PreparedStatement as D1PreparedStatement } from "./compat.js";
 import type { LegacyD1Database } from "./compat.js";
 import { registerShopExportRoutes, sourceColumns, importAttemptStatement, shopExportError } from "./shop-data-export.js";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
+import { isShopTimeZone, validatePricingConfig, resolveLocationTimeZone } from "@prism/core";
 import { toPricingConfig, type PricingConfigRow } from "@prism/storage-sql";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { withOperationLease } from "@prism/application";
 import { requireUser } from "../../../middleware/auth.js";
 import { type BillingShop } from "./compat.js";
 import { freeShopStatements } from "../../../resources/billed-sql.js";
 import { ensureDefaultGroupStatement } from "../../../resources/repository.js";
 import { DEFAULT_RESOURCE_GROUP_ID } from "../../../resources/billing.js";
-import { missingFrontDeskStatements } from "../../platform/shops.js";
+import { missingFrontDeskStatements, withShopProfileLease } from "../../platform/shops.js";
 import { notifyBotsChangedAfter } from "../../../durable-objects/shop-hub-client.js";
 import { encryptSecret, sha256 } from "../../../crypto.js";
 import { jsonError } from "../../../http.js";
@@ -22,6 +22,7 @@ import {
   fullHeaderSchema,
   fullTables,
   importColumns,
+  importTarget,
   schemasFor,
   uploadBytes,
   validateRows,
@@ -30,6 +31,8 @@ import {
 } from "./shop-data-v2-format.js";
 import type { DataRow } from "./shop-data-format.js";
 import { restoreTriggerNames, replaceBusinessStatements, configurationConflict } from "./shop-data-replace.js";
+import { assetHistoryTables, retiredTables } from "./shop-data-format.js";
+import { assetHistoryEventStatements } from "@prism/storage-sql";
 import type { AppBindings } from "./compat.js";
 
 type C = Context<AppBindings, any, any>;
@@ -157,7 +160,7 @@ async function stage(
     for (const row of input.rows)
       for (const key of ["hinata_url", "hinata_password", "ha_binding_json"])
         if (row[key]) row[key] = await seal(row[key]);
-  if (table === "device_capabilities")
+  if (table === "device_capabilities" || table === "shop_bots")
     for (const row of input.rows) {
       const secrets = JSON.parse(String(row.secret_json)) as Record<string, unknown>;
       for (const [name, value] of Object.entries(secrets))
@@ -167,6 +170,13 @@ async function stage(
     }
   if (table === "app_settings")
     for (const row of input.rows) {
+      if (row.key === "store.profile") {
+        const profile = JSON.parse(String(row.value_json));
+        if (profile?.manualTimeZone !== undefined &&
+            (typeof profile.manualTimeZone !== "boolean" || (profile.manualTimeZone && !isShopTimeZone(profile.timeZone)))) {
+          jsonError(400, "请选择有效的店铺时区", "INVALID_BACKUP");
+        }
+      }
       if (!String(row.key).startsWith(HA_CONNECTION_PREFIX)) continue;
       const connection = JSON.parse(String(row.value_json)) as Record<string, unknown>;
       for (const name of HA_CONNECTION_SECRETS)
@@ -233,6 +243,14 @@ async function previewJob(
   if (partState?.n !== manifest.parts || (manifest.parts && partState.last !== manifest.parts - 1))
     errors.push("备份分片不完整");
   if (header.version === 2 && actual.shop_billing_settings! > 1) errors.push("计费设置记录重复");
+  // A configuration copy merges identity groups by id, and a shop cannot have two with one name.
+  if (header.scope === "configuration" && actual.identity_groups) {
+    const taken = await (c.env.DB as LegacyD1Database).prepare(
+      `SELECT g.name FROM shop_data_rows r JOIN identity_groups g ON g.shop_id=? AND g.name=json_extract(r.payload_json,'$.name')
+       AND g.id!=json_extract(r.payload_json,'$.id') WHERE r.job_id=? AND r.table_name='identity_groups' LIMIT 5`,
+    ).bind(shop.id, job.id).all<{ name: string }>();
+    for (const row of taken.results) errors.push(`目标店铺已有同名身份组「${row.name}」，请先改名或删除后再导入`);
+  }
   // Indexed staged keys validate relationships without loading the backup into Worker memory.
   const checks: string[] = [],
     messages: string[] = [];
@@ -358,7 +376,7 @@ async function previewJob(
       json_extract(json_extract(payload_json,'$.value_json'),'$.coinCooldownMs') AS cooldown,
       json_extract(json_extract(payload_json,'$.value_json'),'$.defaultPresentId') AS present
       FROM shop_data_rows WHERE job_id=? AND table_name='app_settings'
-      AND json_extract(payload_json,'$.key') IN ('cashier.settings','venue.operations','player.registration')`,
+      AND json_extract(payload_json,'$.key') IN ('cashier.settings','venue.operations','player.registration','player.privacy')`,
       )
         .bind(job.id)
         .all<DataRow>()
@@ -379,6 +397,9 @@ async function previewJob(
       cashierEnabled: !!settingRows.find((r) => r.key === "cashier.settings")?.enabled,
       coinCooldownMs: settingRows.find((r) => r.key === "venue.operations")?.cooldown ?? 60000,
       defaultPresentId: settingRows.find((r) => r.key === "player.registration")?.present ?? null,
+      ...(settings.privacyModeEnabled === undefined
+        ? {}
+        : { privacyModeEnabled: !!settingRows.find((r) => r.key === "player.privacy")?.enabled }),
     };
     if (
       Object.entries(expected).some(
@@ -520,7 +541,7 @@ function v2DeviceStatements(db: D1Database, shopId: string, jobId: string, merge
     capability("coin", `json_object('method','key','keyId','coin','cap',NULL,'afterSwipe',json('false'))`, "'{}'",
       `COALESCE(${machine("hinata_url")},'')!='' AND COALESCE(${machine("coin_key")},0)>0`),
     capability("door", `json_object('lockId',${machine("ttlock_lock_id")})`, "'{}'", `${machine("ttlock_lock_id")} IS NOT NULL`),
-    capability("mahjong", machine("mahjong_config_json"), "'{}'", `json_valid(${machine("mahjong_config_json")})`),
+    capability("table", machine("mahjong_config_json"), "'{}'", `json_valid(${machine("mahjong_config_json")})`),
   ];
   const history = [
     // A historic pending stays pending: billing has always counted it as use.
@@ -538,13 +559,13 @@ function v2DeviceStatements(db: D1Database, shopId: string, jobId: string, merge
        FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='device_commands'`,
     ).bind(shopId, jobId),
     db.prepare(
-      `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
+      `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
        SELECT o.shop_id,o.id||'.request',o.device_id,o.capability,'request',o.action,o.id,o.parent_id,'platform',o.player_id,o.staff_id,o.payload_json,o.requested_at
        FROM device_operations o JOIN shop_data_rows r ON r.job_id=? AND r.table_name='device_commands' AND ${command("id")}=o.id
        WHERE o.shop_id=?`,
     ).bind(jobId, shopId),
     db.prepare(
-      `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
+      `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at)
        SELECT o.shop_id,o.id||'.result',o.device_id,o.capability,'result',o.action,o.id,o.parent_id,'platform',o.player_id,o.staff_id,
          json_object('outcome',CASE WHEN o.status='succeeded' THEN 'ok' ELSE 'failed' END,'message',o.failure),COALESCE(o.settled_at,o.requested_at)
        FROM device_operations o JOIN shop_data_rows r ON r.job_id=? AND r.table_name='device_commands' AND ${command("id")}=o.id
@@ -560,25 +581,15 @@ function v2DeviceStatements(db: D1Database, shopId: string, jobId: string, merge
   return { capabilities, history };
 }
 
-/**
- * A partial import replaced the shop's plans but kept its resource groups and
- * resources, so their plan references may point at plans that are gone: those
- * become free. The file's own plan, if it names one, bills the default group,
- * as the shop it came from billed every visit by it.
- */
-function partialPricingStatements(db: D1Database, shopId: string, planId: string | null) {
-  const gone = (column: string) =>
-    `${column} IS NOT NULL AND ${column} NOT IN (SELECT id FROM pricing_configs WHERE shop_id=?)`;
-  return [
-    db.prepare(`UPDATE resource_groups SET default_pricing_config_id=NULL WHERE shop_id=? AND ${gone("default_pricing_config_id")}`)
-      .bind(shopId, shopId),
-    db.prepare(`UPDATE machines SET pricing_config_override_id=NULL WHERE shop_id=? AND ${gone("pricing_config_override_id")}`)
-      .bind(shopId, shopId),
-    ...(planId
-      ? [db.prepare("UPDATE resource_groups SET default_pricing_config_id=?,updated_at=? WHERE shop_id=? AND id=?")
-          .bind(planId, new Date().toISOString(), shopId, DEFAULT_RESOURCE_GROUP_ID)]
-      : []),
-  ];
+/** The asset history of a file written before v9, read from its staged rows, as events. */
+function assetHistoryStatements(db: D1Database, shopId: string, jobId: string) {
+  const rows = (table: string, columns: string[]) =>
+    `(SELECT ?1 AS shop_id,${columns.map((column) => `json_extract(payload_json,'$.${column}') AS ${column}`).join(",")}
+      FROM shop_data_rows WHERE job_id=?2 AND table_name='${table}')`;
+  return assetHistoryEventStatements(
+    rows("asset_transactions", ["id", "player_id", "kind", "ref_id", "created_at", "metadata_json"]),
+    rows("asset_ledger_entries", ["id", "player_id", "transaction_id", "asset_type", "asset_code", "delta", "reason", "ref_id", "created_at"]),
+  ).map((sql) => db.prepare(sql).bind(shopId, jobId));
 }
 
 async function applyJob(
@@ -648,9 +659,8 @@ async function applyJob(
   if (header.scope === "business" && triggers.length !== restoreTriggerNames.length)
     jsonError(409, "计费数据库结构不完整，无法恢复历史版本", "IMPORT_SCHEMA_MISMATCH");
   statements.push(...triggers.map((t) => db.prepare(`DROP TRIGGER ${t.name}`)));
-  // A partial file replaces business data only; a full one restores the whole shop.
-  const partial = header.partial === true;
-  if (header.scope === "business") statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2 && !partial));
+  if (header.scope === "business")
+    statements.push(...replaceBusinessStatements(db, shop.id, requireUser(c).id, header.version >= 2, header.version));
   // Machines have global IDs. The preflight stores collision mappings in D1, not Worker memory.
   if (rowsCount.machines) {
     const cols = sourceColumns("machines"),
@@ -681,10 +691,18 @@ async function applyJob(
   if (v2Devices) statements.push(...v2Devices.capabilities);
   for (const table of tables) {
     if (table === "machines" || table === "account_links" || !rowsCount[table]) continue;
+    // Not stored as they are: they become events or columns on player_checkouts below.
+    if ((assetHistoryTables as readonly string[]).includes(table)) continue;
+    if (table === "cashier_payments" || table === "checkout_report_states") continue;
     // v2 history tables are converted with the machines above; their devices must exist first.
     if (table === "device_commands" || table === "device_states" || table === "machine_connections") continue;
+    const targetTable = importTarget(table);
     const cols = importColumns(table, header.version),
       expressions = cols.map((col) => `json_extract(payload_json,'$.${col}')`);
+    if (table === "redeem_records") {
+      cols.push("claimed_at");
+      expressions.push("json_extract(payload_json,'$.redeemed_at')");
+    }
     let filter = "";
     if (table === "player_identities") filter = " AND json_extract(payload_json,'$.provider')!='web-account'";
     if (table === "staff_users")
@@ -693,22 +711,45 @@ async function applyJob(
     if (table === "app_settings")
       filter += " AND json_extract(payload_json,'$.key')!='backup.importedAccounts'";
     const deviceCol =
-      table === "mahjong_seats"
+      targetTable === "table_seats"
         ? "machine_id"
-        : table === "device_capabilities" || table === "device_operations" || table === "device_events" || table === "device_state"
+        : table === "device_capabilities" || table === "device_operations" || targetTable === "shop_events" || table === "device_state"
           ? "device_id"
-          : null;
+          : table === "resource_shop_stock"
+            ? "resource_id"
+            : null;
     // The resource an event came through (a bot) is renumbered like the device it happened on.
-    for (const col of [deviceCol, ...(table === "device_events" ? ["via_resource_id"] : [])])
+    for (const col of [deviceCol, ...(targetTable === "shop_events" ? ["via_resource_id"] : [])])
       if (col && cols.includes(col))
         expressions[cols.indexOf(col)] =
           `COALESCE((SELECT id FROM shop_data_device_ids d WHERE d.job_id=shop_data_rows.job_id
       AND d.source_id=json_extract(payload_json,'$.${col}')),json_extract(payload_json,'$.${col}'))`;
     if (table === "sessions")
       expressions[cols.indexOf("metadata_json")] =
-        `CASE WHEN EXISTS(SELECT 1 FROM shop_data_device_ids d WHERE d.job_id=shop_data_rows.job_id AND d.source_id=json_extract(json_extract(payload_json,'$.metadata_json'),'$.mahjongDeviceId'))
-      THEN json_set(json_extract(payload_json,'$.metadata_json'),'$.mahjongDeviceId',(SELECT id FROM shop_data_device_ids d WHERE d.job_id=shop_data_rows.job_id AND d.source_id=json_extract(json_extract(payload_json,'$.metadata_json'),'$.mahjongDeviceId')))
-      ELSE json_extract(payload_json,'$.metadata_json') END`;
+        `CASE
+          WHEN json_type(json_extract(payload_json,'$.metadata_json'),'$.tableDeviceId') IS NOT NULL
+            THEN json_set(json_extract(payload_json,'$.metadata_json'),'$.tableDeviceId',
+              COALESCE((SELECT id FROM shop_data_device_ids d WHERE d.job_id=shop_data_rows.job_id AND d.source_id=json_extract(json_extract(payload_json,'$.metadata_json'),'$.tableDeviceId')),
+                json_extract(json_extract(payload_json,'$.metadata_json'),'$.tableDeviceId')))
+          WHEN json_type(json_extract(payload_json,'$.metadata_json'),'$.mahjongDeviceId') IS NOT NULL
+            THEN json_remove(json_set(json_extract(payload_json,'$.metadata_json'),'$.tableDeviceId',
+              COALESCE((SELECT id FROM shop_data_device_ids d WHERE d.job_id=shop_data_rows.job_id AND d.source_id=json_extract(json_extract(payload_json,'$.metadata_json'),'$.mahjongDeviceId')),
+                json_extract(json_extract(payload_json,'$.metadata_json'),'$.mahjongDeviceId'))),
+              '$.mahjongDeviceId')
+          ELSE json_extract(payload_json,'$.metadata_json')
+        END`;
+    if (
+      (table === "device_capabilities" || table === "device_operations" || targetTable === "shop_events" || table === "device_state") &&
+      cols.includes("capability")
+    )
+      expressions[cols.indexOf("capability")] =
+        `CASE WHEN json_extract(payload_json,'$.capability')='mahjong' THEN 'table' ELSE json_extract(payload_json,'$.capability') END`;
+    if (table === "device_operations" && cols.includes("action"))
+      expressions[cols.indexOf("action")] =
+        `CASE WHEN json_extract(payload_json,'$.action') LIKE 'mahjong.%' THEN 'table.'||substr(json_extract(payload_json,'$.action'),9) ELSE json_extract(payload_json,'$.action') END`;
+    if (targetTable === "shop_events" && cols.includes("name"))
+      expressions[cols.indexOf("name")] =
+        `CASE WHEN json_extract(payload_json,'$.name') LIKE 'mahjong.%' THEN 'table.'||substr(json_extract(payload_json,'$.name'),9) ELSE json_extract(payload_json,'$.name') END`;
     if (table === "device_capabilities") {
       // A relay channel names a Durable Object shared by every shop. Keep it for
       // a restore, but never adopt one another shop's device already uses.
@@ -722,35 +763,101 @@ async function applyJob(
         `CASE WHEN EXISTS(SELECT 1 FROM device_capabilities x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))
         THEN NULL ELSE json_extract(payload_json,'$.credential_hash') END`;
     }
+    if (table === "shop_nodes") {
+      // A node's channel and token are platform-wide too. A restore keeps both, so deployed
+      // machines stay connected; a copy beside the source shop gets its own channel and no token.
+      expressions[cols.indexOf("channel")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.channel=json_extract(payload_json,'$.channel'))
+          OR EXISTS(SELECT 1 FROM device_capabilities x WHERE x.shop_id!=? AND json_extract(x.config_json,'$.channel')=json_extract(payload_json,'$.channel'))
+        THEN CASE json_extract(payload_json,'$.kind') WHEN 'launcher' THEN 'ln_' WHEN 'iot' THEN 'iot_' WHEN 'agent' THEN 'ag_' ELSE 'm_' END||lower(hex(randomblob(16)))
+        ELSE json_extract(payload_json,'$.channel') END`;
+      expressions[cols.indexOf("credential_hash")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_nodes x WHERE x.shop_id!=? AND x.credential_hash=json_extract(payload_json,'$.credential_hash'))
+        THEN NULL ELSE json_extract(payload_json,'$.credential_hash') END`;
+    }
+    if (table === "shop_bots") {
+      // `public_id` is globally unique (used as the webhook path segment). Keep it when restoring into an
+      // empty/isolated database, and mint a fresh one if another shop in the same DB already owns it.
+      expressions[cols.indexOf("public_id")] =
+        `CASE WHEN EXISTS(SELECT 1 FROM shop_bots x WHERE x.shop_id!=? AND x.public_id=json_extract(payload_json,'$.public_id'))
+        THEN lower(hex(randomblob(12)))
+        ELSE json_extract(payload_json,'$.public_id') END`;
+    }
     // The relay link of a restored device is whatever it is now, not what it was.
     if (table === "device_state")
       expressions[cols.indexOf("value_json")] =
         `CASE WHEN json_extract(payload_json,'$.key')='link' THEN '"offline"' ELSE json_extract(payload_json,'$.value_json') END`;
-    let conflict = header.scope === "configuration" ? configurationConflict(table) : "";
+    let conflict = header.scope === "configuration" ? configurationConflict(targetTable) : "";
     if (table === "app_settings")
       conflict =
         " ON CONFLICT(shop_id,key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at";
     if (table === "shop_billing_settings")
       conflict =
         " ON CONFLICT(shop_id) DO UPDATE SET " + cols.map((col) => `${col}=excluded.${col}`).join(",");
-    const params: (string | number)[] = table === "device_capabilities" ? [shop.id, shop.id, shop.id, job.id, table] : [shop.id, job.id, table];
+    // The inserted row's shop, then one for each other-shop check in the expressions above.
+    const otherShopChecks =
+      table === "device_capabilities" ? 2 : table === "shop_nodes" ? 3 : table === "shop_bots" ? 1 : 0;
+    const params: (string | number)[] = [shop.id, ...Array<string>(otherShopChecks).fill(shop.id), job.id, table];
     if (table === "staff_users") params.push(shop.id);
     statements.push(
       db
         .prepare(
-          `INSERT INTO ${table}(shop_id,${cols.join(",")}) SELECT ?,${expressions.join(",")}
+          `INSERT INTO ${targetTable}(shop_id,${cols.join(",")}) SELECT ?,${expressions.join(",")}
       FROM shop_data_rows WHERE job_id=? AND table_name=?${filter}${conflict}`,
         )
         .bind(...params),
     );
   }
   if (v2Devices) statements.push(...v2Devices.history);
-  // A mahjong table's size used to live in its capability; it is the resource's capacity now.
+  // v1-v11 files keep cashier payments and checkout report archive flags in separate tables.
+  if (rowsCount.cashier_payments) {
+    statements.push(db.prepare(
+      `UPDATE player_checkouts SET
+         cashier_staff_id = (SELECT json_extract(r.payload_json,'$.staff_id') FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id),
+         cashier_method = (SELECT json_extract(r.payload_json,'$.method') FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id),
+         cashier_collected_at = (SELECT json_extract(r.payload_json,'$.collected_at') FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id)
+       WHERE shop_id=? AND EXISTS (SELECT 1 FROM shop_data_rows r WHERE r.job_id=? AND r.table_name='cashier_payments' AND json_extract(r.payload_json,'$.checkout_id')=player_checkouts.id)`,
+    ).bind(job.id, job.id, job.id, shop.id, job.id));
+  }
+  if (rowsCount.checkout_report_states) {
+    statements.push(db.prepare(
+      `INSERT OR IGNORE INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at)
+       SELECT ?, 'checkout-archive:' || json_extract(r.payload_json,'$.checkout_id'), NULL, 'shop', 'signal',
+         CASE WHEN json_extract(r.payload_json,'$.archived') = 1 THEN 'checkout.archived' ELSE 'checkout.restored' END,
+         'staff', c.player_id, json_extract(r.payload_json,'$.updated_by'),
+         json_object('checkoutId', json_extract(r.payload_json,'$.checkout_id')),
+         json_extract(r.payload_json,'$.updated_at')
+       FROM shop_data_rows r
+       JOIN player_checkouts c ON c.shop_id=? AND c.id=json_extract(r.payload_json,'$.checkout_id')
+       WHERE r.job_id=? AND r.table_name='checkout_report_states'`,
+    ).bind(shop.id, shop.id, job.id));
+  }
+  // An embedded HINATA IO repeats its node's channel, which a copy may just have renamed.
+  if (rowsCount.shop_nodes) {
+    const nodeOf = `FROM shop_nodes n WHERE n.shop_id=device_capabilities.shop_id
+      AND n.id=json_extract(device_capabilities.config_json,'$.nodeId')`;
+    statements.push(db.prepare(
+      `UPDATE device_capabilities SET config_json=json_set(config_json,'$.channel',(SELECT n.channel ${nodeOf}))
+       WHERE shop_id=? AND capability='hinata_io' AND json_extract(config_json,'$.channel') IS NOT NULL AND EXISTS(SELECT 1 ${nodeOf})`,
+    ).bind(shop.id));
+  }
+  // A price change records which plan each resource and table uses, keyed by device id.
+  if (rowsCount.pricing_changes) {
+    const renamed = await db.prepare("SELECT source_id,id FROM shop_data_device_ids WHERE job_id=? AND source_id!=id")
+      .bind(job.id)
+      .all<{ source_id: string; id: string }>();
+    for (const device of renamed.results)
+      statements.push(db.prepare(
+        `UPDATE pricing_changes SET bindings_json=replace(bindings_json,?1,?2),target_json=replace(target_json,?1,?2),
+         notes_json=replace(notes_json,?1,?2) WHERE shop_id=?3`,
+      ).bind(JSON.stringify(device.source_id), JSON.stringify(device.id), shop.id));
+  }
+  // A table's size used to live in its capability; it is the resource's capacity now.
   statements.push(db.prepare(
     `UPDATE machines SET capacity=(SELECT json_extract(c.config_json,'$.capacity') FROM device_capabilities c
-       WHERE c.shop_id=machines.shop_id AND c.device_id=machines.id AND c.capability='mahjong')
+       WHERE c.shop_id=machines.shop_id AND c.device_id=machines.id AND c.capability='table')
      WHERE shop_id=? AND EXISTS(SELECT 1 FROM device_capabilities c WHERE c.shop_id=machines.shop_id AND c.device_id=machines.id
-       AND c.capability='mahjong' AND json_type(c.config_json,'$.capacity')='integer')`,
+       AND c.capability='table' AND json_type(c.config_json,'$.capacity')='integer')`,
   ).bind(shop.id));
   const profile = header.shopProfile;
   const timeZone = profile ? resolveLocationTimeZone(profile.latitude, profile.longitude) : shop.time_zone;
@@ -771,11 +878,15 @@ async function applyJob(
           shop.id,
         ),
     );
-  if (!partial) statements.push(
+  statements.push(
     db
       .prepare(
         `INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES (?,'store.profile',?,?)
-    ON CONFLICT(shop_id,key) DO UPDATE SET value_json=json_set(app_settings.value_json,'$.name',json_extract(excluded.value_json,'$.name'),'$.timeZone',json_extract(excluded.value_json,'$.timeZone')),updated_at=excluded.updated_at`,
+    ON CONFLICT(shop_id,key) DO UPDATE SET value_json=json_set(app_settings.value_json,
+      '$.name',json_extract(excluded.value_json,'$.name'),
+      '$.timeZone',CASE WHEN json_extract(app_settings.value_json,'$.manualTimeZone')=1
+        THEN json_extract(app_settings.value_json,'$.timeZone') ELSE json_extract(excluded.value_json,'$.timeZone') END),
+      updated_at=excluded.updated_at`,
       )
       .bind(shop.id, JSON.stringify({ name: profile?.name ?? shop.name, timeZone }), now),
   );
@@ -803,6 +914,7 @@ async function applyJob(
       ["cashier.settings", { enabled: s.cashierEnabled }],
       ["venue.operations", { timeZone: "UTC", coinCooldownMs: s.coinCooldownMs }],
       ["player.registration", { defaultPresentId: s.defaultPresentId }],
+      ["player.privacy", { enabled: !!s.privacyModeEnabled }],
     ] as const)
       statements.push(
         db
@@ -816,7 +928,8 @@ async function applyJob(
   // The default group: stored by newer files, otherwise made here with the plan
   // older files kept as the shop's default plan.
   statements.push(ensureDefaultGroupStatement(db, shop.id, header.settings.entryPricingIds?.[0] ?? null));
-  if (partial) statements.push(...partialPricingStatements(db, shop.id, header.settings.entryPricingIds?.[0] ?? null));
+  // After the file's own events, so that neither displaces the other.
+  if (assetHistoryTables.some((table) => rowsCount[table])) statements.push(...assetHistoryStatements(db, shop.id, job.id));
   statements.push(...missingFrontDeskStatements(db, shop.id));
   if (header.settings.billingEnabled === false) statements.push(...freeShopStatements(db, shop.id));
   if (rowsCount.account_links) {
@@ -883,7 +996,7 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
         ).bind(id, shop.id, requireUser(c).id, JSON.stringify(header), new Date().toISOString(), expiry()),
       ]);
     } catch (error) { shopExportError(error); }
-    return c.json({ jobId: id, tables: fullTables(header) });
+    return c.json({ jobId: id, tables: fullTables(header), ignoredTables: retiredTables });
   });
   app.post(base + "/imports/:jobId/parts", async (c) => {
     const { job, header } = await getJob(c, "import");
@@ -916,7 +1029,7 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
       z.object({ fingerprint: z.string(), operationId: z.string().uuid(), overwrite: z.boolean().optional().default(false) }).strict(),
       await body(c),
     );
-    const repos = createD1Repositories({
+    const repos = shopReads({
       db: c.env.DB,
       shopId: shop.id,
       id: crypto.randomUUID,
@@ -924,7 +1037,9 @@ export function registerShopDataJobRoutes(app: Hono<AppBindings>) {
     });
     return withOperationLease(
       { repository: repos.operationLocks, scope: "shop.cashier", resourceId: shop.id, now: () => new Date() },
-      async () => c.json(await applyJob(c, shop, job, header, input.fingerprint, input.operationId, input.overwrite ?? false)),
+      () => withShopProfileLease(repos.operationLocks, shop.id, async () =>
+        c.json(await applyJob(c, shop, job, header, input.fingerprint, input.operationId, input.overwrite ?? false)),
+      ),
     );
   });
 }

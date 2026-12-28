@@ -3,24 +3,29 @@ import { z } from "zod";
 import { PrismDomainError } from "@prism/core";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { optionalUser, requireUser } from "../../middleware/auth.js";
+import { optionalUser, requireShopPermission, requireUser } from "../../middleware/auth.js";
 import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import type { ResourceBillingPreview } from "../../resources/activation.js";
 import { toPricingConfigManagementView } from "../shops/views.js";
 import { getShopForMachine, requireShopPlayer } from "./machine-login.js";
 import { publicResource, resolveResourceTicket, type ScannedResource } from "./resource-ticket.js";
+import { recordResourceVisit } from "./resource-visit.js";
+import { accountBindingSql, shopBindingPolicy } from "../../resources/platform-identities.js";
 import { executeResourceAction, actionSchema, resourceClimateState, resourcePowerState } from "./resource-actions.js";
 import { has, hinataConfigOf, loadResource, type Resource } from "../../resources/resource.js";
+import { resolveNodeChannel } from "../../resources/nodes.js";
 import { CARD_CAPTURE_MS } from "../../resources/card-capture.js";
 import { createOccupancy } from "../../resources/occupancy/service.js";
 import { machineRelayNamespace } from "../../gateway/machine-relay-gateway.js";
-import { checkShopLocation } from "../../middleware/geo.js";
+import { checkResourceLocation } from "../../middleware/geo.js";
 import { withReadScope } from "../../read-scope.js";
 import { deviceView, readDeviceState, readLiveState, readShopDeviceStates, type DeviceState } from "../../resources/capabilities/device-state.js";
+import { actionSpec } from "../../resources/capabilities/catalog.js";
 import { assertResourceShop } from "./merchant-resources.js";
 import { errorNotice, requestLocale } from "../../notices.js";
 import { allowedOrigins } from "../../middleware/cors.js";
-import { mahjongState, operateMahjong, previewMahjong } from "./mahjong.js";
+import { tableState, operateTable, previewTable } from "./table.js";
+import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 
 export const resourceSessionRouter=new Hono<AppBindings>();
 export const merchantResourceActionRouter=new Hono<AppBindings>();
@@ -52,7 +57,7 @@ type C=Context<AppBindings,any,any>;
 
 /**
  * What the page needs before it can show anything: whether the player must
- * bind an identity or confirm billing first, mahjong seats, and the device's
+ * bind an identity or confirm billing first, table seats, and the device's
  * stored facts. Every resource with a plan, hardware or not, needs that plan
  * running for the player; `billing` then says what confirming would
  * start, keep and end. Reading this never starts anything. The facts are only
@@ -70,7 +75,7 @@ async function sessionState(c:C,machine:ScannedResource,options:{includePower:bo
   const live=device?await readLiveState(c.env.DB,shop.id,device):null;
   return {
     gate,coinUsed:false,billing,
-    mahjong:gate==="ready"&&bound("mahjong")?await mahjongState(c,machine,undefined,device):null,
+    table:gate==="ready"&&bound("table")?await tableState(c,machine,undefined,device):null,
     power:gate==="ready"&&bound("power")&&options.includePower
       ?await resourcePowerState(c,machine):"unmanaged",
     climate:gate==="ready"&&bound("climate")&&options.includeClimate?await resourceClimateState(c,machine):null,
@@ -103,21 +108,22 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
   // Undefined when the resource's binding cannot be read; `billing.error` says why.
   const planId=await billingRead(()=>resourceBilling.planOf(machine.id));
   const bills=planId!==null;
-  if(bills||bound("door")||bound("mahjong")){
+  if(bills||bound("door")||bound("table")||bound("shop")){
+    const bindingSql=accountBindingSql(shopBindingPolicy(shop));
     const player=await c.env.DB.prepare(
       `SELECT a.player_id AS playerId,p.status,
-       EXISTS(SELECT 1 FROM shop_platform_bindings b WHERE b.shop_id=? AND b.user_id=?) AS identityBound
+       ${bindingSql.sql} AS identityBound
        FROM (SELECT 1) x
-       LEFT JOIN shop_player_accounts a ON a.shop_id=? AND a.user_id=?
+       LEFT JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id=? AND a.user_id=?
        LEFT JOIN players p ON p.shop_id=a.shop_id AND p.id=a.player_id`,
-    ).bind(shop.id,user.id,shop.id,user.id).first<{playerId:string|null;status:string|null;identityBound:number}>();
+    ).bind(...bindingSql.binds(shop.id,user.id),shop.id,user.id).first<{playerId:string|null;status:string|null;identityBound:number}>();
     if(shop.identity_binding_required&&!player?.identityBound)gate="binding";
     else if(!player?.playerId)gate=bills?"entry":"ready";
     else if(player.status!=="active")gate="disabled";
     else if(bills){
       const running=await billingRead(()=>resourceBilling.activeSession({resourceId:machine.id,playerId:player.playerId!}));
       // A seat here is billed for already, by the plan the seat runs on.
-      if(!running&&!await createOccupancy({db:c.env.DB,shopId:shop.id}).holds(machine.id,player.playerId))gate="entry";
+      if(!running&&!await createOccupancy({db:c.env.DB,env:c.env,shopId:shop.id}).holds(machine.id,player.playerId))gate="entry";
     }
     // Only confirming shows what it would start and the resource's pricing: its
     // own plan and every plan that bills with it, as the player's locked release
@@ -125,8 +131,8 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
     if(gate==="entry"&&planId&&!billing){
       const playerId=player?.playerId??""; // Not yet registered here: nothing is running, so everything the plan needs.
       // At a table the preview includes the seat move, and may start the game's plan rather than the waiting one.
-      const preview=await billingRead<ResourceBillingPreview|null>(()=>bound("mahjong")
-        ?previewMahjong(c,machine,playerId)
+      const preview=await billingRead<ResourceBillingPreview|null>(()=>bound("table")
+        ?previewTable(c,machine,playerId)
         :resourceBilling.preview({resourceId:machine.id,playerId}));
       const rules=await billingRead(()=>resourceBilling.rulesOf({resourceId:machine.id,playerId,pricingConfigId:preview?.pricingConfigId,withCaps:true}));
       // `billingRead` set any failure as these ran.
@@ -149,7 +155,9 @@ export async function readGate(c:C,machine:ScannedResource,device:Resource|null)
 }
 
 resourceSessionRouter.get("/session/state", async c=>{
-  const machine=await resolveResourceTicket(c,c.req.query("ticket")??"");
+  const ticket=c.req.query("ticket")??"";
+  const machine=await resolveResourceTicket(c,ticket);
+  await recordResourceVisit(c,machine,ticket);
   return c.json(await withReadScope(()=>sessionState(c,machine,{
     includePower:c.req.query("includePower")!=="0",
     includeClimate:c.req.query("includeClimate")!=="0",
@@ -161,7 +169,9 @@ resourceSessionRouter.get("/session/state", async c=>{
  * the page state, in one request instead of two in sequence.
  */
 resourceSessionRouter.get("/session/bootstrap", async c=>{
-  const machine=await resolveResourceTicket(c,c.req.query("ticket")??"");
+  const ticket=c.req.query("ticket")??"";
+  const machine=await resolveResourceTicket(c,ticket);
+  await recordResourceVisit(c,machine,ticket);
   return c.json({
     machine:await publicResource(c,machine),
     state:optionalUser(c)?await withReadScope(()=>sessionState(c,machine,{includePower:false,includeClimate:false})):null,
@@ -199,15 +209,16 @@ resourceSessionRouter.post("/session/cards/capture",async c=>{
   const body=z.object({ticket:z.string().min(1),location:z.unknown().optional()}).parse(await c.req.json());
   const machine=await resolveResourceTicket(c,body.ticket);
   const shop=await getShopForMachine(c,machine.shop_public_id);
-  checkShopLocation(shop,"machine",body.location);
+  await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body.location });
   const device=await loadResource(c.env.DB,shop.id,machine.id);
   const io=device?hinataConfigOf(device):null;
-  if(!io||io.transport!=="embedded"||!io.channel)jsonError(409,"这台机器不能添加卡片","CARD_CAPTURE_UNSUPPORTED");
+  const target=io&&io.transport==="embedded"?await resolveNodeChannel(c.env.DB,shop.id,io.nodeId,io.channel):null;
+  if(!target||!target.enabled)jsonError(409,"这台机器不能添加卡片","CARD_CAPTURE_UNSUPPORTED");
   const relay=machineRelayNamespace(c.env);
   if(!relay||!c.env.URL_ENCRYPTION_KEY)jsonError(503,"添加卡片服务尚未配置","CARD_CAPTURE_UNAVAILABLE");
   const player=await requireShopPlayer(c,shop);
   const id=crypto.randomUUID(),expiresAt=Date.now()+CARD_CAPTURE_MS;
-  const started=await relay.getByName(io.channel).startCardCapture({id,shopId:shop.id,userId:user.id,playerId:player.id,expiresAt});
+  const started=await relay.getByName(target.channel).startCardCapture({id,shopId:shop.id,userId:user.id,playerId:player.id,expiresAt});
   if(!started.ok)jsonError(409,"机台未在线，请联系店员","DEVICE_UNAVAILABLE");
   return c.json({captureId:id,expiresAt:new Date(expiresAt).toISOString()});
 });
@@ -217,9 +228,10 @@ resourceSessionRouter.get("/session/cards/capture/:id",async c=>{
   const machine=await resolveResourceTicket(c,c.req.query("ticket")??"");
   const device=await loadResource(c.env.DB,machine.shop_id,machine.id);
   const io=device?hinataConfigOf(device):null;
+  const target=io&&io.transport==="embedded"?await resolveNodeChannel(c.env.DB,machine.shop_id,io.nodeId,io.channel):null;
   const relay=machineRelayNamespace(c.env);
-  if(!io?.channel||!relay)return c.json({status:"expired"});
-  return c.json(await relay.getByName(io.channel).cardCaptureResult(c.req.param("id"),user.id));
+  if(!target||!relay)return c.json({status:"expired"});
+  return c.json(await relay.getByName(target.channel).cardCaptureResult(c.req.param("id"),user.id));
 });
 
 resourceSessionRouter.delete("/session/cards/capture/:id",async c=>{
@@ -227,8 +239,9 @@ resourceSessionRouter.delete("/session/cards/capture/:id",async c=>{
   const machine=await resolveResourceTicket(c,c.req.query("ticket")??"");
   const device=await loadResource(c.env.DB,machine.shop_id,machine.id);
   const io=device?hinataConfigOf(device):null;
+  const target=io&&io.transport==="embedded"?await resolveNodeChannel(c.env.DB,machine.shop_id,io.nodeId,io.channel):null;
   const relay=machineRelayNamespace(c.env);
-  if(io?.channel&&relay)await relay.getByName(io.channel).cancelCardCapture(c.req.param("id"),user.id);
+  if(target&&relay)await relay.getByName(target.channel).cancelCardCapture(c.req.param("id"),user.id);
   return c.json({ok:true});
 });
 
@@ -236,33 +249,26 @@ resourceSessionRouter.post("/session/actions",async c=>{
   requireUser(c);
   const body=actionSchema.parse(await c.req.json());
   if(body.action==="power.off")jsonError(403,"关机需要店员权限","FORBIDDEN");
+  if(actionSpec(body.action)?.staffOnly)jsonError(403,"此操作需要店员权限","FORBIDDEN");
   const machine=await resolveResourceTicket(c,body.ticket);
-  if(body.action.startsWith("mahjong."))return operateMahjong(c,machine,body);
+  if(body.action.startsWith("table."))return operateTable(c,machine,body);
   return executeResourceAction(c,machine,body);
 });
 
 async function merchantMachine(c:import("hono").Context<AppBindings, any, any>,write=false):Promise<ScannedResource>{
-  const user=requireUser(c);
+  requireUser(c);
   const id=c.req.param("id");
   if(!id)jsonError(400,"缺少资源编号","INVALID_REQUEST");
   const machine=await c.env.DB.prepare(
     "SELECT m.*,s.public_id AS shop_public_id FROM machines m JOIN shops s ON s.id=m.shop_id WHERE m.id=?",
   ).bind(id).first<ScannedResource>();
   if(!machine)jsonError(404,"没有找到这个资源","DEVICE_NOT_FOUND");
-  if(user.role!=="admin"){
-    const member=await c.env.DB.prepare(
-      "SELECT role FROM shop_members WHERE shop_id=? AND user_id=?",
-    ).bind(machine.shop_id,user.id).first<{role:string}>();
-    if(!member)jsonError(403,"没有店铺管理权限","FORBIDDEN");
-    if(write){
-      const role=await c.env.DB.prepare(
-        `SELECT s.role FROM shop_staff_accounts a JOIN staff_users s
-         ON s.shop_id=a.shop_id AND s.id=a.staff_id
-         WHERE a.shop_id=? AND a.user_id=? AND s.status='active'`,
-      ).bind(machine.shop_id,user.id).first<{role:string}>();
-      if(role?.role==="viewer")jsonError(403,"只读账号不能操作设备","FORBIDDEN");
-    }
-  }
+  await requireShopPermission(
+    c,
+    machine.shop_id,
+    write ? "resources.operate" : "resources.read",
+    write ? "没有控制设备的权限" : "没有查看资源的权限",
+  );
   if(write&&!machine.enabled)jsonError(409,"这个资源已停用","DEVICE_DISABLED");
   return machine;
 }
@@ -324,15 +330,15 @@ merchantResourceActionRouter.get("/machines/:id/state",async c=>{
  * Seats let staff see who is at the table before seating someone else. They are not Home
  * Assistant state, nothing pushes them, and reading them asks Home Assistant nothing.
  */
-merchantResourceActionRouter.get("/machines/:id/mahjong",async c=>{
+merchantResourceActionRouter.get("/machines/:id/table",async c=>{
   const machine=await merchantMachine(c);
-  return c.json({mahjong:await mahjongState(c,machine)});
+  return c.json({table:await tableState(c,machine)});
 });
 
 merchantResourceActionRouter.post("/machines/:id/actions",async c=>{
   const machine=await merchantMachine(c,true);
   const raw=await c.req.json();
   const body=actionSchema.parse({...(raw as object),ticket:`staff:${machine.id}`});
-  if(body.action.startsWith("mahjong."))return operateMahjong(c,machine,body,{staff:true});
+  if(body.action.startsWith("table."))return operateTable(c,machine,body,{staff:true});
   return executeResourceAction(c,machine,body,true);
 });

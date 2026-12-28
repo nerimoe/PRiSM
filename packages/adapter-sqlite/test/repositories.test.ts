@@ -1,17 +1,18 @@
-import { centsOf as moneyFixture, centsOfInteger as integerFixture } from "@prism/core";
+import { centsOf as moneyFixture, centsOfInteger as integerFixture, assetEffect } from "@prism/core";
 import { centsOf, yuanOf } from "@prism/core";
 import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
 import { sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
+import { seedCapHistory, seedCheckout, seedIdentity, seedPlayer, seedPlayerStatus, seedPricingHistory, seedSession, seedSettlement, seedPricingConfig, seedPricingEffect, seedAssetDefinition, seedPresent, seedRedeemCode, seedAppSetting } from "@prism/storage-sql/testing";
 
 function createDb() {
   const db = new Database(":memory:");
   db.run("PRAGMA foreign_keys = ON");
   for (const statement of sqliteSchema) db.run(statement);
   db.run(
-    "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-    ["player-1", "Neri", "active", "2026-06-07T09:00:00.000Z"],
+    "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+    ["player-1", "active", "2026-06-07T09:00:00.000Z"],
   );
   db.run(
     "INSERT INTO asset_definitions (type, code, name, stackable) VALUES (?, ?, ?, ?)",
@@ -115,15 +116,7 @@ describe("createSqliteRepositories", () => {
       status: "active",
     });
     await expect(repositories.system.listApiTokens()).resolves.toHaveLength(1);
-    await repositories.system.revokeApiToken(
-      "api-token-1",
-      new Date("2026-06-07T11:00:00.000Z"),
-    );
-    await expect(
-      repositories.system.findActiveApiTokenByHash("api-token-hash"),
-    ).resolves.toBeNull();
-
-    await repositories.system.setAppSetting("store.profile", {
+    await seedAppSetting(repositories, "store.profile", {
       name: "PRiSM Test",
       timeZone: "Asia/Tokyo",
     });
@@ -142,7 +135,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingEffects.save({
+    await seedPricingEffect(repositories, {
       id: "effect-monthly",
       name: "月卡免时费",
       type: "free",
@@ -157,7 +150,7 @@ describe("createSqliteRepositories", () => {
         applicableSessionLabels: ["music"],
       },
     });
-    await repositories.assetDefinitions.save({
+    await seedAssetDefinition(repositories, {
       type: "pass",
       code: "pass.monthly",
       name: "Monthly pass",
@@ -170,7 +163,7 @@ describe("createSqliteRepositories", () => {
         settlementEffect: "time.free",
       },
     });
-    await repositories.assetDefinitions.save({
+    await seedAssetDefinition(repositories, {
       type: "title",
       code: "title.special",
       name: "Special title",
@@ -278,7 +271,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-1",
       kind: "time.priority",
       name: "Default time pricing",
@@ -308,7 +301,7 @@ describe("createSqliteRepositories", () => {
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
       updatedAt: new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-2",
       kind: "time.priority",
       name: "Disabled special",
@@ -337,7 +330,7 @@ describe("createSqliteRepositories", () => {
       createdAt: new Date("2026-06-07T09:00:00.000Z"),
       updatedAt: new Date("2026-06-07T11:00:00.000Z"),
     });
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-3",
       kind: "time.priority",
       name: "Archived but enabled",
@@ -366,7 +359,7 @@ describe("createSqliteRepositories", () => {
       createdAt: new Date("2026-06-07T08:00:00.000Z"),
       updatedAt: new Date("2026-06-07T12:00:00.000Z"),
     });
-    await repositories.pricingConfigs.save({
+    await seedPricingConfig(repositories, {
       id: "pricing-4",
       kind: "charge.fixed",
       name: "Entry ticket",
@@ -489,8 +482,8 @@ describe("createSqliteRepositories", () => {
   it("persists pricing history entries and sums them by player and rule anchor", async () => {
     const db = createDb();
     db.run(
-      "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-      ["player-2", "Rin", "active", "2026-06-07T09:00:00.000Z"],
+      "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+      ["player-2", "active", "2026-06-07T09:00:00.000Z"],
     );
     const repositories = createSqliteRepositories({
       db,
@@ -498,7 +491,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingHistory.appendEntries([
+    await seedPricingHistory(repositories, [
       {
         id: "history-1",
         playerId: "player-1",
@@ -567,7 +560,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.pricingCapHistory.appendEntries([
+    await seedCapHistory(repositories, [
       {
         id: "cap-history-1",
         playerId: "player-1",
@@ -608,175 +601,6 @@ describe("createSqliteRepositories", () => {
     });
   });
 
-  it("persists store-managed business items for plugin-backed non-time products", async () => {
-    const repositories = createSqliteRepositories({
-      db: createDb(),
-      id: () => "unused",
-      now: () => new Date("2026-06-07T10:00:00.000Z"),
-    });
-
-    await repositories.businessItems.save({
-      id: "business-item-1",
-      kind: "event.entry",
-      name: "周末挑战赛报名",
-      status: "active",
-      price: moneyFixture(1200),
-      assetType: "ticket",
-      assetCode: "event.weekend",
-      activeAt: new Date("2026-06-08T01:00:00.000Z"),
-      expiresAt: new Date("2026-06-09T01:00:00.000Z"),
-      metadata: {
-        capacity: 24,
-        channel: "店内现场",
-      },
-      createdAt: new Date("2026-06-07T10:00:00.000Z"),
-      updatedAt: new Date("2026-06-07T10:00:00.000Z"),
-    });
-    await repositories.businessItems.save({
-      id: "business-item-2",
-      kind: "room.package",
-      name: "夜间包场",
-      status: "archived",
-      price: moneyFixture(6000),
-      assetType: null,
-      assetCode: null,
-      activeAt: null,
-      expiresAt: null,
-      metadata: null,
-      createdAt: new Date("2026-06-06T10:00:00.000Z"),
-      updatedAt: new Date("2026-06-07T11:00:00.000Z"),
-    });
-
-    await expect(
-      repositories.businessItems.findById("business-item-1"),
-    ).resolves.toEqual({
-      id: "business-item-1",
-      kind: "event.entry",
-      name: "周末挑战赛报名",
-      status: "active",
-      price: moneyFixture(1200),
-      assetType: "ticket",
-      assetCode: "event.weekend",
-      activeAt: new Date("2026-06-08T01:00:00.000Z"),
-      expiresAt: new Date("2026-06-09T01:00:00.000Z"),
-      metadata: {
-        capacity: 24,
-        channel: "店内现场",
-      },
-      createdAt: new Date("2026-06-07T10:00:00.000Z"),
-      updatedAt: new Date("2026-06-07T10:00:00.000Z"),
-    });
-    await expect(repositories.businessItems.listAll()).resolves.toEqual([
-      {
-        id: "business-item-1",
-        kind: "event.entry",
-        name: "周末挑战赛报名",
-        status: "active",
-        price: moneyFixture(1200),
-        assetType: "ticket",
-        assetCode: "event.weekend",
-        activeAt: new Date("2026-06-08T01:00:00.000Z"),
-        expiresAt: new Date("2026-06-09T01:00:00.000Z"),
-        metadata: {
-          capacity: 24,
-          channel: "店内现场",
-        },
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        updatedAt: new Date("2026-06-07T10:00:00.000Z"),
-      },
-      {
-        id: "business-item-2",
-        kind: "room.package",
-        name: "夜间包场",
-        status: "archived",
-        price: moneyFixture(6000),
-        assetType: null,
-        assetCode: null,
-        activeAt: null,
-        expiresAt: null,
-        metadata: null,
-        createdAt: new Date("2026-06-06T10:00:00.000Z"),
-        updatedAt: new Date("2026-06-07T11:00:00.000Z"),
-      },
-    ]);
-  });
-
-  it("persists business item orders and counts open capacity", async () => {
-    const repositories = createSqliteRepositories({
-      db: createDb(),
-      id: () => "unused",
-      now: () => new Date("2026-06-07T10:00:00.000Z"),
-    });
-    await repositories.sessions.save({
-      id: "session-1",
-      playerId: "player-1",
-      startedAt: new Date("2026-06-07T10:00:00.000Z"),
-      status: "active",
-    });
-    await repositories.businessItems.save({
-      id: "business-item-1",
-      kind: "event.entry",
-      name: "周末挑战赛报名",
-      status: "active",
-      price: moneyFixture(1200),
-      assetType: "ticket",
-      assetCode: "event.weekend",
-      activeAt: null,
-      expiresAt: null,
-      metadata: { capacity: 1 },
-      createdAt: new Date("2026-06-07T10:00:00.000Z"),
-      updatedAt: new Date("2026-06-07T10:00:00.000Z"),
-    });
-
-    await repositories.businessItemOrders.save({
-      id: "order-1",
-      businessItemId: "business-item-1",
-      businessItemKind: "event.entry",
-      businessItemName: "周末挑战赛报名",
-      playerId: "player-1",
-      sessionId: "session-1",
-      status: "paid",
-      price: moneyFixture(1200),
-      assetType: "ticket",
-      assetCode: "event.weekend",
-      metadata: { note: "onsite" },
-      createdAt: new Date("2026-06-07T10:30:00.000Z"),
-      updatedAt: new Date("2026-06-07T10:30:00.000Z"),
-      fulfilledAt: null,
-      cancelledAt: null,
-    });
-
-    await expect(
-      repositories.businessItemOrders.findById("order-1"),
-    ).resolves.toMatchObject({
-      id: "order-1",
-      businessItemId: "business-item-1",
-      playerId: "player-1",
-      status: "paid",
-      metadata: { note: "onsite" },
-    });
-    await expect(
-      repositories.businessItemOrders.listByPlayerId("player-1"),
-    ).resolves.toHaveLength(1);
-    await expect(
-      repositories.businessItemOrders.listAll(),
-    ).resolves.toHaveLength(1);
-    await expect(
-      repositories.businessItemOrders.countOpenByItemId("business-item-1"),
-    ).resolves.toBe(1);
-
-    const order = await repositories.businessItemOrders.findById("order-1");
-    await repositories.businessItemOrders.save({
-      ...order!,
-      status: "cancelled",
-      updatedAt: new Date("2026-06-07T10:40:00.000Z"),
-      cancelledAt: new Date("2026-06-07T10:40:00.000Z"),
-    });
-    await expect(
-      repositories.businessItemOrders.countOpenByItemId("business-item-1"),
-    ).resolves.toBe(0);
-  });
-
   it("persists players and updates player status", async () => {
     const repositories = createSqliteRepositories({
       db: createDb(),
@@ -784,30 +608,30 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.players.save({
+    await seedPlayer(repositories, {
       id: "player-2",
       displayName: "Guest",
       status: "active",
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.players.updateStatus("player-2", "disabled");
+    await seedPlayerStatus(repositories, "player-2", "disabled");
 
     await expect(repositories.players.findById("player-2")).resolves.toEqual({
       id: "player-2",
-      displayName: "Guest",
+      displayName: "player-2",
       status: "disabled",
       createdAt: new Date("2026-06-07T10:00:00.000Z"),
     });
     await expect(repositories.players.listPlayers()).resolves.toEqual([
       {
         id: "player-2",
-        displayName: "Guest",
+        displayName: "player-2",
         status: "disabled",
         createdAt: new Date("2026-06-07T10:00:00.000Z"),
       },
       {
         id: "player-1",
-        displayName: "Neri",
+        displayName: "player-1",
         status: "active",
         createdAt: new Date("2026-06-07T09:00:00.000Z"),
       },
@@ -821,13 +645,13 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.playerIdentities.save({
+    await seedIdentity(repositories, {
       playerId: "player-1",
       provider: "qq",
       subject: "10001",
       createdAt: new Date("2026-06-07T10:01:00.000Z"),
     });
-    await repositories.playerIdentities.save({
+    await seedIdentity(repositories, {
       playerId: "player-1",
       provider: "aime",
       subject: "card-1",
@@ -838,7 +662,7 @@ describe("createSqliteRepositories", () => {
       repositories.playerIdentities.findPlayerByIdentity("qq", "10001"),
     ).resolves.toEqual({
       id: "player-1",
-      displayName: "Neri",
+      displayName: "player-1",
       status: "active",
       createdAt: new Date("2026-06-07T09:00:00.000Z"),
     });
@@ -870,7 +694,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -896,7 +720,7 @@ describe("createSqliteRepositories", () => {
     ]);
   });
 
-  it("commits changed asset holdings, transaction, and ledger entries together", async () => {
+  it("commits an event and the holdings its effects move together", async () => {
     let nextId = 0;
     const repositories = createSqliteRepositories({
       db: createDb(),
@@ -904,16 +728,8 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.assets.commitAssetTransaction({
-      transaction: {
-        id: "asset-tx-1",
-        playerId: "player-1",
-        kind: "gift.redeem",
-        refId: "code-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: null,
-      },
-      holdingChanges: {
+    await repositories.events.commit({ id: "asset-tx-1", name: "gift.redeem", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} },
+      [assetEffect({
         upserts: [{
           id: "holding-1",
           assetType: "currency",
@@ -921,15 +737,13 @@ describe("createSqliteRepositories", () => {
           quantity: centsOf(100),
         }],
         deleteIds: [],
-      },
-      assetLedgerEntries: [{
+      }, [{
         assetType: "currency",
         assetCode: "currency.paid",
         delta: centsOf(100),
         reason: "gift.redeem",
         refId: "code-1",
-      }],
-    });
+      }])]);
 
     await expect(
       repositories.assets.listAssetHoldings("player-1"),
@@ -943,18 +757,16 @@ describe("createSqliteRepositories", () => {
         expiresAt: null,
       },
     ]);
-    await expect(
-      repositories.assets.listLedgerEntriesByPlayerId("player-1"),
-    ).resolves.toEqual([
-      {
-        assetType: "currency",
-        assetCode: "currency.paid",
-        delta: centsOf(100),
-        reason: "gift.redeem",
-        refId: "code-1",
-        transactionId: "asset-tx-1",
-      },
+    // The event keeps what changed; what the changes are about is the event itself.
+    expect((await repositories.deviceEvents.listShopEvents!({ playerId: "player-1", limit: 10 })).map(({ id, name, effects }) => ({ id, name, effects }))).toEqual([
+      { id: "asset-tx-1", name: "gift.redeem", effects: [{ kind: "asset", assetType: "currency", assetCode: "currency.paid", delta: centsOf(100), reason: "gift.redeem" }] },
     ]);
+    // The same happening is committed once: a second commit changes nothing.
+    await expect(repositories.events.commit(
+      { id: "asset-tx-1", name: "gift.redeem", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} },
+      [assetEffect({ upserts: [], deleteIds: ["holding-1"] }, [])],
+    )).rejects.toThrow();
+    await expect(repositories.assets.listAssetHoldings("player-1")).resolves.toHaveLength(1);
   });
 
   it("rolls back every asset write when one statement fails", async () => {
@@ -964,96 +776,30 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await expect(repositories.assets.commitAssetTransaction({
-      transaction: {
-        id: "asset-tx-invalid",
-        playerId: "player-1",
-        kind: "gift.redeem",
-        refId: "code-invalid",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: null,
-      },
-      holdingChanges: {
+    await expect(repositories.events.commit({ id: "asset-tx-invalid", name: "gift.redeem", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} },
+      [assetEffect({
         upserts: [{
           id: "holding-valid",
           assetType: "currency",
           assetCode: "currency.paid",
           quantity: centsOf(10),
+        }, {
+          id: "holding-missing",
+          assetType: "currency",
+          assetCode: "currency.missing",
+          quantity: centsOf(10),
         }],
         deleteIds: [],
-      },
-      assetLedgerEntries: [{
+      }, [{
         assetType: "currency",
         assetCode: "currency.missing",
         delta: centsOf(10),
         reason: "gift.redeem",
         refId: "code-invalid",
-      }],
-    })).rejects.toThrow();
+      }])])).rejects.toThrow();
 
     await expect(repositories.assets.listAssetHoldings("player-1")).resolves.toEqual([]);
-    await expect(repositories.assets.listTransactionsByPlayerId("player-1")).resolves.toEqual([]);
-    await expect(repositories.assets.listLedgerEntriesByPlayerId("player-1")).resolves.toEqual([]);
-  });
-
-  it("persists asset transactions with their ledger entries", async () => {
-    let nextId = 0;
-    const repositories = createSqliteRepositories({
-      db: createDb(),
-      id: () => `id-${++nextId}`,
-      now: () => new Date("2026-06-07T10:00:00.000Z"),
-    });
-
-    await repositories.assets.commitAssetTransaction({
-      transaction: {
-        id: "asset-tx-1",
-        playerId: "player-1",
-        kind: "session.settlement",
-        refId: "session-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          total: centsOf(25),
-        },
-      },
-      holdingChanges: { upserts: [], deleteIds: [] },
-      assetLedgerEntries: [
-        {
-          assetType: "currency",
-          assetCode: "currency.paid",
-          delta: centsOf(-25),
-          reason: "session.settlement",
-          refId: "session-1",
-          transactionId: "asset-tx-1",
-        },
-      ],
-    });
-
-    await expect(
-      repositories.assets.listTransactionsByPlayerId("player-1"),
-    ).resolves.toEqual([
-      {
-        id: "asset-tx-1",
-        playerId: "player-1",
-        kind: "session.settlement",
-        refId: "session-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          total: centsOf(25),
-        },
-      },
-    ]);
-    await expect(
-      repositories.assets.listLedgerEntriesByPlayerId("player-1"),
-    ).resolves.toEqual([
-      {
-        assetType: "currency",
-        assetCode: "currency.paid",
-        delta: centsOf(-25),
-        reason: "session.settlement",
-        refId: "session-1",
-        transactionId: "asset-tx-1",
-      },
-    ]);
+    await expect(repositories.deviceEvents.listShopEvents!({ limit: 10 })).resolves.toEqual([]);
   });
 
   it("loads redeem codes and presents and stores redeem records", async () => {
@@ -1064,7 +810,7 @@ describe("createSqliteRepositories", () => {
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
 
-    await repositories.redeems.savePresent({
+    await seedPresent(repositories, {
       id: "present-1",
       name: "Top up",
       oncePerPlayer: true,
@@ -1079,7 +825,7 @@ describe("createSqliteRepositories", () => {
         },
       ],
     });
-    await repositories.redeems.saveRedeemCode({
+    await seedRedeemCode(repositories, {
       id: "code-1",
       code: "PRISM-2026",
       presentId: "present-1",
@@ -1142,7 +888,7 @@ describe("createSqliteRepositories", () => {
         },
       ],
     });
-    await repositories.redeems.savePresent({
+    await seedPresent(repositories, {
       id: "present-1",
       name: "Top up",
       oncePerPlayer: true,
@@ -1167,12 +913,12 @@ describe("createSqliteRepositories", () => {
       },
     ]);
 
-    await repositories.redeems.saveRedeemRecord({
+    await repositories.events.commit({ id: "redeemed-1", name: "gift.redeemed", playerId: "player-1", occurredAt: new Date("2026-06-07T10:00:00.000Z"), payload: {} }, [{ kind: "claim", claim: {
       playerId: "player-1",
       codeId: "code-1",
       presentId: "present-1",
-      redeemedAt: new Date("2026-06-07T10:00:00.000Z"),
-    });
+      claimedAt: new Date("2026-06-07T10:00:00.000Z"),
+    } }]);
 
     await expect(
       repositories.redeems.countRedeemCodeUses("code-1"),
@@ -1192,8 +938,8 @@ describe("createSqliteRepositories", () => {
       ],
     );
     await expect(
-      repositories.redeems.hasPlayerRedeemedPresent("player-1", "present-1"),
-    ).resolves.toBe(true);
+      repositories.redeems.countPresentClaims("player-1", "present-1"),
+    ).resolves.toBe(1);
   });
 
   it("persists settlement charge items and adjustments", async () => {
@@ -1202,7 +948,7 @@ describe("createSqliteRepositories", () => {
       id: () => "settlement-row-id",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -1210,7 +956,7 @@ describe("createSqliteRepositories", () => {
       status: "closed",
     });
 
-    await repositories.settlements.saveSettlement({
+    await seedSettlement(repositories, {
       settlement: {
         sessionId: "session-1",
         subtotal: centsOf(30),
@@ -1272,7 +1018,7 @@ describe("createSqliteRepositories", () => {
       id: () => "settlement-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
     });
-    await repositories.sessions.save({
+    await seedSession(repositories, {
       id: "session-1",
       playerId: "player-1",
       startedAt: new Date("2026-06-07T10:00:00.000Z"),
@@ -1280,7 +1026,7 @@ describe("createSqliteRepositories", () => {
       status: "closed",
     });
 
-    await repositories.settlements.saveSettlement({
+    await seedSettlement(repositories, {
       settlement: {
         sessionId: "session-1",
         subtotal: centsOf(20),
@@ -1306,7 +1052,7 @@ describe("createSqliteRepositories", () => {
       adjustments: [],
     });
 
-    await repositories.settlements.saveCheckout!({
+    await seedCheckout(repositories, {
       id: "checkout-1",
       playerId: "player-1",
       subtotal: centsOf(20),
@@ -1341,7 +1087,7 @@ it("resolves cashier external identities with the original payment mode", async 
   try {
     db.run("INSERT INTO cashier_profiles(player_id,card_kind,card_uid,created_at) VALUES ('player-1','type-a','AABBCCDD','2026-01-01')");
     const repos = createSqliteRepositories({ db, id: () => "unused", now: () => new Date() });
-    await repos.playerIdentities.save({ playerId: "player-1", provider: "onebot", subject: "114514", createdAt: new Date() });
+    await seedIdentity(repos, { playerId: "player-1", provider: "onebot", subject: "114514", createdAt: new Date() });
     expect(await repos.playerIdentities.findPlayerByIdentity("onebot", "114514"))
       .toMatchObject({ id: "player-1", paymentMode: "cashier" });
   } finally { db.close(); }

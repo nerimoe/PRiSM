@@ -59,8 +59,6 @@ routes/
 - `POST /checkout/confirm`: 确认结算，扣减钱包资产，完成出场结账。
 - `POST /redeem`: 兑换礼物兑换码。
 - `POST /device-commands`: 玩家发起关联设备控制指令（投币、刷卡等）。
-- `POST /business-items/:businessItemId/purchase`: 购买商户上架的业务增值服务。
-- `GET /business-item-orders`: 查询玩家业务商品购买订单列表。
 
 #### 1.2 店员管理路由 (`/staff`)
 - `GET /players`: 查询店铺内的注册玩家列表。
@@ -72,7 +70,8 @@ routes/
 - `POST /players/:playerId/assets/adjustments`: 店员调整玩家的资产持有量。
 - `POST /players/:playerId/wallet/adjustment`: 店员快捷调整玩家的充值钱包余额。
 - `POST /players/:playerId/identities`: 为玩家绑定外部账号身份。
-- `DELETE /players/:playerId/identities/:provider/:subject`: 解绑玩家外部身份。
+- `DELETE /players/:playerId/identities/:provider/:subject`: 解绑本店档案身份，包括 PRiSM 账号。
+- `DELETE /players/:playerId/identities`：传入列表中的原始 `{ provider, subject }`，精确解绑对应身份。
 - `POST /players/:playerId/session/preview`、`POST /players/:playerId/session/start`: 预览并开始一个方案的计费，与扫码、机器人同一个入口。
 - `GET /roster`: 在店的人，每人只列在一处（占用的资源或最具体的方案）；`?name=` 时只列一个资源或一个方案。
 - `GET /sessions/active`: 查看全店当前活跃会话列表。
@@ -82,6 +81,8 @@ routes/
 - `POST /checkout/confirm`: 店员代为发起结算。
 - `POST /checkout/override`: 店员权限人工调整金额并结算。
 - `GET /reports/summary`: 查询指定时段营收报表汇总（营业额、人次、赠送总额）。
+- `GET /reports/analytics`: 查询店铺经营趋势与统计分析（支持 `days=7|14|30` 或自定义 `startDate`/`endDate` 最长 366 天，含今日/上期对比、按店铺「单次有效在店时长上限」（默认 12 小时）截止的有效/无效时长及中位数、每日趋势、时段客流、收款方式与按综合热度排序的热门资源 `topDevicesByHeat`（另保留兼容用的按投币 `topDevices`），热度为同一玩家 3 分钟内多种信号去重后的游玩次数），原汇总模式供首页「仪表板」与兼容调用使用；`source=1` 返回区间事实批次（结账总额为整数分、`operationRows` 含 `player_id` 并入实体 `card.consumed` 刷卡与 `resource.visited` 访问、计时含 `checkout_id`/结束时间与跨边界重叠行，并返回 `stayCapHours`），历史页在前端汇总日均/中位数分布并导出 Excel，不按日／小时循环查库。
+- `GET/PUT /reports/settings`: 读取或修改店铺统计设置 `stayCapHours`（单次计时的有效在店时长上限，默认 12，整数 1–72；修改仅限负责人）。
 - `GET /reports/settlements`: 查询结算流水明细报表。
 - `GET /reports/checkouts`: 查询出场结算订单报表。
 - `GET /reports/players`: 查询玩家消费频次与累计支出统计。
@@ -110,8 +111,8 @@ routes/
 - `GET /device-states`（别名 `/devices/states`）: 店内绑定电源的设备的电源状态。设备所在 Home Assistant 连接有监听器（Bot 或 IO）时读存储的事实，否则现场读取 Home Assistant（不记录）。
 - `PUT /api/v1/merchant/ha-watchers?shopId=`（`platform/merchant-ha.ts`）: 这家店同时监听 Home Assistant 的监听器数量（1–4，默认 2）。**只有平台管理员能改**，店主 403；写入后店铺 Hub 重新分配。设备页看板通过 `machines/ws` 的 `watchers` 帧看到谁在监听。
 
-#### 1.5 设备
-店铺级没有单独的资源路由。资源的增删改与日志在 `platform/merchant-resources.ts`（HTTP 路径仍为 `/api/v1/merchant/machines`），资源组在 `platform/merchant-resource-groups.ts`。员工与 Bot 的设备动作分别是 `/staff/device-actions` 与 `/integration/players/by-identity/device-actions`，玩家通过资源二维码页（`platform/resource-session.ts`、`platform/resource-ticket.ts`）操作。资源模型见 `packages/server/src/resources`（`resource.ts`、能力目录在 `capabilities/`）与 `docs/resources.md`。
+#### 1.5 设备与全店操作日志
+店铺级没有单独的资源路由。资源的增删改与单资源日志（`/api/v1/merchant/machines/:id/events`）以及全店操作日志（`GET /api/v1/merchant/events?shopId=`，涵盖设备动作与结账尝试/失败、余额调整、兑换等非资源操作）在 `platform/merchant-resources.ts`（同时在店铺 staff 路由提供 `GET /events`），资源组在 `platform/merchant-resource-groups.ts`。员工通过 merchant 资源动作接口操作，Bot 通过店铺 integration 能力操作，玩家通过资源二维码页（`platform/resource-session.ts`、`platform/resource-ticket.ts`）操作。资源模型见 `packages/server/src/resources`（`resource.ts`、能力目录在 `capabilities/`）与 `docs/resources.md`。
 
 #### 1.6 计费配置与资产规则 (`/pricing`, `/assets`, `/redeem`)
 - `/pricing`: 计费规则 CRUD、状态启停、费率时间线（Timeline）预演及规则版本归档。
@@ -145,7 +146,7 @@ routes/
 - `POST /`: 新建店铺。支持设置经纬度、地理围栏半径、时区自动判定（`resolveLocationTimeZone`）、初始账务配置（`billingSetup`）及 Bot 对接 Token。
 - `GET /:id`: 根据店铺 UUID 或 8 位公开标识 `public_id` 查询店铺公开属性。
 - `GET /:publicId/hero`: 获取店铺封面图二进制数据，支持基于 `ETag` 和 `If-None-Match` 的 304 强缓存。
-- `PATCH /:id`: 修改店铺名称、定位坐标、围栏半径及封面（仅所有者或管理员可用）。
+- `PATCH /:id`: 修改店铺名称、定位坐标、围栏半径、时区及封面（仅所有者或管理员可用）。`timeZoneOverride` 传入时区名开启手动模式，传 `null` 恢复自动识别，省略则保留原模式。
 - `DELETE /:id`: 删除店铺。具有业务流水或玩家记录的店铺禁止删除（返回 409 `SHOP_HAS_HISTORY`）。
 
 ### 5. 系统运行状态路由
@@ -159,3 +160,7 @@ routes/
 - 自动避开所有 `/api/`、`/.well-known/`、`/callback` 等动态服务路径。
 - 在维护阶段（`PRISM_DEPLOY_PHASE === 'maintenance'`）自动拦截。
 - 支持针对 HTML 页面请求回退至 SPA 根入口 (`/`)。
+
+- `GET /reports/player-options`: 返回本店玩家及账号关联的店员标记，供历史页自动/手动排除使用。`reports/analytics?source=1` 与 `reports/checkouts` 支持 `excludePlayers` JSON 数组，在批量查询、分页前过滤；不影响个人账单。
+
+- 玩家经营统计排除持久保存在 `players.report_excluded`；`GET/PUT /players/:playerId/options` 统一管理玩家选项（`excludeFromReports`、`privacyMode`），兼容保留 `GET/PUT /players/:playerId/report-settings`，`GET /reports/exclusions` 仅返回排除ID。店主/店员始终自动排除，默认结账列表过滤，全部与已归档可查看被排除玩家。玩家端仅通过 `GET/PUT/PATCH /player/options` 访问 `playerVisible: true` 的选项（如店铺启用隐私模式后的 `privacyMode`），`excludeFromReports` 在玩家接口返回 `403 PLAYER_OPTION_FORBIDDEN`。

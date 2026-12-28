@@ -6,7 +6,7 @@
 
 卡号在游戏里等同于登录凭据，所以店铺拿不到明文卡号，也无法从平台层面用卡号查出是哪位玩家。
 
-- **玩家账号里的卡片**：`cards` 表，属于玩家的 PRiSM 账号（MuNET 同步、手动添加、在读卡器上添加）。
+- **玩家账号里的卡片**：`cards` 表，属于玩家的 PRiSM 账号（MuNET 同步、在读卡器上添加；原手动输入卡号入口 `POST /api/v1/cards` 与前端表单已关闭，仅历史卡片保留）。
 - **玩家在某家店的卡片**：`player_cards` 表（迁移 `0041`）。每张卡只存两样东西：
   - 带密钥的哈希 `card_hash`：HMAC，输入是 `店铺 ID:卡号`，密钥由平台的 `URL_ENCRYPTION_KEY` 派生。用于认出机台回报的卡，同一张卡在不同店铺的哈希不同。
   - 加密的卡号 `card_encrypted`：AES-GCM，用于替玩家把卡发给机台。
@@ -16,15 +16,16 @@
   1. 玩家在这家店的扫码页用账号里的卡刷卡（`POST /api/v1/machines/login` 成功后）。
   2. 玩家在这家店的读卡器上添加卡片（见下文）。
 - **发卡给机台**：店员替玩家刷卡（`playerId`）或 Bot 替玩家刷卡时，取这位玩家在本店最近用过的卡，解密后只交给执行器。Bot 请求里指明了卡号（`subject`）时，只有这张卡确实属于该玩家才会使用。
-- **删除账号卡片**：同时撤销该账号在各店铺已认领玩家档案中的对应卡片，包括尚未迁移的 `aime` 身份。账号卡片与店铺凭据在同一事务中删除，失败时全部回滚；其他卡片、其他玩家的绑定和计费记录不变。之后 Bot 不能再用这张已删除的店铺凭据刷卡，玩家主动重新添加、刷卡绑定后才可再次使用。
-- **旧数据**：以前以明文存在 `player_identities`（provider `aime`）里的卡，第一次用到时移入 `player_cards`，并删除明文行。店铺备份不再导出 `aime` 身份，也不包含 `player_cards`；恢复后玩家再次刷卡时会重新绑定。
+- **店内不能移除卡片**：玩家端和商家后台都没有移除某家店里某张卡的入口，卡片由平台管理。
+- **删除账号卡片**：同时撤销该账号在各店铺已认领玩家档案中的对应卡片。账号卡片与店铺凭据在同一事务中删除，失败时全部回滚；其他卡片、其他玩家的绑定和计费记录不变。之后 Bot 不能再用这张已删除的店铺凭据刷卡，玩家主动重新添加、刷卡绑定后才可再次使用。
+- **档案身份**：`player_identities` 中的 `aime` 值仅作档案身份使用。店内查卡和绑卡只读取 `player_cards`，删除账号卡片时保留同值的档案身份。店铺备份不再导出 `aime` 身份，也不包含 `player_cards`；恢复后玩家再次刷卡时会重新绑定。
 - **设备日志**：IO 回报的卡片事件不再保存卡号，只保留卡类型、读卡口和来源，并在事件的 `player_id` 上记下卡主人。迁移 `0041` 清除了已存事件里的卡号。
 
 代码：`packages/server/src/resources/cards.ts`。
 
 ### 在读卡器上添加卡片
 
-扫码页「选择卡片」右侧的加号（只在直连平台的 HINATA IO 机台上出现，`machine.cardCapture`）：
+扫码页 `cards` 块（`capture: true`、带 `captureUi`）下的「选择卡片」右侧加号，以及还没有可用卡片时下发的 `cards.capture`（「添加卡片」）动作（只在直连平台的 HINATA IO 机台上出现，`machine.cardCapture`；网页和 App Clip 扫码页均不跳往 `/cards`）：
 
 1. `POST /api/v1/devices/session/cards/capture`，请求带 `{ticket, location?}`，打开 60 秒的添加窗口。机台不在线时返回 `DEVICE_UNAVAILABLE`。
 2. 页面只显示「请把卡片放在「机台名」的读卡器上」和取消按钮，卡片列表和投币暂时隐藏；页面轮询 `GET /api/v1/devices/session/cards/capture/:id?ticket=`。
@@ -49,8 +50,8 @@
 
 | 参数 | 含义 |
 | --- | --- |
-| `capacity` 容量 | 能同时用的人数。0 表示不会被占用，例如空调、门锁、Bot；柜机通常是 1，两人共用一个入口的游戏是 2。新建资源时有 HINATA IO 的默认 1，其余默认 0。麻将桌的容量就是开桌人数（2–8），麻将能力不再单独设置人数；有人在座时不能修改（`MAHJONG_IN_USE`）。迁移 `0042` 把原来麻将能力配置里的人数搬到了容量上。 |
-| `occupancy_minutes` 占用时长 | 最后一次看到这个人之后，还算他在用多久，店家按游戏时长设置，默认 15 分钟。决定占用的能力自己掌握占用者时（麻将桌的座位）不适用，见下文。 |
+| `capacity` 容量 | 能同时用的人数。0 表示不会被占用，例如空调、门锁、Bot；柜机通常是 1，两人共用一个入口的游戏是 2。新建资源时有 HINATA IO 的默认 1，其余默认 0。桌游能力（适用麻将、桌游等多人数同桌）的容量就是开桌人数（2–8），可在编辑器的「桌游」能力或「计费与占用」中调整；有人在座时不能修改（`TABLE_IN_USE`）。迁移 `0042` 把原来能力配置里的人数搬到了容量上。 |
+| `occupancy_minutes` 占用时长 | 最后一次看到这个人之后，还算他在用多久，店家按游戏时长设置，默认 15 分钟。决定占用的能力自己掌握占用者时（桌游的座位）不适用，见下文。 |
 
 每段占用是 `resource_occupancies` 的一行，记录资源、玩家、来源、开始时间、最后一次看到的时间、到期时间、结束时间和结束原因。结束原因有四种：`timeout` 超时、`replaced` 被替换、`left` 离开、`billing_ended` 计费结束。到期时间已过而结束时间还没写的行，按到期时间算作超时结束，下次读写这个资源时补写。
 
@@ -60,7 +61,7 @@
 
 | 能力 | 权威度 | 怎么判断 |
 | --- | --- | --- |
-| 麻将桌 `mahjong` | 100 | 座位就是占用，没有超时。座位跟着它当前所在的 session：等位时是麻将桌自己的方案（等位方案），开局后是麻将方案；这条 session 结束时座位就没了 |
+| 桌游 `table` | 100 | 座位就是占用，没有超时。座位跟着它当前所在的 session：等位时是桌游桌自己的方案（等位方案），开局后是对局方案；这条 session 结束时座位就没了 |
 | （以后）游戏服务器登录登出 | 介于两者之间 | 登录即开始、登出即结束，不靠超时 |
 | HINATA IO `hinata_io` | 10 | 见下表 |
 
@@ -83,7 +84,7 @@ HINATA IO 的判断：
 
 - 占用本身没有到期时间；
 - 和所有资源一样，开机、延迟关机只重置关机等待时间，不产生占用；
-- 资源编辑页的「占用时长」显示为「不适用」，下方写明原因。
+- 资源页「名称、计费与占用」里的「占用时长」显示为「不适用」，下方写明原因。
 
 这条规则由能力是否提供 `held()` 决定，不针对麻将单独判断；以后的游戏服务器登录登出也会照此处理。
 
@@ -112,14 +113,14 @@ HINATA IO 的判断：
 
 所以资源仍把玩家算作在玩时不会断电。没有资格的卡不产生占用，也不动计时器。占用提前结束（玩家下机、被别人挤掉）不会把计时器往前拉。上桌的座位没有到期时间：有人坐着时计时器暂停，最后一人下桌后从此刻重新开始。
 
-## 3. 麻将等位
+## 3. 桌游等位（`table` 能力）
 
-麻将桌资源自己的方案（专属方案，或所在资源组的方案）就是**等位方案**，麻将能力里设置的方案是**对局方案**：
+桌游桌资源自己的方案（专属方案，或所在资源组的方案）就是**等位方案**，桌游能力里设置的方案是**对局方案**：
 
-- **何时开始对局计费**（麻将能力的 `startWhen`，编辑器「麻将桌」里的单选）：
+- **何时开始对局计费**（`table` 能力的 `startWhen`，编辑器「桌游」里的单选）：
   - `full`「人满后一起开始」（默认，也是这个选项出现之前的行为）：没坐满前都算等位，按等位方案计费；坐满时所有人一起切到对局方案。
   - `seated`「上桌立即开始」：没有等位，每个人一坐下就按对局方案计费，不管桌上有几个人。
-  - 有人在座时不能修改（`MAHJONG_IN_USE`），和换对局方案、改容量一样。「在座」按还在计费的座位算（`liveSeatsSql`，和后台、扫码页显示的一致）：结账时没下桌留下的座位记录不算，不会挡住修改。只改方案、不带这个字段的旧客户端保留原来的设置。
+  - 有人在座时不能修改（`TABLE_IN_USE`），和换对局方案、改容量一样。「在座」按还在计费的座位算（`liveSeatsSql`，和后台、扫码页显示的一致）：结账时没下桌留下的座位记录不算，不会挡住修改。只改方案、不带这个字段的旧客户端保留原来的设置。
 
 - 玩家在麻将桌页面确认计费与入座，或由店员、Bot 代为确认。将直接开局时直接开始对局方案，不先创建会立即被互斥关闭的等位 Session。
 - 直接上另一桌会原子换桌：同一方案保留计时，目标满桌或计费失败保留原桌及计费。管理员网页可选本店任意有效玩家，Bot 支持 `/上桌 a @玩家`、`/下桌 a @玩家`。
@@ -147,11 +148,11 @@ HINATA IO 的判断：
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /rpc/staff/roster`、`GET /rpc/integration/roster` | `{total, groups}`。每组有 `kind`（`resource` 或 `plan`）、`id`、`name`、`members`，资源组另有 `capacity`。带 `?name=` 时按资源名、别名或方案名只列一项：资源列出上面的所有人，方案列出所有在计费这个方案的人；找不到返回 404 `ROSTER_TARGET_NOT_FOUND` |
-| `POST /rpc/integration/players/by-identity/presence` | 一位玩家：`{inShop, plans, occupying}` |
-| `GET /rpc/staff/live-players` | 额外带 `roster`，网页「在店」页的「按位置分组」使用它 |
+| `GET /api/v1/shops/:shopCode/staff/roster`、`GET /api/v1/shops/:shopCode/integration/roster` | `{total, groups}`。每组有 `kind`（`resource` 或 `plan`）、`id`、`name`、`members`，资源组另有 `capacity`。带 `?name=` 时按资源名、别名或方案名只列一项：资源列出上面的所有人，方案列出所有在计费这个方案的人；找不到返回 404 `ROSTER_TARGET_NOT_FOUND` |
+| `POST /api/v1/shops/:shopCode/integration/players/by-identity/presence` | 一位玩家：`{inShop, plans, occupying}` |
+| `GET /api/v1/shops/:shopCode/staff/live-players` | 额外带 `roster`，网页「在店」页的「按位置分组」使用它 |
 | `GET /api/v1/merchant/machines/occupancy?shopId=` | 每个可占用资源当前的占用者、人数和容量；资源页的卡片显示这些，点玩家名打开他在「在店」页的详情和账单（`/merchant/:shop/live?player=`）。另带 `powerOffAt`：正在闲置倒计时的设备何时自动关机，卡片上显示为「HH:MM 自动关机（N 分钟后）」，见 [集成与设备](integrations-and-machines.md#闲置自动关机) |
-| `GET /api/v1/merchant/machines/:id/occupancy` | 一个资源的占用记录，最新的在前，可带 `limit`、`before`；资源卡片「操作记录」里与设备操作记录一起显示 |
+| `GET /api/v1/merchant/machines/:id/occupancy` | 一个资源的占用记录，最新的在前，可带 `limit`、`before`；资源页「记录」左侧显示占用记录、右侧显示设备操作记录，各带独立滚动区域并按本地日期分组，滚动接近底部时自动按 `before` 懒加载更早记录 |
 
 Bot 的 `list` 直接按 `roster` 输出，`list <资源或方案>` 只列这一项。
 
@@ -159,5 +160,9 @@ Bot 的 `list` 直接按 `roster` 输出，`list <资源或方案>` 只列这一
 
 ```bash
 bun test packages/server/test/occupancy.test.ts packages/server/test/roster.test.ts
-bun test packages/server/test/mahjong-pricing-sessions.test.ts packages/server/test/idle-power.test.ts packages/server/test/shop-hub-idle.test.ts
+bun test packages/server/test/table-pricing-sessions.test.ts packages/server/test/idle-power.test.ts packages/server/test/shop-hub-idle.test.ts
 ```
+
+## 记录
+
+占用开始与结束都记事件，续期不记：`occupancy.started`、`occupancy.held`（桌游入座）、`occupancy.ended`（带结束原因）。见 [architecture.md](architecture.md) 的「事件与副作用」。

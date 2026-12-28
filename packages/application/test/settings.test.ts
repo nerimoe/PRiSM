@@ -1,11 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import type { SystemRepository } from "@prism/core";
 import { createSettingsService } from "../src/index";
+import { setupEvents } from "./memory-setup";
 
 describe("createSettingsService", () => {
   it("reads and updates structured store settings without exposing raw app setting keys", async () => {
     const system = createMemorySystemRepository();
-    const service = createSettingsService({ system });
+    const service = createSettingsService({ system, events: setupEvents({ appSetting: system.write }) });
 
     await expect(service.getSettings()).resolves.toEqual({
       store: {
@@ -16,9 +17,8 @@ describe("createSettingsService", () => {
         coinCooldownMs: 60_000,
       },
       homeAssistantConnection: { url: "", token: "" },
-      homeAssistantDevices: [],
       ttLockConnection: {
-        baseUrl: "https://api.sciener.com",
+        baseUrl: "https://cnapi.ttlock.com",
         clientId: "",
         clientSecret: "",
         appAccount: "",
@@ -26,10 +26,16 @@ describe("createSettingsService", () => {
         accessToken: "",
         refreshToken: "",
         accessTokenExpiresAt: null,
+        callbackSecret: "",
       },
-      ttLockDevices: [],
-      hinataIoDevices: [],
       registration: { defaultPresentId: null },
+      privacyModeEnabled: false,
+      playerDisplayNameRule: {
+        sources: [
+          { provider: "*", scope: "default" },
+          { provider: "*", scope: "*" },
+        ],
+      },
     });
 
     await expect(
@@ -45,14 +51,6 @@ describe("createSettingsService", () => {
           url: "http://homeassistant.local:8123",
           token: "test-token-abc",
         },
-        homeAssistantDevices: [
-          {
-            name: "中二官拆",
-            alias: ["chu2"],
-            id: "switch.cuco_cn_571514441_v3_on_p_2_1",
-          },
-        ],
-        hinataIoDevices: [hinataIoDevice],
         registration: { defaultPresentId: "present-welcome" },
       }),
     ).resolves.toEqual({
@@ -67,15 +65,8 @@ describe("createSettingsService", () => {
         url: "http://homeassistant.local:8123",
         token: "test-token-abc",
       },
-      homeAssistantDevices: [
-        {
-          name: "中二官拆",
-          alias: ["chu2"],
-          id: "switch.cuco_cn_571514441_v3_on_p_2_1",
-        },
-      ],
       ttLockConnection: {
-        baseUrl: "https://api.sciener.com",
+        baseUrl: "https://cnapi.ttlock.com",
         clientId: "",
         clientSecret: "",
         appAccount: "",
@@ -83,10 +74,16 @@ describe("createSettingsService", () => {
         accessToken: "",
         refreshToken: "",
         accessTokenExpiresAt: null,
+        callbackSecret: "",
       },
-      ttLockDevices: [],
-      hinataIoDevices: [hinataIoDevice],
       registration: { defaultPresentId: "present-welcome" },
+      privacyModeEnabled: false,
+      playerDisplayNameRule: {
+        sources: [
+          { provider: "*", scope: "default" },
+          { provider: "*", scope: "*" },
+        ],
+      },
     });
     await expect(system.getAppSetting("store.profile")).resolves.toEqual({
       name: "音游窝",
@@ -95,22 +92,37 @@ describe("createSettingsService", () => {
     await expect(system.getAppSetting("venue.operations")).resolves.toEqual({
       coinCooldownMs: 30_000,
     });
-    await expect(system.getAppSetting("devices.homeassistant")).resolves.toEqual([
-      {
-        name: "中二官拆",
-        alias: ["chu2"],
-        id: "switch.cuco_cn_571514441_v3_on_p_2_1",
-      },
-    ]);
-    await expect(system.getAppSetting("devices.hinata_io")).resolves.toEqual([hinataIoDevice]);
     await expect(system.getAppSetting("player.registration")).resolves.toEqual({
       defaultPresentId: "present-welcome",
+    });
+
+    await expect(
+      service.updateSettings({
+        store: { name: "音游窝", timeZone: "Asia/Shanghai" },
+        operations: { coinCooldownMs: 30_000 },
+        homeAssistantConnection: { url: "", token: "" },
+        registration: { defaultPresentId: null },
+        privacyModeEnabled: true,
+        playerDisplayNameRule: {
+          sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
+        },
+      }),
+    ).resolves.toMatchObject({
+      privacyModeEnabled: true,
+      playerDisplayNameRule: {
+        sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
+      },
+    });
+    await expect(system.getAppSetting("player.privacy")).resolves.toEqual({ enabled: true });
+    await expect(system.getAppSetting("player.display_name_rule")).resolves.toEqual({
+      sources: [{ provider: "qqbot", scope: "group:GRP_MAIN" }],
     });
   });
 
   it("rejects invalid operation settings", async () => {
     const service = createSettingsService({
       system: createMemorySystemRepository(),
+      events: setupEvents({}),
     });
 
     await expect(
@@ -123,43 +135,15 @@ describe("createSettingsService", () => {
           coinCooldownMs: -1,
         },
         homeAssistantConnection: { url: "", token: "" },
-        homeAssistantDevices: [],
-        hinataIoDevices: [],
         registration: { defaultPresentId: null },
       }),
     ).rejects.toMatchObject({
       code: "INVALID_COIN_COOLDOWN",
     });
   });
-
-  it("rejects duplicate Hinata IO aliases", async () => {
-    const service = createSettingsService({ system: createMemorySystemRepository() });
-    await expect(service.updateSettings({
-      store: { name: "音游窝", timeZone: "Asia/Tokyo" },
-      operations: { coinCooldownMs: 60_000 },
-      homeAssistantConnection: { url: "", token: "" },
-      homeAssistantDevices: [],
-      hinataIoDevices: [
-        hinataIoDevice,
-        { ...hinataIoDevice, id: "maimai-right", name: "舞萌右机" },
-      ],
-      registration: { defaultPresentId: null },
-    })).rejects.toMatchObject({ code: "DUPLICATE_HINATA_IO_DEVICE_REF" });
-  });
 });
 
-const hinataIoDevice = {
-  id: "maimai-left",
-  name: "舞萌左机",
-  aliases: ["mai-left"],
-  url: "https://relay.example/maimai-left",
-  password: "test-password",
-  salt: "ABEiM0RVZneImaq7zN3u_w",
-  coinKey: 32,
-  cardType: "aime",
-};
-
-function createMemorySystemRepository(): SystemRepository {
+function createMemorySystemRepository(): SystemRepository & { write(key: string, value: unknown): void } {
   const settings = new Map<string, unknown>();
   return {
     async hasOwnerStaffUser() {
@@ -187,9 +171,8 @@ function createMemorySystemRepository(): SystemRepository {
     async findActiveApiTokenByHash() {
       return null;
     },
-    async updateApiTokenLastUsed() {},
-    async revokeApiToken() {},
-    async setAppSetting(key, value) {
+    // Where the events a test commits keep what they write.
+    write(key: string, value: unknown) {
       settings.set(key, value);
     },
     async getAppSetting<T = unknown>(key: string): Promise<T | null> {

@@ -70,12 +70,12 @@ describe("pre-fork authenticated Aime machine login",()=>{
       ).get(reply.data.operationId) as {action:string;status:string}|null;
       expect(command).toEqual({action:"aime.scan",status:"succeeded"});
       // The card number reaches the machine but is never written down.
-      expect(JSON.stringify(sqlite.query("SELECT * FROM device_events").all())).not.toContain("01234567890123456789");
+      expect(JSON.stringify(sqlite.query("SELECT * FROM shop_events").all())).not.toContain("01234567890123456789");
       const op=sqlite.query(
         "SELECT status FROM player_operations WHERE id=?",
       ).get(reply.data.operationId) as {status:string}|null;
       expect(op?.status).toBe("completed");
-      const event=sqlite.query("SELECT result,card_id FROM machine_login_events ORDER BY created_at DESC LIMIT 1")
+      const event=sqlite.query("SELECT json_extract(payload_json,'$.result') AS result, json_extract(payload_json,'$.cardId') AS card_id FROM shop_events WHERE name='machine.login' ORDER BY occurred_at DESC LIMIT 1")
         .get() as {result:string;card_id:string}|null;
       expect(event).toEqual({result:"sent",card_id:"card-one"});
     }finally{responseFetch.mockRestore(); sqlite.close();}
@@ -103,7 +103,7 @@ describe("pre-fork authenticated Aime machine login",()=>{
       ).get(operationId) as {status:string}|null;
       expect(operation?.status).toBe("failed");
       const audit=sqlite.query(
-        "SELECT result,response_code FROM machine_login_events WHERE machine_id='machine-id'",
+        "SELECT json_extract(payload_json,'$.result') AS result, json_extract(payload_json,'$.responseCode') AS response_code FROM shop_events WHERE name='machine.login' AND device_id='machine-id'",
       ).get() as {result:string;response_code:number}|null;
       expect(audit).toEqual({result:"failed",response_code:503});
     }finally{responseFetch.mockRestore();sqlite.close();}
@@ -133,8 +133,8 @@ describe("direct-connect card login result",()=>{
     );
     // The player has an account at the shop, so the swipe binds the card to them here.
     ctx.sqlite.run("PRAGMA foreign_keys=OFF");
-    ctx.sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop-id','p-one','One','active','2026-01-01')");
-    ctx.sqlite.run("INSERT INTO shop_player_accounts(shop_id,user_id,player_id,verified_at) VALUES ('shop-id','player-one','p-one','2026-01-01')");
+    ctx.sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop-id','p-one','active','2026-01-01')");
+    ctx.sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop-id','player-one','p-one','2026-01-01', 'web-account')");
     const cards:Array<Record<string,unknown>>=[],presses:unknown[]=[];
     (ctx.env as any).MACHINE_RELAY={getByName:()=>({
       // The relay answers with the card report it waited for, or null.
@@ -149,8 +149,8 @@ describe("direct-connect card login result",()=>{
       body:JSON.stringify({ticket:ctx.ticket,cardId:"card-one"}),
     }),ctx.env);
     const reply=(await res.json()) as {data:{card:string;coin?:{status:string;reason?:string}}};
-    const bound=ctx.sqlite.query("SELECT device_id,player_id,via,payload_json FROM device_events WHERE name='card.bound'").all();
-    const logged=JSON.stringify(ctx.sqlite.query("SELECT payload_json FROM device_events").all());
+    const bound=ctx.sqlite.query("SELECT device_id,player_id,via,payload_json FROM shop_events WHERE name='card.bound'").all();
+    const logged=JSON.stringify(ctx.sqlite.query("SELECT payload_json FROM shop_events").all());
     ctx.sqlite.close();
     return {res,reply:reply.data,cards,presses,bound,logged};
   }

@@ -6,6 +6,7 @@ import type {
   DeviceCommandType,
   DeviceState,
   MachineConnection,
+  RedeemCode,
 } from "@prism/core";
 
 export type PlayerSummary = {
@@ -43,10 +44,11 @@ export type PlayerAssetLedgerListItem = {
   assetCode: string;
   assetName: string;
   delta: number;
+  /** Tells the changes of one event apart, such as a coupon from the payment. */
   reason: string;
-  refId: string;
-  transactionId: string | null;
   createdAt: Date;
+  /** The event that changed it, which is why it changed: what it was about, and what staff wrote. */
+  event: { id: string; name: string; summary: string | null; note: string | null };
 };
 
 export type PlayerAssets = {
@@ -96,7 +98,14 @@ export type PlayerRedeemRecordListItem = {
 };
 
 export type CheckoutHistoryRecord = {
-  id: string; total: number; settledAt: string; startedAt: string | null; endedAt: string | null; sessionCount: number;
+  id: string;
+  subtotal?: number;
+  total: number;
+  settledAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  sessionCount: number;
+  paymentMethod?: string | null;
 };
 export type PlayerCheckoutReceipt = {
   externalPayment?: { method: string; staffId: string; collectedAt: string };
@@ -128,6 +137,10 @@ export type StaffPlayerListItem = {
   identities?: Array<{
     provider: string;
     subject: string;
+    /** Flat scoped names map (e.g. `{ default: "...", "group:<id>": "..." }`). */
+    names?: Record<string, string>;
+    /** Derived default plain-text name for convenience. */
+    displayName?: string;
     createdAt: Date;
   }>;
 };
@@ -174,6 +187,100 @@ export type StaffReportsSummary = StaffReportsSummaryInput & {
   sessionCount: number;
   assetGrantTotal: number;
   coinCommandCount: number;
+};
+
+export type StaffReportsAnalyticsInput = {
+  excludedPlayerIds?: readonly string[];
+  days?: number;
+  startDate?: string;
+  endDate?: string;
+  timeZone: string;
+};
+
+/** Batch facts for browser-side historical reporting. Monetary totals are integer cents. */
+export type StaffReportsAnalyticsSource = {
+  excludedPlayerIds?: string[];
+  range: { days: number; timeZone: string; from: string; to: string; startDate: string; endDate: string };
+  asOf: string;
+  checkoutRows: { id: string; player_id: string; total: number; settled_at: string; duration_minutes: number; payment_method: string | null }[];
+  sessionRows: { player_id: string; started_at: string; ended_at: string | null; checkout_id?: string | null }[];
+  playerRows: { created_at: string }[];
+  operationRows: { device_id: string | null; player_id?: string | null; action: string; status: string; counts_as_play: number; requested_at: string }[];
+  assetGrantCount: number;
+  /** Shop setting: every stay is effective up to this many hours after it starts (default 12). */
+  stayCapHours?: number;
+};
+
+export type StaffReportsAnalyticsDailyPoint = {
+  date: string;
+  revenue: Cents;
+  checkouts: number;
+  visits: number;
+  coins: number;
+};
+
+export type StaffReportsAnalyticsPaymentMethod = {
+  method: "balance" | "wechat" | "alipay" | "cash" | "other";
+  revenue: Cents;
+  count: number;
+};
+
+export type StaffReportsAnalyticsDeviceActivity = {
+  deviceId: string;
+  operations: number;
+  coins: number;
+  swipes: number;
+  visits: number;
+  /** Deduplicated plays (see `rankReportDevices` in core): the heat ranking's value. */
+  plays: number;
+  /** Distinct identified players on the device. */
+  players: number;
+};
+
+export type StaffReportsAnalytics = {
+  range: {
+    days: number;
+    timeZone: string;
+    from: Date;
+    to: Date;
+    startDate: string;
+    endDate: string;
+  };
+  today: {
+    revenueTotal: Cents;
+    yesterdayRevenueTotal: Cents;
+    checkoutCount: number;
+    yesterdayCheckoutCount: number;
+    visitCount: number;
+    yesterdayVisitCount: number;
+    newPlayerCount: number;
+    coinCount: number;
+    avgDurationMinutes: number;
+    medianDurationMinutes: number;
+  };
+  period: {
+    revenueTotal: Cents;
+    previousRevenueTotal: Cents;
+    checkoutCount: number;
+    previousCheckoutCount: number;
+    visitCount: number;
+    uniquePlayerCount: number;
+    newPlayerCount: number;
+    avgTicket: Cents;
+    medianTicket: Cents;
+    avgDurationMinutes: number;
+    medianDurationMinutes: number;
+    totalEffectiveDurationMinutes: number;
+    totalInactiveDurationMinutes: number;
+    inactiveCheckoutCount: number;
+    coinCount: number;
+    assetGrantCount: number;
+  };
+  daily: StaffReportsAnalyticsDailyPoint[];
+  hourlyVisits: number[];
+  paymentMethods: StaffReportsAnalyticsPaymentMethod[];
+  topDevices: StaffReportsAnalyticsDeviceActivity[];
+  topDevicesByHeat: StaffReportsAnalyticsDeviceActivity[];
 };
 
 export type StaffReportSettlementListItem = {
@@ -233,15 +340,38 @@ export type StaffQueries = {
   listDeviceStates?(): Promise<DeviceState[]>;
   listMachineConnections?(): Promise<MachineConnection[]>;
   getReportsSummary?(input: StaffReportsSummaryInput): Promise<StaffReportsSummary>;
+  getReportsAnalyticsSource?(input: StaffReportsAnalyticsInput): Promise<StaffReportsAnalyticsSource>;
+  getReportsAnalytics?(input: StaffReportsAnalyticsInput): Promise<StaffReportsAnalytics>;
   /** Checkouts settled in a range, or every checkout of one player when `playerId` is given. */
-  listReportCheckouts?(input: (StaffReportsSummaryInput | { playerId: string }) & { limit: number; offset?: number; archive?: ReportArchiveFilter }): Promise<StaffReportCheckout[]>;
+  listReportCheckouts?(input: (StaffReportsSummaryInput | { playerId: string }) & { limit: number; offset?: number; archive?: ReportArchiveFilter; excludedPlayerIds?: readonly string[] }): Promise<StaffReportCheckout[]>;
   getReportCheckout?(checkoutId: string): Promise<StaffReportCheckoutDetail | null>;
   listReportSettlements?(input: StaffReportsSummaryInput & { limit: number; offset?: number }): Promise<StaffReportSettlementListItem[]>;
   listReportPlayers?(input: StaffReportsSummaryInput & { limit: number; offset?: number }): Promise<StaffReportPlayerListItem[]>;
 };
 
+export type StaffRedeemCodeUsageFilter = "unused" | "partial" | "exhausted" | "revoked";
+export type StaffRedeemCodeValidityFilter = "valid" | "pending" | "expired";
+
+export type StaffRedeemCodePageInput = {
+  limit: number;
+  offset?: number;
+  presentId?: string;
+  usage?: StaffRedeemCodeUsageFilter;
+  validity?: StaffRedeemCodeValidityFilter;
+  search?: string;
+  now?: Date;
+};
+
+export type StaffRedeemCodePageResult = {
+  codes: RedeemCode[];
+  redemptions: StaffRedeemCodeRedemptionListItem[];
+  total: number;
+  hasMore: boolean;
+};
+
 export type StaffRedeemQueries = {
   listRedeemCodeRedemptions?(): Promise<StaffRedeemCodeRedemptionListItem[]>;
+  listRedeemCodesPage?(input: StaffRedeemCodePageInput): Promise<StaffRedeemCodePageResult>;
 };
 
 export type ApplicationQueries = {

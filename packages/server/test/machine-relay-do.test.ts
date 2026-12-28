@@ -64,17 +64,22 @@ function fixture() {
   };
   const env = { DB: createD1DatabaseFromSqlite(sqlite) };
   const relay = new MachineRelay(ctx as any, env as any);
+  /** What the IO reported; the node's own coming and going is `signals`' to see. */
   const events = () =>
     sqlite.query<{ name: string; operation_id: string | null; sequence: number | null }, []>(
       `SELECT name, operation_id, json_extract(payload_json,'$.sequence') AS sequence
-       FROM device_events WHERE kind='signal' ORDER BY occurred_at, rowid`,
+       FROM shop_events WHERE kind='signal' AND name NOT LIKE 'node.%' ORDER BY occurred_at, rowid`,
     ).all();
+  const nodeSignals = () =>
+    sqlite.query<{ name: string }, []>(
+      "SELECT name FROM shop_events WHERE kind='signal' AND name LIKE 'node.%' ORDER BY occurred_at, rowid",
+    ).all().map((row) => row.name);
   const link = () =>
     sqlite.query<{ to: string }, []>(
-      `SELECT json_extract(payload_json,'$.to') AS "to" FROM device_events
+      `SELECT json_extract(payload_json,'$.to') AS "to" FROM shop_events
        WHERE kind='change' AND name='link' ORDER BY occurred_at, rowid`,
     ).all().map((row) => row.to);
-  return { relay, ctx, sockets, sqlite, state, events, link, env, alarm: () => alarm, clearAlarm: () => { alarm = null; } };
+  return { relay, ctx, sockets, sqlite, state, events, nodeSignals, link, env, alarm: () => alarm, clearAlarm: () => { alarm = null; } };
 }
 
 /** Attach an agent socket the way an authenticated upgrade would. */
@@ -112,7 +117,7 @@ describe("MachineRelay card login", () => {
     // A later reader colour is not recorded as a verdict.
     await relay.webSocketMessage(ws as any, led(1, 0, 0, 255));
     await Bun.sleep(5);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM device_events WHERE name='card.login'").get()).toEqual({ n: 0 });
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM shop_events WHERE name='card.login'").get()).toEqual({ n: 0 });
   });
 
   it("ignores reader colours while the game has not taken the card", async () => {
@@ -331,8 +336,8 @@ describe("MachineRelay link state", () => {
       headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-machine": "machine-1" },
     });
 
-  it("records the IO coming online and going offline as state changes", async () => {
-    const { relay, sockets, link } = fixture();
+  it("records the IO coming online and going offline, as state changes and as news", async () => {
+    const { relay, sockets, link, nodeSignals } = fixture();
     await relay.fetch(upgrade());
     // A second connection while already online is not a change.
     await relay.fetch(upgrade());
@@ -343,6 +348,7 @@ describe("MachineRelay link state", () => {
     sockets.splice(0, 1);
     await relay.webSocketClose(sockets[0] as any, 1006, "");
     expect(link()).toEqual(["online", "offline"]);
+    expect(nodeSignals()).toEqual(["node.online", "node.offline"]);
   });
 
   it("remembers that a socket announced E2EE across hibernation", async () => {
@@ -377,6 +383,11 @@ describe("MachineRelay Home Assistant watch", () => {
         async relayOnline(...args: unknown[]) { calls.push(["online", ...args]); },
         async relayOffline(...args: unknown[]) { calls.push(["offline", ...args]); },
         async haReport(...args: unknown[]) { calls.push(["report", ...args]); },
+        // A beat is one call: that the node is here, then each thing it reports.
+        async relayBeat(shopId: string, key: string, channel: string, options: unknown, reports: unknown[]) {
+          calls.push(["online", shopId, key, channel, options]);
+          for (const report of reports) calls.push(["report", shopId, key, report]);
+        },
       }),
     };
     return { ...ctx, calls };
@@ -412,6 +423,60 @@ describe("MachineRelay Home Assistant watch", () => {
     await relay.webSocketMessage(ws as any, beat);
     const session = (ws.deserializeAttachment() as { session: string }).session;
     expect(calls).toEqual([["online", "shop-1", "machine-1", "m_chan", { session, restart: true }]]);
+  });
+
+  it("tells the hub of a standby once and then keeps quiet, until its watch changes hands or five minutes pass", async () => {
+    const { relay, sockets, calls } = withHub();
+    await relay.fetch(upgradeWithChannel());
+    const ws = sockets[0]!;
+    await relay.webSocketMessage(ws as any, JSON.stringify({ action: "CLIENT_HELLO", body: { auth: "bearer", events: [], features: ["ha.watch"] } }));
+    const session = (ws.deserializeAttachment() as { session: string }).session;
+    const standby = JSON.stringify({ jsonrpc: "2.0", method: "io.heartbeat", params: { ha: [] } });
+    const offered = ["online", "shop-1", "machine-1", "m_chan", { session, restart: true }];
+    calls.length = 0;
+    // The hub knows its candidates: a node with no watch has nothing new to say a minute later.
+    for (let beat = 0; beat < 5; beat++) await relay.webSocketMessage(ws as any, standby);
+    expect(calls).toEqual([offered]);
+    // The hub hands it the watch and it still reports none: that is news at once.
+    expect((await relay.watchHa({ term: 1, connections: [] })).ok).toBe(true);
+    await relay.webSocketMessage(ws as any, standby);
+    await relay.webSocketMessage(ws as any, standby);
+    expect(calls).toEqual([offered, offered]);
+    // Five minutes on it says so again, which is what brings back a candidate the hub let go of.
+    ws.serializeAttachment({ ...(ws.deserializeAttachment() as object), standbyToldAt: Date.now() - 5 * 60_000 });
+    await relay.webSocketMessage(ws as any, standby);
+    await relay.webSocketMessage(ws as any, standby);
+    expect(calls).toEqual([offered, offered, offered]);
+  });
+
+  it("makes one call to the hub for a watching beat, with every connection's health, at every beat", async () => {
+    const { relay, sockets, calls } = withHub();
+    const beats: unknown[][] = [];
+    const hub = (relay as any).env.SHOP_HUB.getByName();
+    (relay as any).env.SHOP_HUB = { getByName: () => ({ ...hub, async relayBeat(...args: unknown[]) { beats.push(args); return hub.relayBeat(...args); } }) };
+    await relay.fetch(upgradeWithChannel());
+    const ws = sockets[0]!;
+    await relay.webSocketMessage(ws as any, JSON.stringify({ action: "CLIENT_HELLO", body: { auth: "bearer", events: [], features: ["ha.watch"] } }));
+    const session = (ws.deserializeAttachment() as { session: string }).session;
+    const health = [{ term: 3, connection: "ha_1", connected: true, error: null }, { term: 3, connection: "ha_2", connected: false, error: "refused" }];
+    const watching = JSON.stringify({ jsonrpc: "2.0", method: "io.heartbeat", params: { ha: health } });
+    calls.length = 0;
+    await relay.webSocketMessage(ws as any, watching);
+    expect(beats).toHaveLength(1);
+    // What the hub hears is what it heard as separate calls, in the same order.
+    expect(calls).toEqual([
+      ["online", "shop-1", "machine-1", "m_chan", { session, restart: false }],
+      ["report", "shop-1", "machine-1", { method: "ha.status", params: health[0] }],
+      ["report", "shop-1", "machine-1", { method: "ha.status", params: health[1] }],
+    ]);
+    // A lease is renewed by every beat: a watching node is never kept quiet.
+    await relay.webSocketMessage(ws as any, watching);
+    await relay.webSocketMessage(ws as any, watching);
+    expect(beats).toHaveLength(3);
+    // It loses its watch: the first beat without one is heard at once.
+    await relay.webSocketMessage(ws as any, JSON.stringify({ jsonrpc: "2.0", method: "io.heartbeat", params: { ha: [] } }));
+    expect(beats).toHaveLength(4);
+    expect(calls.at(-1)).toEqual(["online", "shop-1", "machine-1", "m_chan", { session, restart: true }]);
   });
 
   it("uses the same heartbeat expiry to mark the IO offline and withdraw its HA assignment without a page refresh", async () => {
@@ -535,5 +600,57 @@ describe("MachineRelay capabilities", () => {
     const { relay, sockets } = fixture();
     attachAgent(sockets);
     expect((await relay.getCapabilities()).online).toBe(true);
+  });
+});
+
+describe("MachineRelay launcher pages", () => {
+  const upgrade = () =>
+    new Request("https://prism.test/node/ws", {
+      headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-machine": "machine-1", "x-prism-relay-kind": "launcher" },
+    });
+  const beat = (program: string | null, maintenance = false) =>
+    JSON.stringify({ jsonrpc: "2.0", method: "node.heartbeat", params: { program, uptime: 1, maintenance } });
+  const connected = async () => {
+    const made = fixture();
+    const told: Array<[unknown, string]> = [];
+    (made.env as any).SHOP_HUB = { getByName: () => new Proxy({}, {
+      get: (_, name) => async (...args: unknown[]) => { if (name === "pagesChanged") told.push(args as [unknown, string]); },
+    }) };
+    await made.relay.fetch(upgrade());
+    const ws = made.sockets[0] as any;
+    /** The page pushes since the last look. */
+    const pushed = () => told.splice(0).map(([scope, reason]) => `${JSON.stringify(scope)} ${reason}`);
+    return { ...made, ws, pushed };
+  };
+  const PAGE = '{"device":"machine-1"}';
+
+  it("tells the pages when it connects, changes game or enters maintenance, and not on a beat that changes nothing", async () => {
+    const { relay, ws, pushed } = await connected();
+    expect(pushed()).toEqual([`${PAGE} link`]);
+    await relay.webSocketMessage(ws, beat("maimai"));
+    expect(pushed()).toEqual([`${PAGE} device`]);
+    await relay.webSocketMessage(ws, beat("maimai"));
+    expect(pushed()).toEqual([]);
+    await relay.webSocketMessage(ws, beat("maimai", true));
+    expect(pushed()).toEqual([`${PAGE} device`]);
+    await relay.webSocketMessage(ws, beat(null, true));
+    expect(pushed()).toEqual([`${PAGE} device`]);
+  });
+
+  it("knows the game a switch started before the next beat, and keeps it after a failed one", async () => {
+    const { relay, ws, pushed } = await connected();
+    await relay.webSocketMessage(ws, beat("maimai"));
+    pushed();
+    const switchTo = async (id: string, name: string, outcome: Record<string, unknown>) => {
+      const reply = relay.callNode("host.switch", { name }, { id });
+      await relay.webSocketMessage(ws, JSON.stringify({ jsonrpc: "2.0", id, ...outcome }));
+      return reply;
+    };
+    expect((await switchTo("a", "chat", { result: {} })).ok).toBe(true);
+    expect((await relay.nodeStatus()).program).toBe("chat");
+    expect(pushed()).toEqual([`${PAGE} device`]);
+    expect((await switchTo("b", "vip", { error: { code: 1, message: "启动失败" } })).ok).toBe(false);
+    expect((await relay.nodeStatus()).program).toBe("chat");
+    expect(pushed()).toEqual([]);
   });
 });

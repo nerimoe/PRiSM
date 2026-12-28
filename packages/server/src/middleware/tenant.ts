@@ -1,7 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import {
   createD1Executor,
-  createD1Repositories,
   type D1DatabaseLike,
 } from "@prism/adapter-d1";
 import {
@@ -11,7 +10,6 @@ import {
   capProgressAt,
   createAssetDefinitionEffectProvider,
   createAvailableAssetReader,
-  createBusinessItemOrderService,
   createIntegrationService,
   createPlayerAuthService,
   createPlayerCommandService,
@@ -19,10 +17,8 @@ import {
   createSettlementService,
   createSetupService,
   createSettingsService,
-  createStaffApiTokenService,
   createStaffAssetDefinitionService,
   createStaffAssetService,
-  createStaffBusinessItemService,
   createStaffPlayerService,
   createStaffPricingService,
   createStaffPricingEffectService,
@@ -30,14 +26,16 @@ import {
   createStaffOperationsService,
   createStaffReportService,
   createVersionedPricingResolvers,
-  createStaffUserService,
   createPricingSessionOrchestrator,
   PLAYER_BILLING_LOCK_SCOPE,
   withOperationLease,
   type StartPlayerSessionCommand,
 } from "@prism/application";
 import { createResourceBilling } from "../resources/activation.js";
-import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
+import { applyDuePricingChanges, forgetPricingChangeSchedule, pendingPlanUsers } from "../pricing-changes.js";
+import { settledBill, withOrigin, type FactOrigin } from "../events/shop-facts.js";
+import { shopRepositories } from "../events/shop-repositories.js";
+import type { DeviceEventChannel } from "@prism/core";
 import { createOccupancy } from "../resources/occupancy/service.js";
 import { createRoster } from "../resources/roster.js";
 import { resourcePlanUsers } from "../resources/repository.js";
@@ -60,6 +58,7 @@ let depsCache = new WeakMap<D1DatabaseLike, Map<string, CachedShopDependencies>>
 
 export function clearShopDependenciesCache(): void {
   depsCache = new WeakMap();
+  forgetPricingChangeSchedule();
 }
 
 /**
@@ -157,12 +156,8 @@ export function createShopDependencies(input: {
   const id = input.id ?? (() => crypto.randomUUID());
   const shopId = input.shop.id;
 
-  const repos = createD1Repositories({
-    db: input.db,
-    shopId,
-    id,
-    now,
-  });
+  // Committing through these is all there is to committing: see `events/shop-repositories.ts`.
+  const repos = shopRepositories({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId, id, now });
 
   const queries = createSqlReadModels({
     executor: createD1Executor(input.db, shopId),
@@ -239,9 +234,8 @@ export function createShopDependencies(input: {
   };
 
   const pricingSessions = createPricingSessionOrchestrator({
-    sessions: repos.sessions as typeof repos.sessions & {
-      applyTransition: NonNullable<typeof repos.sessions.applyTransition>;
-    },
+    sessions: repos.sessions,
+    events: repos.events,
     operationLocks: repos.operationLocks,
     pricingCatalog,
     canStartPlanAt: ({ config, at }) =>
@@ -249,21 +243,13 @@ export function createShopDependencies(input: {
         config: { ...config.provider, timeZone: config.provider.timeZone ?? (input.shop.time_zone || "UTC") },
         at,
       }),
-    // A seat belongs to its mahjong session: when a switch or a stop ends that
-    // session, the player is no longer seated.
-    afterClose: async (closed) => {
-      await input.db
-        .prepare("DELETE FROM mahjong_seats WHERE shop_id = ? AND session_id IN (SELECT value FROM json_each(?))")
-        .bind(shopId, JSON.stringify(closed.map((session) => session.id)))
-        .run();
-    },
     // Display only: a session is labelled by its plan.
     labelOf: (planId, catalog) => catalog.find((config) => config.id === planId)?.name,
     now,
     id,
   });
 
-  const resourceBilling = createResourceBilling({
+  const billingByResource = createResourceBilling({
     db: input.db,
     shopId,
     pricingCatalog,
@@ -293,6 +279,19 @@ export function createShopDependencies(input: {
     now,
   });
 
+  // A scheduled price change that is due is put in place before anything reads
+  // or starts a resource's billing, so entering after the moment always gets
+  // the new prices, whether or not a timer has fired yet.
+  const dueChanges = () => applyDuePricingChanges({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId }, now());
+  const resourceBilling: typeof billingByResource = {
+    ...billingByResource,
+    planOf: async (resourceId) => (await dueChanges(), billingByResource.planOf(resourceId)),
+    preview: async (target) => (await dueChanges(), billingByResource.preview(target)),
+    activate: async (target) => (await dueChanges(), billingByResource.activate(target)),
+    rulesOf: async (target) => (await dueChanges(), billingByResource.rulesOf(target)),
+    admits: async (target) => (await dueChanges(), billingByResource.admits(target)),
+  };
+
   const deviceActions = createDeviceActionService({
     db: input.db,
     env: input.env ?? ({ DB: input.db, URL_ENCRYPTION_KEY: input.encryptionKey } as Env),
@@ -318,6 +317,7 @@ export function createShopDependencies(input: {
 
   const staffAssetCommands = createStaffAssetService({
     assets: repos.assets,
+    events: repos.events,
     availableAssets,
     assetDefinitions: repos.assetDefinitions,
     operationLocks: repos.operationLocks,
@@ -328,6 +328,7 @@ export function createShopDependencies(input: {
   const staffPlayerCommands = createStaffPlayerService({
     players: repos.players,
     assets: repos.assets,
+    events: repos.events,
     assetDefinitions: repos.assetDefinitions,
     redeems: repos.redeems,
     playerIdentities: repos.playerIdentities,
@@ -345,6 +346,7 @@ export function createShopDependencies(input: {
 
   let playerCommands = createPlayerCommandService({
     sessions: repos.sessions,
+    events: repos.events,
     pricingConfigs: repos.pricingConfigs,
     resolvePricingConfigs: async (playerId) =>
       (await playerPricing(playerId)).configs,
@@ -390,7 +392,7 @@ export function createShopDependencies(input: {
   playerCommands = { ...playerCommands, startSession: startPlanSession };
 
   // A shop billing without any time plan keeps one placeholder session a visit.
-  function startPlaceholder(command: Pick<StartPlayerSessionCommand, "playerId" | "label" | "metadata">) {
+  function startPlaceholder(command: Pick<StartPlayerSessionCommand, "playerId" | "label" | "metadata" | "resourceId">) {
     return withOperationLease(
       { repository: repos.operationLocks, scope: PLAYER_BILLING_LOCK_SCOPE, resourceId: command.playerId, id, now },
       async () => {
@@ -404,7 +406,8 @@ export function createShopDependencies(input: {
 
   let playerCheckoutCommands = createSettlementService({
     players: repos.players,
-    commitCheckout: repos.commitCheckout,
+    events: repos.events,
+    describeCheckout: settledBill,
     sessions: repos.sessions,
     operationLocks: repos.operationLocks,
     assets: repos.assets,
@@ -450,6 +453,7 @@ export function createShopDependencies(input: {
 
   const playerRedeemCommands = createRedeemService({
     assets: repos.assets,
+    events: repos.events,
     assetDefinitions: repos.assetDefinitions,
     availableAssets,
     redeems: repos.redeems,
@@ -461,10 +465,13 @@ export function createShopDependencies(input: {
   const staffAssetDefinitionCommands = createStaffAssetDefinitionService({
     assetDefinitions: repos.assetDefinitions,
     pricingEffects: repos.pricingEffects,
+    events: repos.events,
+    now,
   });
 
   const staffRedeemCommands = createStaffRedeemService({
     redeems: repos.redeems,
+    events: repos.events,
     assetDefinitions: repos.assetDefinitions,
     id,
     now,
@@ -472,12 +479,17 @@ export function createShopDependencies(input: {
 
   const staffPricingEffectCommands = createStaffPricingEffectService({
     pricingEffects: repos.pricingEffects,
+    events: repos.events,
     id,
   });
 
   const staffPricingCommands = createStaffPricingService({
     pricingConfigs: repos.pricingConfigs,
-    planUsers: (planId) => resourcePlanUsers(input.db, shopId, planId),
+    events: repos.events,
+    planUsers: async (planId) => [
+      ...(await resourcePlanUsers(input.db, shopId, planId)),
+      ...(await pendingPlanUsers(input.db, shopId, planId, input.shop.time_zone || "UTC")),
+    ],
     async getDefaultTimeZone() {
       return input.shop.time_zone || "UTC";
     },
@@ -485,42 +497,15 @@ export function createShopDependencies(input: {
     now,
   });
 
-  const staffBusinessItemCommands = createStaffBusinessItemService({
-    businessItems: repos.businessItems,
-    id,
-    now,
-  });
-
-  const businessItemOrderCommands = createBusinessItemOrderService({
-    businessItems: repos.businessItems,
-    businessItemOrders: repos.businessItemOrders,
-    sessions: repos.sessions,
-    assets: repos.assets,
-    availableAssets,
-    operationLocks: repos.operationLocks,
-    id,
-    now,
-  });
-
   const staffSettingsCommands = createSettingsService({
     system: repos.system,
-  });
-
-  const staffApiTokenCommands = createStaffApiTokenService({
-    system: repos.system,
-    id,
+    events: repos.events,
+    managedStore: { name: input.shop.name, timeZone: input.shop.time_zone },
     now,
-    createSecret,
-  });
-
-  const staffUserCommands = createStaffUserService({
-    system: repos.system,
-    id,
-    now,
-    hashPassword,
   });
 
   const setupCommands = createSetupService({
+    events: repos.events,
     system: repos.system,
     assetDefinitions: repos.assetDefinitions,
     id,
@@ -534,6 +519,7 @@ export function createShopDependencies(input: {
   let integrationCommands = createIntegrationService({
     players: repos.players,
     playerIdentities: repos.playerIdentities,
+    events: repos.events,
     registerPlayer: (player) => staffPlayerCommands.createPlayer(player),
     sessions: repos.sessions,
     playerCommands,
@@ -568,17 +554,6 @@ export function createShopDependencies(input: {
     },
   };
 
-  // Wrap playerCheckoutCommands.checkout
-  const origCheckout = playerCheckoutCommands.checkout;
-  playerCheckoutCommands = {
-    ...playerCheckoutCommands,
-    checkout: (checkoutInput) =>
-      origCheckout({
-        ...checkoutInput,
-        closeSessionsBeforeBalanceCheck: false,
-      }),
-  };
-
   const staffOperations = createStaffOperationsService({
     staffQueries: queries.staffQueries,
     checkout: playerCheckoutCommands,
@@ -600,7 +575,7 @@ export function createShopDependencies(input: {
     listMachineConnections: () => listMachineConnections(deviceRuntime),
   };
 
-  const occupancy = createOccupancy({ db: input.db, shopId, now });
+  const occupancy = createOccupancy({ db: input.db, env: input.env ?? ({ DB: input.db } as Env), shopId, now });
   return {
     repositories: repos,
     playerQueries: queries.playerQueries,
@@ -634,11 +609,7 @@ export function createShopDependencies(input: {
     staffRedeemCommands,
     staffRedeemQueries: queries.staffRedeemQueries,
     staffPricingCommands,
-    staffBusinessItemCommands,
-    businessItemOrderCommands,
     staffSettingsCommands,
-    staffApiTokenCommands,
-    staffUserCommands,
     deviceActions,
     setupCommands,
     playerAuthCommands,
@@ -706,7 +677,7 @@ export async function setTenantFromShop(
 }
 
 /** Where a request stands for the facts its services publish: its door, its client, its `waitUntil`. */
-export function requestOrigin(c: Context<AppBindings>, channel: FactOrigin["via"]["channel"]): FactOrigin {
+export function requestOrigin(c: Context<AppBindings>, channel: DeviceEventChannel): FactOrigin {
   return {
     via: { channel, resourceId: null },
     defer: (work) => {
@@ -727,24 +698,25 @@ export function shopServices(c: Context<AppBindings>, shop: TenantShop, origin: 
 }
 
 /**
- * Which door a shop request came in by: the scanned page and the player's own
- * pages, the merchant board and the cashier, or a token on the HTTP API.
+ * Which door a request came in by: the scanned page and the player's own pages
+ * (a machine's too), a token on the HTTP API, or else the merchant board, the
+ * cashier and whatever else staff use.
  */
-function originChannel(path: string): FactOrigin["via"]["channel"] {
+export function originChannel(path: string): DeviceEventChannel {
   const channel = path.match(/^\/api\/v1\/shops\/[^/]+\/([^/]+)/)?.[1];
-  if (channel === "player") return "page";
-  if (channel === "integration") return "api";
+  if (channel === "player" || /^\/api\/v1\/(devices|machines)\//.test(path)) return "page";
+  if (channel === "integration" || path.startsWith("/api/v1/integration/")) return "api";
   return "merchant";
 }
 
-/** A shop row as tenant requests see it: one location check switch for all three. */
+/** Preserve the independent entry, checkout and resource location gates. */
 export function tenantShop(shopRow: TenantShop): TenantShop {
-  const enabled = +(!!(
-    shopRow.checkin_geo ||
-    shopRow.checkout_geo ||
-    shopRow.machine_geo
-  ));
-  return { ...shopRow, checkin_geo: enabled, checkout_geo: enabled, machine_geo: enabled };
+  return {
+    ...shopRow,
+    checkin_geo: +!!shopRow.checkin_geo,
+    checkout_geo: +!!shopRow.checkout_geo,
+    machine_geo: +!!shopRow.machine_geo,
+  };
 }
 
 /** The shop row every tenant request reads, by code or ID. */
@@ -767,7 +739,9 @@ export async function readTenantShop(db: D1DatabaseLike, shopCode: string): Prom
       COALESCE(b.machine_geo, 0) AS machine_geo,
       COALESCE(b.bot_contact, '') AS bot_contact,
       CASE WHEN s.hero_data IS NULL OR s.hero_data = '' THEN NULL ELSE '/api/v1/shops/' || s.public_id || '/hero?v=' || COALESCE(s.hero_hash, 'original') END AS hero_url,
-      COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone
+      COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone,
+      COALESCE((SELECT json_extract(value_json, '$.enabled') FROM app_settings WHERE shop_id = s.id AND key = 'player.privacy'), 0) AS privacy_mode_enabled,
+      (SELECT value_json FROM app_settings WHERE shop_id = s.id AND key = 'player.binding_policy') AS binding_policy_json
     FROM shops s
     LEFT JOIN shop_billing_settings b ON b.shop_id = s.id
     WHERE s.public_id = ? OR s.id = ?`,

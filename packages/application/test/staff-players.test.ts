@@ -1,12 +1,13 @@
+import { playerEvents } from "./memory-players";
 import { describe, expect, it } from "bun:test";
 import {
   AssetDefinitionRepository,
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   Present,
   Player,
+  PlayerDeleteBlockers,
   PlayerIdentity,
   PlayerIdentityRepository,
   PlayerRepository,
@@ -15,10 +16,12 @@ import {
   yuanOf,
 } from "@prism/core";
 import { createStaffPlayerService } from "../src/index";
+import { MemoryAssetRepository } from "./memory-assets";
 
 class MemoryPlayerRepository implements PlayerRepository {
   saved: Player[] = [];
   statuses: Array<{ playerId: string; status: PlayerStatus }> = [];
+  blockers?: Partial<PlayerDeleteBlockers>;
 
   constructor(private readonly players: Player[] = []) {}
 
@@ -37,40 +40,27 @@ class MemoryPlayerRepository implements PlayerRepository {
   async updateStatus(playerId: string, status: PlayerStatus): Promise<void> {
     this.statuses.push({ playerId, status });
   }
-}
 
-class MemoryAssetRepository implements AssetRepository {
-  savedHoldings: AssetHolding[][] = [];
-  ledgerEntries: AssetLedgerEntry[] = [];
-  assetTransactions: AssetTransaction[] = [];
-
-  constructor(private readonly holdings: AssetHolding[] = []) {}
-
-  async listAssetHoldings(): Promise<AssetHolding[]> {
-    return this.holdings.map((holding) => ({ ...holding }));
+  async delete(playerId: string): Promise<void> {
+    const remove = (items: Player[]) => {
+      const idx = items.findIndex((player) => player.id === playerId);
+      if (idx >= 0) items.splice(idx, 1);
+    };
+    remove(this.players);
+    remove(this.saved);
   }
 
-  async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }: Parameters<AssetRepository["commitAssetTransaction"]>[0]): Promise<void> {
-    const next = this.holdings
-      .filter((holding) => !holding.id || !holdingChanges.deleteIds.includes(holding.id))
-      .map((holding) => ({ ...holding }));
-    for (const holding of holdingChanges.upserts) {
-      const index = next.findIndex((existing) => existing.id === holding.id);
-      if (index >= 0) next[index] = { ...holding };
-      else next.push({ ...holding });
-    }
-    this.holdings.splice(0, this.holdings.length, ...next);
-    this.savedHoldings.push(next.map((holding) => ({ ...holding })));
-    this.assetTransactions.push({ ...transaction });
-    this.ledgerEntries.push(...assetLedgerEntries.map((entry) => ({ ...entry, transactionId: transaction.id })));
-  }
-
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> {
-    return this.ledgerEntries.map((entry) => ({ ...entry }));
-  }
-
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> {
-    return [];
+  async findDeleteBlockers(): Promise<PlayerDeleteBlockers> {
+    return {
+      sessions: 0,
+      checkouts: 0,
+      tableSeats: 0,
+      pricingHistory: 0,
+      presentClaims: 0,
+      deviceOperations: 0,
+      activeOccupancies: 0,
+      ...this.blockers,
+    };
   }
 }
 
@@ -100,6 +90,16 @@ class MemoryPlayerIdentityRepository implements PlayerIdentityRepository {
     remove(this.saved);
   }
 
+  async deleteByPlayerId(playerId: string): Promise<void> {
+    const prune = (items: PlayerIdentity[]) => {
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        if (items[i]!.playerId === playerId) items.splice(i, 1);
+      }
+    };
+    prune(this.identities);
+    prune(this.saved);
+  }
+
   async findPlayerByIdentity(provider: string, subject: string): Promise<Player | null> {
     const identity = [...this.identities, ...this.saved].find(
       (candidate) => candidate.provider === provider && candidate.subject === subject,
@@ -116,6 +116,7 @@ describe("createStaffPlayerService", () => {
   it("creates a player with active status", async () => {
     const players = new MemoryPlayerRepository();
     const service = createStaffPlayerService({
+      events: playerEvents(players),
       players,
       id: () => "player-1",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -139,6 +140,7 @@ describe("createStaffPlayerService", () => {
     const assets = new MemoryAssetRepository();
     const ids = ["player-1", "holding-1"];
     const service = createStaffPlayerService({
+      events: assets.alsoApplying({ player: (player) => players.save(player) }),
       players,
       assets,
       id: () => ids.shift() ?? "extra-id",
@@ -173,16 +175,13 @@ describe("createStaffPlayerService", () => {
         },
       ],
     ]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:player.register.grant:player-1",
+        name: "signup.granted",
         playerId: "player-1",
-        kind: "player.register.grant",
-        refId: "player-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
-          grantCount: 1,
-        },
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: { grantCount: 1, source: "player.register.grant" },
       },
     ]);
     expect(assets.ledgerEntries).toEqual([
@@ -192,7 +191,6 @@ describe("createStaffPlayerService", () => {
         delta: centsOf(80),
         reason: "player.register.grant",
         refId: "player-1",
-        transactionId: "asset-tx:player.register.grant:player-1",
       },
     ]);
   });
@@ -217,7 +215,6 @@ describe("createStaffPlayerService", () => {
       ],
     } satisfies Present;
     const assetDefinitions: AssetDefinitionRepository = {
-      async save() {},
       async findByCode() {
         return null;
       },
@@ -236,6 +233,7 @@ describe("createStaffPlayerService", () => {
     };
     const ids = ["player-1", "holding-1"];
     const service = createStaffPlayerService({
+      events: assets.alsoApplying({ player: (player) => players.save(player) }),
       players,
       assets,
       assetDefinitions,
@@ -261,10 +259,10 @@ describe("createStaffPlayerService", () => {
         expiresAt: null,
       },
     ]);
-    expect(assets.assetTransactions[0]).toMatchObject({
-      kind: "player.register.present",
-      refId: "present-welcome",
-      metadata: {
+    expect(assets.events[0]).toMatchObject({
+      name: "signup.granted",
+      payload: {
+        source: "player.register.present",
         presentId: "present-welcome",
         presentName: "新用户欢迎包",
         grantCount: 1,
@@ -289,6 +287,7 @@ describe("createStaffPlayerService", () => {
       },
     ]);
     const service = createStaffPlayerService({
+      events: playerEvents(players),
       players,
       id: () => "unused",
       now: () => new Date("2026-06-07T10:00:00.000Z"),
@@ -318,6 +317,7 @@ describe("createStaffPlayerService", () => {
     ]);
     const playerIdentities = new MemoryPlayerIdentityRepository(players);
     const service = createStaffPlayerService({
+      events: playerEvents(players, playerIdentities),
       players,
       playerIdentities,
       id: () => "unused",
@@ -366,16 +366,90 @@ it("allows cashier external identities without changing payment mode and reserve
   const player: Player = { id: "cashier", displayName: "前台玩家", status: "active", paymentMode: "cashier", createdAt: new Date() };
   const players = new MemoryPlayerRepository([player]);
   const playerIdentities = new MemoryPlayerIdentityRepository(players);
-  const service = createStaffPlayerService({ players, playerIdentities, id: () => "unused", now: () => new Date() });
+  const service = createStaffPlayerService({ events: playerEvents(players, playerIdentities), players, playerIdentities, id: () => "unused", now: () => new Date() });
   expect(await service.bindPlayerIdentity({ playerId: player.id, provider: " OneBot ", subject: " 114514 " }))
     .toMatchObject({ playerId: player.id, provider: "onebot", subject: "114514" });
   expect(await service.resolvePlayerIdentity({ provider: "onebot", subject: "114514" })).toEqual(player);
   expect(await players.findById(player.id)).toEqual(player);
   await expect(service.bindPlayerIdentity({ playerId: player.id, provider: " WEB-ACCOUNT ", subject: "account-id" }))
     .rejects.toMatchObject({ code: "ACCOUNT_IDENTITY_READ_ONLY" });
-  await expect(service.deletePlayerIdentity({ playerId: player.id, provider: "web-account", subject: "account-id" }))
-    .rejects.toMatchObject({ code: "ACCOUNT_IDENTITY_READ_ONLY" });
+  await playerIdentities.save({ playerId: player.id, provider: "web-account", subject: "account-id", createdAt: new Date() });
+  await service.deletePlayerIdentity({ playerId: player.id, provider: "web-account", subject: "account-id" });
+  expect(await service.resolvePlayerIdentity({ provider: "web-account", subject: "account-id" })).toBeNull();
   expect(playerIdentities.saved).toHaveLength(1);
   await service.deletePlayerIdentity({ playerId: player.id, provider: " ONEBOT ", subject: " 114514 " });
   expect(playerIdentities.saved).toHaveLength(0);
+});
+
+it("deletes empty profiles cleanly, enforces blockers, and clears holdings when confirmed", async () => {
+  const player: Player = { id: "player-del", displayName: "测试小号", status: "active", createdAt: new Date("2026-06-07T10:00:00.000Z") };
+  const players = new MemoryPlayerRepository([player]);
+  const playerIdentities = new MemoryPlayerIdentityRepository(players, [
+    { playerId: player.id, provider: "qqbot", subject: "OPENID_1", createdAt: new Date("2026-06-07T10:00:00.000Z") },
+  ]);
+  const assets = new MemoryAssetRepository([
+    { id: "h-paid", assetType: "currency", assetCode: "paid", quantity: centsOf(12.5) },
+  ]).alsoApplying({
+    playerDelete: async (playerId) => {
+      await playerIdentities.deleteByPlayerId(playerId);
+      await players.delete(playerId);
+    },
+  });
+  let seq = 0;
+  const service = createStaffPlayerService({
+    events: assets,
+    players,
+    assets,
+    playerIdentities,
+    id: () => `id-${++seq}`,
+    now: () => new Date("2026-06-07T12:00:00.000Z"),
+  });
+
+  players.blockers = { tableSeats: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_ACTIVE_SEAT" });
+  players.blockers = { activeOccupancies: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_ACTIVE_OCCUPANCY" });
+  players.blockers = { sessions: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { checkouts: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { pricingHistory: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { presentClaims: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = { deviceOperations: 1 };
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_RECORDS" });
+  players.blockers = {};
+
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_HAS_ASSETS" });
+  const deleted = await service.deletePlayer({ staffId: "staff-1", playerId: player.id, clearAssets: true });
+  expect(deleted).toEqual({
+    playerId: player.id,
+    displayName: "测试小号",
+    deletedIdentities: [{ provider: "qqbot", subject: "OPENID_1" }],
+    clearedHoldings: 1,
+  });
+  expect(await players.findById(player.id)).toBeNull();
+  expect(await playerIdentities.listByPlayerId(player.id)).toEqual([]);
+  expect(await assets.listAssetHoldings()).toEqual([]);
+  expect(assets.ledgerEntries).toEqual([
+    {
+      assetType: "currency",
+      assetCode: "paid",
+      delta: -centsOf(12.5),
+      reason: "staff.player.delete",
+      refId: player.id,
+    },
+  ]);
+  expect(assets.events.at(-1)).toMatchObject({
+    name: "player.deleted",
+    playerId: player.id,
+    staffId: "staff-1",
+    payload: {
+      displayName: "测试小号",
+      identities: [{ provider: "qqbot", subject: "OPENID_1" }],
+      clearedHoldings: 1,
+    },
+  });
+  await expect(service.deletePlayer({ playerId: player.id })).rejects.toMatchObject({ code: "PLAYER_NOT_FOUND" });
 });

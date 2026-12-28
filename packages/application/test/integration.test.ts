@@ -1,3 +1,4 @@
+import { playerEvents } from "./memory-players";
 import { centsOf as moneyFixture, centsOfInteger as integerFixture } from "@prism/core";
 import { describe, expect, it } from "bun:test";
 import {
@@ -141,6 +142,7 @@ describe("createIntegrationService", () => {
       metadata?: Record<string, unknown>;
     }> = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -183,6 +185,7 @@ describe("createIntegrationService", () => {
     const identities = new MemoryPlayerIdentityRepository(players);
     const registeredNames: string[] = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       registerPlayer: async ({ displayName }) => {
@@ -257,6 +260,7 @@ describe("createIntegrationService", () => {
     ]);
     const starts: Array<{ playerId: string; pricingConfigIds?: string[]; label?: string; metadata?: Record<string, unknown> }> = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -322,6 +326,7 @@ describe("createIntegrationService", () => {
     ]);
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -367,6 +372,7 @@ describe("createIntegrationService", () => {
     const sessions = new MemorySessionRepository();
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -397,6 +403,7 @@ describe("createIntegrationService", () => {
     const identities = new MemoryPlayerIdentityRepository(players);
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -425,6 +432,7 @@ describe("createIntegrationService", () => {
     const sessions = new MemorySessionRepository();
     const devices = recordingDeviceActions();
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -478,6 +486,7 @@ describe("createIntegrationService", () => {
       quantity: centsOf(120),
     } satisfies AssetHolding;
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       playerCommands: {
@@ -636,6 +645,7 @@ describe("createIntegrationService", () => {
   it("rejects missing identity when autoRegister is false", async () => {
     const players = new MemoryPlayerRepository();
     const service = createIntegrationService({
+      events: playerEvents(players),
       players,
       playerIdentities: new MemoryPlayerIdentityRepository(players),
       playerCommands: {
@@ -687,6 +697,7 @@ describe("createIntegrationService", () => {
     ]);
     const sessions = new MemorySessionRepository([session]);
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -770,6 +781,7 @@ describe("createIntegrationService", () => {
     ]);
     const stopped: Array<{ playerId: string; sessionId: string }> = [];
     const service = createIntegrationService({
+      events: playerEvents(players, identities),
       players,
       playerIdentities: identities,
       sessions,
@@ -816,36 +828,24 @@ describe("createIntegrationService", () => {
     expect(stopped).toEqual([{ playerId: "player-1", sessionId: "staff-created-session" }]);
   });
 
-  it("keeps a platform's name on its identity, and gives it to the player only in place of a stand-in", async () => {
-    const service = (player: Player) => {
-      const players = new MemoryPlayerRepository([player]);
-      const identities = new MemoryPlayerIdentityRepository(players, [
-        { playerId: player.id, provider: "qq", subject: "123456", createdAt: new Date("2026-07-07T10:00:00.000Z") },
-      ]);
-      return {
-        players, identities,
-        integration: createIntegrationService({
-          players,
-          playerIdentities: identities,
-          playerCommands: { async startSession() { throw new Error("not used"); } },
-          now: () => new Date("2026-07-07T10:30:00.000Z"),
-          id: () => "unused",
-        }),
-      };
-    };
+  it("keeps a platform's name exclusively on its identity without mutating players.display_name", async () => {
     const created = new Date("2026-07-07T10:00:00.000Z");
+    const player: Player = { id: "player-1", displayName: "Player 75", status: "active", createdAt: created };
+    const players = new MemoryPlayerRepository([player]);
+    const identities = new MemoryPlayerIdentityRepository(players, [
+      { playerId: player.id, provider: "qq", subject: "123456", createdAt: created },
+    ]);
+    const integration = createIntegrationService({
+      events: playerEvents(players, identities),
+      players,
+      playerIdentities: identities,
+      playerCommands: { async startSession() { throw new Error("not used"); } },
+      now: () => new Date("2026-07-07T10:30:00.000Z"),
+      id: () => "unused",
+    });
 
-    // A real name stays: a second platform must not rename the player back and forth.
-    const named = service({ id: "player-1", displayName: "店里叫他阿明", status: "active", createdAt: created });
-    const kept = await named.integration.resolvePlayerByIdentity({ identityKey: "qq:123456", displayName: "New Platform Nickname" });
-    expect(kept.displayName).toBe("店里叫他阿明");
-    expect(named.players.saved).toEqual([]);
-    expect(named.identities.names.get("qq:123456")).toBe("New Platform Nickname");
-
-    // An imported stand-in is filled from the platform.
-    const imported = service({ id: "player-1", displayName: "Player 75", status: "active", createdAt: created });
-    const filled = await imported.integration.resolvePlayerByIdentity({ identityKey: "qq:123456", displayName: "New Platform Nickname" });
-    expect(filled.displayName).toBe("New Platform Nickname");
-    expect(imported.players.saved.find((p) => p.id === "player-1")!.displayName).toBe("New Platform Nickname");
+    await integration.resolvePlayerByIdentity({ identityKey: "qq:123456", displayName: "New Platform Nickname" });
+    expect(players.saved).toEqual([]);
+    expect(identities.names.get("qq:123456")).toBe("New Platform Nickname");
   });
 });

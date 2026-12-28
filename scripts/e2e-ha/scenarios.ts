@@ -1,6 +1,6 @@
 /**
  * End-to-end scenarios against the real thing: Home Assistant in docker, the platform under `wrangler dev`,
- * and the real firmware watcher (hinata-aimeio-rs `remote.rs` / `ha.rs`) compiled for macOS as `io_sim`.
+ * and the real firmware watcher (hinata-io `remote.rs` / `ha.rs`) compiled for macOS as `io_sim`.
  *
  *   bun run scripts/e2e-ha/scenarios.ts [scenario ...]
  *
@@ -25,7 +25,7 @@ const { origin, shop, owner, admin, ha, devices } = cfg as {
   ha: { url: string; adminToken: string };
   devices: Record<"a" | "b" | "lounge", { id: string; relayToken?: string }>;
 };
-const IO_BIN = process.env.IO_SIM ?? "/Users/neri/Projects/hinata-aimeio-rs/tools/mac-test/target/debug/io_sim";
+const IO_BIN = process.env.IO_SIM ?? `${import.meta.dir}/../../clients/hinata-io/tools/mac-test/target/debug/io_sim`;
 const LEASE_MS = 150_000;
 
 // ---------------------------------------------------------------- reporting
@@ -132,7 +132,7 @@ function d1(): Database {
 const liveConnections = () =>
   (d1().query("SELECT connection_id FROM ha_event_connections WHERE shop_id=?").all(shop.id) as { connection_id: string }[]).map((row) => row.connection_id);
 const eventCount = (deviceId: string, capability: string) =>
-  (d1().query("SELECT count(*) AS n FROM device_events WHERE device_id=? AND capability=?").get(deviceId, capability) as { n: number }).n;
+  (d1().query("SELECT count(*) AS n FROM shop_events WHERE device_id=? AND capability=?").get(deviceId, capability) as { n: number }).n;
 async function until<T>(what: string, produce: () => T | Promise<T>, ms = 15_000): Promise<T | null> {
   const end = Date.now() + ms;
   while (Date.now() < end) {

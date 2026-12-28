@@ -1,7 +1,8 @@
-import { parseLocalDateTime } from "@prism/core";
+import { GiftStoreEditor } from "./GiftStoreEditor";
+import { IdentityGroupsTab } from "./IdentityGroups";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Download, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { displayDateTime } from "../bill-time";
 import { useScrollFade } from "../use-scroll-fade";
@@ -15,7 +16,7 @@ import {
   effectSummary,
 } from "./AssetDetails";
 import type { Effect, Grant, Present, RedeemCode } from "./asset-types";
-import { RedeemCodeExport } from "./RedeemCodeExport";
+import { RedeemCodeCreateModal, RedeemCodesTab } from "./RedeemCodesTab";
 import {
   ActionForm,
   Field,
@@ -33,19 +34,43 @@ import {
   type Asset,
 } from "./shared";
 
+const tableBtn = `${button} !min-h-8 !px-3.5 !py-1 !text-[12.5px]`;
+
+function StatusPill({
+  item,
+}: {
+  item: { activeAt?: string | null; expiresAt?: string | null; status?: string };
+}) {
+  const { t } = useI18n();
+  const label = availabilityLabel(item, t);
+  const archived = item.status === "archived";
+  const expired =
+    !archived && Boolean(item.expiresAt && Date.parse(item.expiresAt) <= Date.now());
+  const pending =
+    !archived && !expired && Boolean(item.activeAt && Date.parse(item.activeAt) > Date.now());
+  const tone = archived ? "" : expired ? "is-fail" : pending ? "is-warn" : "is-ok";
+  return (
+    <span className={`admin-badge ${tone}`}>
+      <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+      {label}
+    </span>
+  );
+}
+
 export function AssetsPage() {
   const { t } = useI18n();
-  const { canWrite, timeZone } = useMerchant();
+  const { can, timeZone } = useMerchant();
+  const canWrite = can("assets.manage");
   const request = useStaffApi();
   const assets = useResource<{ assetDefinitions: Asset[] }>(
     "asset-definitions",
   );
   const effects = useResource<{ pricingEffects: Effect[] }>("pricing-effects");
   const presents = useResource<{ presents: Present[] }>("presents");
-  const codes = useResource<{ redeemCodes: RedeemCode[] }>("redeem-codes");
+  const [codesRevision, setCodesRevision] = useState(0);
   // The tab is in the URL so other pages can link straight to gifts or codes.
   const [params, setParams] = useSearchParams();
-  const tabs = ["assets", "effects", "gifts", "codes"];
+  const tabs = ["assets", "effects", "gifts", "codes", "store", "identities"];
   const tab = tabs.includes(params.get("tab") ?? "") ? params.get("tab")! : "assets";
   const setTab = (next: string) => {
     const query = new URLSearchParams(params);
@@ -59,7 +84,7 @@ export function AssetsPage() {
   const [effect, setEffect] = useState<Effect | null>(null);
   const [gift, setGift] = useState(false);
   const [code, setCode] = useState(false);
-  const [exportingCodes, setExportingCodes] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [detail, setDetail] = useState<
     | { kind: "asset"; item: Asset }
@@ -78,7 +103,7 @@ export function AssetsPage() {
     assets.reload();
     effects.reload();
     presents.reload();
-    codes.reload();
+    setCodesRevision((value) => value + 1);
   };
   const visibleAssets =
     assets.data?.assetDefinitions.filter(
@@ -92,7 +117,6 @@ export function AssetsPage() {
     presents.data?.presents.filter(
       (p) => showArchived || p.status !== "archived",
     ) ?? [];
-  const visibleCodes = codes.data?.redeemCodes ?? [];
   const createLabel =
     tab === "assets"
       ? "新建资产"
@@ -100,7 +124,9 @@ export function AssetsPage() {
         ? "新建优惠"
         : tab === "gifts"
           ? "新建礼物"
-          : "生成兑换码";
+          : tab === "identities"
+            ? "新建身份组"
+            : "新建兑换码";
   function startCreate() {
     if (tab === "assets") {
       setCreatingAsset(true);
@@ -126,28 +152,17 @@ export function AssetsPage() {
         config: null,
       });
     else if (tab === "gifts") setGift(true);
+    else if (tab === "identities") setCreatingGroup(true);
     else setCode(true);
   }
-  const activePresents = presents.data?.presents.some((p) => p.status !== "archived") ?? false;
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <h2 className="text-xl font-semibold">{t("资产与兑换")}</h2>
-        {canWrite && (
-          <button
-            className={primary}
-            onClick={startCreate}
-          >
-            <Plus size={16} />
-            {t(createLabel)}
-          </button>
-        )}
-      </header>
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="scroll-fade min-w-0 flex-1">
           <nav
             ref={tabRef}
-            className="flex gap-1 overflow-x-auto border-b border-ink/10"
+            data-tour="assets-nav"
+            className="flex gap-1.5 overflow-x-auto py-0.5"
             aria-label={t("资产分类")}
           >
             {[
@@ -155,10 +170,13 @@ export function AssetsPage() {
               ["effects", "优惠"],
               ["gifts", "礼物"],
               ["codes", "兑换码"],
+              ["store", "商店"],
+              ["identities", "身份组"],
             ].map(([key, label]) => (
               <button
                 key={key}
-                className={`focus-ring whitespace-nowrap border-b-2 px-4 py-3 text-sm ${tab === key ? "border-mint font-semibold text-ink" : "border-transparent text-ink/55 hover:text-ink"}`}
+                type="button"
+                className={`focus-ring admin-chip ${tab === key ? "is-active" : ""}`}
                 onClick={() => setTab(key!)}
                 aria-current={tab === key ? "page" : undefined}
               >
@@ -167,22 +185,30 @@ export function AssetsPage() {
             ))}
           </nav>
         </div>
-        {tab !== "codes" && (
-          <label className="flex shrink-0 items-center gap-2 pb-1 text-sm">
-            <input
-              type="checkbox"
-              checked={showArchived}
-              onChange={(e) => setShowArchived(e.target.checked)}
-            />
-            {t("显示已归档")}
-          </label>
-        )}
-        {tab === "codes" && visibleCodes.length > 0 && (
-          <button className={button} onClick={() => setExportingCodes(true)}>
-            <Download size={16} />
-            {t("导出兑换码")}
-          </button>
-        )}
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          {tab !== "codes" && tab !== "store" && tab !== "identities" && (
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 text-[13px] text-[var(--admin-text-2)]">
+              <input
+                type="checkbox"
+                role="switch"
+                className="admin-switch"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+              />
+              {t("显示已归档")}
+            </label>
+          )}
+          {canWrite && tab !== "store" && (
+            <button
+              data-tour="assets-create-btn"
+              className={primary}
+              onClick={startCreate}
+            >
+              <Plus size={15} />
+              {t(createLabel)}
+            </button>
+          )}
+        </div>
       </div>
       {tab === "assets" &&
         (!assets.data ? (
@@ -225,11 +251,11 @@ export function AssetsPage() {
                       {a.expiresAt ? date(a.expiresAt) : t("永久有效")}
                     </p>
                   </td>
-                  <td className={cell}>{availabilityLabel(a, t)}</td>
+                  <td className={cell}><StatusPill item={a} /></td>
                   <td className={cell}>
                     <div className="flex flex-wrap gap-2">
                       <button
-                        className={button}
+                        className={tableBtn}
                         onClick={() => setDetail({ kind: "asset", item: a })}
                       >
                         {t("详情")}
@@ -238,7 +264,7 @@ export function AssetsPage() {
                         <>
                           {a.status !== "archived" && (
                             <button
-                              className={button}
+                              className={tableBtn}
                               onClick={() => {
                                 setCreatingAsset(false);
                                 setEditing(a);
@@ -248,7 +274,7 @@ export function AssetsPage() {
                             </button>
                           )}
                           <button
-                            className={button}
+                            className={tableBtn}
                             onClick={() =>
                               setConfirmation({
                                 name: a.name,
@@ -294,11 +320,11 @@ export function AssetsPage() {
                         : t("每日最多 {count} 次", { count: e.limitPerDay })}
                     </p>
                   </td>
-                  <td className={cell}>{availabilityLabel(e, t)}</td>
+                  <td className={cell}><StatusPill item={e} /></td>
                   <td className={cell}>
                     <div className="flex flex-wrap gap-2">
                       <button
-                        className={button}
+                        className={tableBtn}
                         onClick={() => setDetail({ kind: "effect", item: e })}
                       >
                         {t("详情")}
@@ -307,14 +333,14 @@ export function AssetsPage() {
                         <>
                           {e.status !== "archived" && (
                             <button
-                              className={button}
+                              className={tableBtn}
                               onClick={() => setEffect(e)}
                             >
                               {t("编辑")}
                             </button>
                           )}
                           <button
-                            className={button}
+                            className={tableBtn}
                             onClick={() =>
                               setConfirmation({
                                 name: e.name,
@@ -362,18 +388,18 @@ export function AssetsPage() {
                   <td className={cell}>
                     {t(p.oncePerPlayer ? "每位玩家仅限一次" : "可重复领取")}
                   </td>
-                  <td className={cell}>{availabilityLabel(p, t)}</td>
+                  <td className={cell}><StatusPill item={p} /></td>
                   <td className={cell}>
                     <div className="flex flex-wrap gap-2">
                       <button
-                        className={button}
+                        className={tableBtn}
                         onClick={() => setDetail({ kind: "present", item: p })}
                       >
                         {t("详情")}
                       </button>
                       {canWrite && (
                         <button
-                          className={button}
+                          className={tableBtn}
                           onClick={() =>
                             setConfirmation({
                               name: p.name,
@@ -390,83 +416,36 @@ export function AssetsPage() {
               ))}
           </Table>
         ))}
-      {tab === "codes" &&
-        (!codes.data ? (
-          <State error={codes.error} />
-        ) : !visibleCodes.length ? (
-          <Empty
-            title="还没有兑换码"
-            hint={activePresents ? "兑换码让玩家自己领取礼物。" : "兑换码让玩家自己领取礼物，先创建一个礼物。"}
-            action={
-              !canWrite
-                ? undefined
-                : activePresents
-                  ? { label: createLabel, run: startCreate }
-                  : { label: "创建礼物", run: () => setTab("gifts") }
-            }
-          />
-        ) : (
-          <Table headers={["兑换码", "礼物", "使用次数", "到期", "操作"]}>
-            {visibleCodes.map((c) => (
-              <tr key={c.id}>
-                <td className={cell}>
-                  <code className="select-all">{c.code}</code>
-                  {c.redemptions?.length ? (
-                    <details className="mt-2 text-xs">
-                      <summary className="cursor-pointer">
-                        {t("兑换记录")}
-                      </summary>
-                      {c.redemptions.map((r, i) => (
-                        <p className="mt-2" key={i}>
-                          {r.playerDisplayName} · {date(r.redeemedAt)}
-                        </p>
-                      ))}
-                    </details>
-                  ) : null}
-                </td>
-                <td className={cell}>
-                  {presents.data?.presents.find((p) => p.id === c.presentId)
-                    ?.name ?? "—"}
-                </td>
-                <td className={cell}>
-                  {c.usageCount} / {c.maxUseCount}
-                </td>
-                <td className={`${cell} whitespace-nowrap`}>
-                  {date(c.expiresAt)}
-                </td>
-                <td className={cell}>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      className={button}
-                      onClick={() => setDetail({ kind: "code", item: c })}
-                    >
-                      {t("详情")}
-                    </button>
-                    {canWrite && (
-                      <button
-                        className={button}
-                        onClick={() =>
-                          setConfirmation({
-                            name: c.code,
-                            path: `redeem-codes/${segment(c.id)}/revoke`,
-                          })
-                        }
-                      >
-                        {t("撤销")}
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </Table>
-        ))}
-      {exportingCodes && (
-        <RedeemCodeExport
-          codes={visibleCodes}
+      {tab === "identities" && (
+        <IdentityGroupsTab
+          assets={assets.data?.assetDefinitions ?? []}
+          creating={creatingGroup}
+          onCreate={() => setCreatingGroup(true)}
+          onCloseCreate={() => setCreatingGroup(false)}
+        />
+      )}
+      {tab === "store" && (
+        <GiftStoreEditor
           presents={presents.data?.presents ?? []}
+          assets={assets.data?.assetDefinitions ?? []}
+          onOpenGifts={() => setTab("gifts")}
+        />
+      )}
+      {tab === "codes" && (
+        <RedeemCodesTab
+          presents={presents.data?.presents ?? []}
+          canWrite={canWrite}
           timeZone={timeZone}
-          close={() => setExportingCodes(false)}
+          reloadKey={codesRevision}
+          onCreate={() => setCode(true)}
+          onOpenGifts={() => setTab("gifts")}
+          onViewDetail={(c) => setDetail({ kind: "code", item: c })}
+          onRevoke={(c) =>
+            setConfirmation({
+              name: c.code,
+              path: `redeem-codes/${segment(c.id)}/revoke`,
+            })
+          }
         />
       )}
       {detail && (
@@ -613,13 +592,15 @@ export function AssetsPage() {
                     ))}
                 </select>
               </Field>
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+                <span>{t("数量可叠加（同一玩家可以持有多份）")}</span>
                 <input
                   name="stackable"
                   type="checkbox"
+                  role="switch"
+                  className="admin-switch"
                   defaultChecked={editing.stackable}
                 />
-                {t("数量可叠加（同一玩家可以持有多份）")}
               </label>
             </section>
           </ActionForm>
@@ -678,9 +659,11 @@ export function AssetsPage() {
                 defaultValue={effect.limitPerDay ?? ""}
               />
             </Field>
-            <label className="flex gap-2 text-sm">
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm">
               <input
                 type="checkbox"
+                role="switch"
+                className="admin-switch"
                 name="consumable"
                 defaultChecked={effect.consumable}
               />
@@ -701,77 +684,15 @@ export function AssetsPage() {
         </Modal>
       )}
       {code && (
-        <Modal title="生成兑换码" close={() => setCode(false)}>
-          <ActionForm
-            done={() => {
-              setCode(false);
-              reload();
-            }}
-            label="生成"
-            submit={(f) =>
-              request("redeem-codes/batch", "POST", {
-                presentId: f.get("present"),
-                prefix: f.get("prefix"),
-                count: Number(f.get("count")),
-                maxUseCount: Number(f.get("uses")),
-                activeAt: null,
-                expiresAt: f.get("expires")
-                  ? parseLocalDateTime(
-                      String(f.get("expires")).slice(0, 10),
-                      String(f.get("expires")).slice(11, 16),
-                      timeZone,
-                    ).toISOString()
-                  : null,
-              })
-            }
-          >
-            <Field label="礼物">
-              <select className={input} required name="present" defaultValue="">
-                <option value="" disabled>
-                  {t("请选择")}
-                </option>
-                {presents.data?.presents
-                  .filter((p) => p.status !== "archived")
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            <Field label="前缀">
-              <input className={input} name="prefix" maxLength={24} />
-            </Field>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="生成数量">
-                <input
-                  className={input}
-                  name="count"
-                  type="number"
-                  min="1"
-                  max="100"
-                  step="1"
-                  defaultValue="1"
-                  required
-                />
-              </Field>
-              <Field label="每码可用次数">
-                <input
-                  className={input}
-                  name="uses"
-                  type="number"
-                  min="1"
-                  step="1"
-                  defaultValue="1"
-                  required
-                />
-              </Field>
-            </div>
-            <Field label="到期时间">
-              <input className={input} type="datetime-local" name="expires" />
-            </Field>
-          </ActionForm>
-        </Modal>
+        <RedeemCodeCreateModal
+          presents={presents.data?.presents ?? []}
+          timeZone={timeZone}
+          onClose={() => setCode(false)}
+          onDone={() => {
+            setCode(false);
+            reload();
+          }}
+        />
       )}
       {confirmation && (
         <Modal title="确认操作" close={() => setConfirmation(null)}>
@@ -886,9 +807,9 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
       <Field label="名称">
         <input className={input} name="name" required />
       </Field>
-      <label className="flex gap-2 text-sm">
-        <input type="checkbox" name="once" defaultChecked />
-        {t("每位玩家仅限一次")}
+      <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+        <span>{t("每位玩家仅限一次")}</span>
+        <input type="checkbox" role="switch" className="admin-switch" name="once" defaultChecked />
       </label>
       {grants.map((g, index) => (
         <div
@@ -899,7 +820,7 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
             <select
               className={input}
               required
-              value={`${g.assetType}|${g.assetCode}`}
+              value={g.assetCode ? `${g.assetType}|${g.assetCode}` : ""}
               onChange={(e) => {
                 const [assetType, assetCode] = e.target.value.split("|");
                 setGrants(
@@ -911,7 +832,7 @@ function GiftForm({ assets, done }: { assets: Asset[]; done: () => void }) {
                 );
               }}
             >
-              <option value="|" disabled>
+              <option value="" disabled>
                 {t("请选择")}
               </option>
               {assets

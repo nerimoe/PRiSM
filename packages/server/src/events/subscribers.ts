@@ -1,3 +1,4 @@
+import { eventStoreForSubscriber } from "./shop-repositories.js";
 /**
  * Who listens to what happens at a shop's devices.
  *
@@ -10,9 +11,10 @@
  *   after a power or climate action): that is part of doing the action;
  * - what the shop hub tells from its own memory (Home Assistant power changes
  *   merged per switch, the idle rule's power-offs and warnings);
- * - a mahjong table's seats: joining and leaving tell the table's pages
- *   themselves (`routes/platform/mahjong.ts`).
+ * - a table's seats: joining and leaving tell the table's pages
+ *   themselves (`routes/platform/table.ts`).
  */
+import { readGiftOrderProofs } from "../resources/self-service-gifts.js";
 import { createD1Executor, type D1DatabaseLike } from "@prism/adapter-d1";
 import { createDeviceEventRepository } from "@prism/storage-sql";
 import type { Env } from "../bindings.js";
@@ -21,13 +23,21 @@ import { machinePoweredOff, pagesChanged, shopHub, type HubCalls } from "../dura
 import { pushSessionEvent } from "../routes/shops/live-activity-events.js";
 import { capabilitySpec } from "../resources/capabilities/catalog.js";
 import { createOccupancy } from "../resources/occupancy/service.js";
-import { announcementKeyOf, botMessage, yuanOf, type BotMessage, type Cents } from "@prism/core";
-import { announce, attemptReason, eventPlayer } from "../resources/shop-events.js";
-import { receiptMessage } from "../resources/bot-replies.js";
+import {
+  announcementKeyOf,
+  botMessage,
+  describeEventEffects,
+  extractAnnouncementValues,
+  type BotMessage,
+} from "@prism/core";
+import { resolveEffectLabelContext } from "./effect-context.js";
+import { announce, eventPlayer } from "../resources/shop-events.js";
+import { receiptMarkdown, receiptMessage } from "../resources/bot-replies.js";
 import { shopCurrencyName } from "../resources/bot.js";
 import { capabilities } from "../resources/capabilities/catalog.js";
 import type { IdleSignal } from "../resources/capabilities/idle-power.js";
 import { cameOf, type AfterSubscriber, type EventSubscriber, type Heard, type InlineSubscriber } from "./dispatcher.js";
+import { ACCOUNT_PROFILES_SQL } from "../resources/account-profiles.js";
 
 /** What a subscriber is handed besides the events: the shop they happened at. */
 export type EventContext = {
@@ -43,6 +53,10 @@ export type EventContext = {
   hub?: HubCalls;
   /** The client that asked for what happened: it shows it already and is not pushed its own news. */
   initiatorClientId?: string | null;
+  /** Destination where the initiating bot already answered this command, so announcements skip only that chat. */
+  botChannel?: string | null;
+  /** Human-readable group name (or "私聊") where the initiating bot command was run. */
+  botChannelName?: string | null;
   /** Runs work after the caller is answered (the request's `waitUntil`), apart from the other listeners. */
   later?: (work: Promise<unknown>) => void;
 };
@@ -81,26 +95,58 @@ export const occupancySubscriber: InlineSubscriber<EventContext> = {
         ? { kind: "signal" as const, name: event.name, payload: event.payload, playerId: event.playerId }
         : null;
     if (!observed) return;
-    const result = await createOccupancy({ db: context.db, shopId: context.shopId, ...(context.now ? { now: context.now } : {}) })
-      .observe({ resourceId: event.deviceId, event: observed });
+    const result = await createOccupancy({ db: context.db, env: context.env, shopId: context.shopId, ...(context.now ? { now: context.now } : {}) })
+      .observe({ resourceId: event.deviceId, event: observed, deferStartCommit: true });
     if (!result.counted) return;
     emit(cameOf(heard, { capability: "occupancy", name: "occupancy.seen", playerId: observed.playerId }));
-    if (!result.started) return;
-    // Someone starting on a resource is a fact of its own, kept in its history; being seen again is not.
+    if (!result.started || !result.effect) return;
+    // Commit `occupancy.started` atomically with `resource_occupancies` mutations via ShopEventStore.
     const started = cameOf(heard, { capability: "occupancy", name: "occupancy.started", playerId: result.started.playerId });
-    await createDeviceEventRepository(createD1Executor(context.db, context.shopId)).record({ events: [started] });
-    emit(started);
+    const nowFn = context.now ?? (() => new Date());
+    // Handed on with `emit` below, so it is told here and now rather than on its own.
+    const committed = await eventStoreForSubscriber({ db: context.db, shopId: context.shopId, now: nowFn }).commit({
+      id: started.id,
+      name: started.name,
+      capability: started.capability,
+      origin: started.origin,
+      operationId: started.operationId,
+      parentOperationId: started.parentOperationId,
+      resourceId: started.deviceId,
+      playerId: result.started.playerId,
+      payload: started.payload,
+      occurredAt: started.occurredAt,
+      via: started.via,
+    }, [result.effect]);
+    emit(committed);
   },
 };
 
-/** A card's kind as a shop calls it. */
-const CARD_KINDS: Record<string, string> = { aime: "Aime", felica: "FeliCa", banapass: "Banapass", amusement_ic: "Amusement IC" };
+/** Who a fact without a known player is about: a card nobody here owns. Anything else was staff. */
+/** The transfers a purchase's receipts showed, a line each, for staff to find in their payment records. */
+function paymentLines(payments: unknown): string {
+  return (Array.isArray(payments) ? payments as Array<Record<string, unknown>> : []).map((payment) => `付款：${[
+    payment.platform === "wechat" ? "微信" : payment.platform === "alipay" ? "支付宝" : "平台未识别",
+    `订单号 ${payment.orderNumber ?? "未识别"}`,
+    typeof payment.paymentTime === "string" ? payment.paymentTime.replace("T", " ") : "时间未识别",
+    ...(typeof payment.amountCents === "number" ? [`${payment.amountCents / 100} 元`] : []),
+  ].join(" · ")}\n`).join("");
+}
 
-/** How a card reached the game, as players say it: on the reader, or sent from a page or a bot. */
-const cardVerb = (event: { payload: Record<string, unknown>; operationId: string | null }) =>
-  (event.payload.cardFrom ?? (event.operationId ? "platform" : "reader")) === "platform" ? "虚拟刷卡" : "刷卡";
+/**
+ * The same transfers for a Markdown card. A phone shows about one transfer's amount, platform and
+ * time on a line. The order number fills most of a line by itself (32 digits for WeChat), so it goes
+ * under them bare: any label or code styling beside it wraps it onto a third line.
+ */
+function paymentMarkdown(payments: unknown): string {
+  const list = Array.isArray(payments) ? payments as Array<Record<string, unknown>> : [];
+  if (!list.length) return "";
+  return `\n\n**付款记录**（${list.length} 笔，各附交易单号）\n${list.map((payment) => `- ${[
+    ...(typeof payment.amountCents === "number" ? [`**\`${payment.amountCents / 100} 元\`**`] : []),
+    payment.platform === "wechat" ? "微信" : payment.platform === "alipay" ? "支付宝" : "平台未识别",
+    typeof payment.paymentTime === "string" ? payment.paymentTime.replace("T", " ") : "时间未识别",
+  ].join(" · ")}\n  · ${payment.orderNumber ?? "交易单号未识别"}`).join("\n")}`;
+}
 
-/** How a shop's bill is worded: what its money is called, and its clock. */
 async function shopWords(context: EventContext): Promise<{ currency: string; timeZone: string }> {
   const [currency, row] = await Promise.all([
     shopCurrencyName(context.db, context.shopId),
@@ -112,18 +158,11 @@ async function shopWords(context: EventContext): Promise<{ currency: string; tim
   return { currency, timeZone: row?.time_zone || "Asia/Shanghai" };
 }
 
-/** A signed amount as a shop reads it: `+5`, `-2.5`. */
-const signed = (amount: unknown) => (typeof amount === "number" ? `${amount > 0 ? "+" : ""}${amount}` : "");
-
-/** The numbers a cabinet's books said, as a bot names them. */
-const books = (payload: Record<string, unknown>) =>
-  Object.fromEntries(["coins", "credits", "credit"].map((key) => [key, String(typeof payload[key] === "number" ? payload[key] : 0)]));
-
 /**
- * What the shop's bots may announce: every event the catalog in `@prism/core`
- * names (`announcementKeyOf`), attempts and facts alike, told under that key
- * with what its words need. Each says where it came from, which a bot's rules
- * may ask (`ShopAnnouncementRule`).
+ * What the shop's bots may announce: every event in `@prism/core`
+ * (`announcementCatalog`) declares its own match rule, tags, label, and parameter
+ * extractors (`extractAnnouncementValues`); only rich receipt/image bills
+ * requiring async DB lookups (`shopWords`) are assembled here.
  */
 export const announcementSubscriber: AfterSubscriber<EventContext> = {
   name: "bot-announcements",
@@ -147,6 +186,12 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
     const devices = [...new Set(keyed.map(({ one }) => one.event.deviceId).filter((id): id is string => !!id))];
     const names = new Map((await context.db.prepare("SELECT id, name FROM machines WHERE shop_id = ? AND id IN (SELECT value FROM json_each(?))")
       .bind(context.shopId, JSON.stringify(devices)).all<{ id: string; name: string }>()).results.map((row) => [row.id, row.name]));
+    const effectContext = await resolveEffectLabelContext(
+      context.db,
+      context.shopId,
+      told.map(({ one }) => one.event),
+      names,
+    );
     let shop: Promise<{ currency: string; timeZone: string }> | undefined;
 
     for (const { one, key } of told) {
@@ -155,25 +200,52 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
       const who = await eventPlayer(context.db, context.shopId, forPlayer(one));
       // Somebody starting on a resource is news only when the shop knows who.
       if (key === "occupancy.started" && !who) continue;
-      const values: Record<string, string | BotMessage> = {};
-      if (key.endsWith(".refused") || key.endsWith(".failed")) values.reason = attemptReason(payload);
-      if (key === "card.consumed") values.verb = cardVerb(event);
-      if (key.startsWith("cabinet.")) Object.assign(values, books(payload));
-      if (key === "wallet.adjusted") values.amount = signed(payload.amount);
-      if (key === "card.bound") values.card = CARD_KINDS[String(payload.type)] ?? String(payload.type ?? "");
-      if (key === "checkout.settled") values.amount = String(yuanOf(payload.total as Cents));
+      const describedEffects = describeEventEffects(event.effects, effectContext);
+      const values: Record<string, string | BotMessage> = extractAnnouncementValues(key, {
+        payload,
+        operationId: event.operationId,
+        via: event.via?.channel ?? null,
+        effects: describedEffects,
+      });
+      // A bill is many lines: a bot that draws Markdown cards is given it laid out as one.
+      const markdownValues: Record<string, BotMessage> = {};
+      if (key === "gift.purchased" || key === "gift.purchase.refused") {
+        const bought = key === "gift.purchased";
+        const proofsId = bought ? payload.orderId : payload.proofsId;
+        // The event names its receipts, which are too big to be kept in it.
+        const proofs = typeof proofsId === "string" ? await readGiftOrderProofs(context.db, context.shopId, proofsId) : [];
+        const price = `${Number(payload.price) / 100} 元`;
+        values.bill = [
+          ...botMessage(bought ? "充值购买（已发放）\n" : `⛔ 充值购买被拒绝（未发放）：${values.reason ?? ""}\n`, ...(who ? [who] : []),
+            `\n项目：${payload.presentName}\n金额：${price}\n${bought ? `订单：${payload.orderId}\n` : ""}${paymentLines(payload.payments)}`),
+          ...proofs.map((image) => ({ image })),
+        ];
+        markdownValues.bill = botMessage(
+          bought ? "" : `原因：**${values.reason ?? ""}**\n`,
+          ...(who ? ["玩家：", who, "\n"] : []),
+          `项目：${payload.presentName}\n金额：**\`${price}\`** · ${bought ? "已发放" : "未发放"}`
+            + `${bought ? `\n订单：${payload.orderId}` : ""}${paymentMarkdown(payload.payments)}`,
+        );
+      }
       // A checkout is told as its bill, worded as the bot words its own checkout's; a refused one
       // by the bill as it stands when the balance fell short of it, otherwise in a line.
       if (key === "checkout.settled" || key === "checkout.refused") {
         const bill = payload.bill && typeof payload.bill === "object" ? payload.bill as Record<string, unknown> : null;
+        const anonymousActor = event.via?.channel === "page" ? "玩家" : "店员";
         values.bill = bill
           ? receiptMessage(bill, {
-            title: key === "checkout.settled" ? "🧾 结算账单" : `⛔ 结账失败：${values.reason}`,
+            title: key === "checkout.settled" ? "🧾 结算账单" : `⛔ 结账失败：${values.reason ?? ""}`,
             preview: key === "checkout.refused", who: { player: who }, ...await (shop ??= shopWords(context)),
           })
           : key === "checkout.settled"
-            ? botMessage("🧾 ", ...(who ? [who] : ["店员"]), ` 结账 ${values.amount}`)
-            : botMessage("⛔ ", ...(who ? [who] : ["店员"]), ` 结账失败：${values.reason}`);
+            ? botMessage("🧾 ", ...(who ? [who] : [anonymousActor]), ` 结账 ${values.amount ?? ""}`)
+            : botMessage("⛔ ", ...(who ? [who] : [anonymousActor]), ` 结账失败：${values.reason ?? ""}`);
+        if (bill) {
+          markdownValues.bill = botMessage(
+            key === "checkout.refused" ? `原因：**${values.reason ?? ""}**\n` : "",
+            receiptMarkdown(bill, { preview: key === "checkout.refused", who: { player: who }, ...await (shop ??= shopWords(context)) }),
+          );
+        }
       }
       const ids = key.startsWith("power.changed.") && event.deviceId
         ? together.get(`${key}@${event.occurredAt.toISOString()}`) ?? [event.deviceId]
@@ -184,9 +256,16 @@ export const announcementSubscriber: AfterSubscriber<EventContext> = {
         resourceName: ids.map((id) => names.get(id) ?? id).join("、"),
         player: who,
         via: event.via?.channel ?? null,
-        // A bot has answered its own command already and does not announce it again.
-        ...(event.via?.channel === "bot" && event.via.resourceId ? { botId: event.via.resourceId } : {}),
+        // A bot has answered its own command already and does not announce it again in that chat.
+        ...(event.via?.channel === "bot" && event.via.resourceId
+          ? {
+              botId: event.via.resourceId,
+              ...(context.botChannel ? { botChannel: context.botChannel } : {}),
+              ...(context.botChannelName ? { botChannelName: context.botChannelName } : {}),
+            }
+          : {}),
         ...(Object.keys(values).length ? { values } : {}),
+        ...(Object.keys(markdownValues).length ? { markdownValues } : {}),
       }, context.hub, event.occurredAt);
     }
   },
@@ -262,6 +341,17 @@ export const idleTimerSubscriber: AfterSubscriber<EventContext> = {
   },
 };
 
+/** What a kiosk has left moved: the pages open on it show it. */
+export const kioskStockSubscriber: AfterSubscriber<EventContext> = {
+  name: "kiosk-stock-pages",
+  when: "after",
+  wants: ["kiosk.exchanged", "stock.adjusted"],
+  async run(context, heard) {
+    const resources = new Set(heard.flatMap(({ event }) => (event.deviceId ? [event.deviceId] : [])));
+    for (const device of resources) await pagesChanged(context.env, context.shopId, { device }, "stock", context.hub);
+  },
+};
+
 /**
  * The shop's plans, prices, assets or settings changed: every open page shows
  * them, and every bill running on a phone is priced by them.
@@ -269,13 +359,22 @@ export const idleTimerSubscriber: AfterSubscriber<EventContext> = {
 export const shopChangedSubscriber: AfterSubscriber<EventContext> = {
   name: "shop-pages",
   when: "after",
-  wants: ["shop.changed"],
+  wants: [
+    // The shop's details and the settings its pages follow.
+    "shop.updated",
+    "settings.updated",
+    "billing.enabled",
+    // Scheduling a price change moves no price; one taking effect does.
+    "pricing_change.applied",
+    ...(["pricing_plan", "pricing_effect", "asset_definition"] as const).flatMap((kind) =>
+      (["created", "updated", "archived", "restored"] as const).map((what) => `${kind}.${what}` as const)),
+  ],
   async run(context) {
     const { db, env, shopId } = context;
     await pagesChanged(env, shopId, { shop: true }, "shop");
     const live = await db.prepare(
       `SELECT DISTINCT a.player_id AS playerId FROM live_activity_tokens t
-       JOIN shop_player_accounts a ON a.shop_id=t.shop_id AND a.user_id=t.user_id
+       JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id=t.shop_id AND a.user_id=t.user_id
        WHERE t.shop_id=? AND t.session_id IS NOT NULL`,
     ).bind(shopId).all<{ playerId: string }>();
     for (const { playerId } of live.results) {
@@ -295,8 +394,8 @@ export const billingSubscriber: AfterSubscriber<EventContext> = {
   name: "billing-pages",
   when: "after",
   wants: [
-    "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed",
-    "order.changed", "player.changed", "seat.changed", ...SENT,
+    "session.started", "session.stopped", "checkout.settled", "wallet.adjusted", "assets.adjusted", "gift.redeemed", "gift.purchased", "kiosk.exchanged", "signup.granted",
+    "player.changed", "player.deleted", "seat.changed", ...SENT,
   ],
   async run(context, heard) {
     const { env, shopId } = context;
@@ -324,6 +423,7 @@ export const eventSubscribers: readonly EventSubscriber<EventContext>[] = [
   occupancySubscriber,
   billingSubscriber,
   shopChangedSubscriber,
+  kioskStockSubscriber,
   announcementSubscriber,
   powerOffSubscriber,
   idleTimerSubscriber,

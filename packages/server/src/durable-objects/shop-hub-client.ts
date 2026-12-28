@@ -12,8 +12,20 @@ const log = logger("shop-hub");
 
 type ShopHubNamespace = {
   getByName(name: string): {
-    relayOnline(shopId: string, machineId: string, channel: string, options?: { session?: string; restart?: boolean }): Promise<void>;
+    relayOnline(
+      shopId: string,
+      machineId: string,
+      channel: string,
+      options?: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+    ): Promise<void>;
     relayOffline(shopId: string, machineId: string, options?: { session?: string }): Promise<void>;
+    relayBeat(
+      shopId: string,
+      machineId: string,
+      channel: string,
+      options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+      reports: readonly HaReport[],
+    ): Promise<void>;
     poweredOff(shopId: string, machineId: string): Promise<void>;
     deviceRead(shopId: string, deviceId: string, view: Record<string, unknown>): Promise<void>;
     refresh(shopId: string): Promise<void>;
@@ -23,6 +35,7 @@ type ShopHubNamespace = {
     notifyUser(userId: string, frame: Record<string, unknown>): Promise<void>;
     botsChanged(): Promise<void>;
     pagesChanged(scope: PageScope, reason: string): Promise<void>;
+    boardsChanged(what: string, deviceId?: string): Promise<void>;
     cardRead(userId: string, deviceId: string): Promise<void>;
     connectedBots(): Promise<string[]>;
     shopEvent(event: Record<string, unknown>): Promise<void>;
@@ -134,6 +147,20 @@ export async function pagesChanged(env: Env, shopId: string, scope: PageScope, r
     await (hub ?? shopHub(env, shopId))?.pagesChanged(scope, reason);
   } catch (error) {
     log.error(`could not tell pages (${reason}) that something changed`, { shopId, scope, reason, error });
+  }
+}
+
+/**
+ * Something the merchants' device boards list changed (a node connected or fell
+ * silent, its version, the game it runs): open boards read their list again.
+ * `deviceId` is the resource it is about, when there is one: the parts of a
+ * page that show one resource read only for theirs. Never throws.
+ */
+export async function boardsChanged(env: Env, shopId: string, what: string, deviceId?: string): Promise<void> {
+  try {
+    await shopHub(env, shopId)?.boardsChanged(what, deviceId);
+  } catch (error) {
+    log.error(`could not tell the boards (${what}) that something changed`, { shopId, what, error });
   }
 }
 

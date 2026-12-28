@@ -15,7 +15,7 @@ const resource = (over: Partial<Resource> = {}): Resource => ({
   hinataUrl: null,
   homeAssistant: null,
   ttlockLockId: null,
-  mahjong: null,
+  table: null,
   coinKey: 32,
   coinEnabled: true,
   coinAfterSwipe: false,
@@ -58,14 +58,59 @@ describe("resource tile", () => {
   });
 
   it("lights a resource without power by its own link, and never a door", () => {
-    expect(tileView(resource({ bot: {} as Resource["bot"], botOnline: true }), null, undefined, undefined, false).lit).toBe(true);
+    expect(tileView(resource({ host: { nodeId: "l-1", defaultProgram: null, programs: [] }, hostOnline: true }), null, undefined, undefined, false).lit).toBe(true);
     expect(tileView(resource({ relayConnection: "embedded", relayOnline: true }), null, undefined, undefined, false).lit).toBe(true);
     expect(tileView(resource({ ttlockLockId: 7 }), null, undefined, undefined, false).lit).toBe(false);
   });
 
+  it("shows cached door battery and raises fault tone on low battery", () => {
+    const ok = tileView(
+      resource({
+        ttlockLockId: 7,
+        door: {
+          lockId: 7,
+          lockAlias: "Front",
+          lockMac: null,
+          electricQuantity: 82,
+          electricUpdatedAt: null,
+          liveBatteryQueriedAt: null,
+          hasGateway: true,
+          openState: null,
+          openStateUpdatedAt: null,
+          passageMode: null,
+          featureValue: null,
+          modelNum: null,
+          firmwareRevision: null,
+          syncedAt: null,
+          lowBattery: false,
+          features: null,
+        },
+      }),
+      null,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(ok.door).toEqual({ battery: 82, lowBattery: false, hasGateway: true });
+    expect(ok.tone).toBe("off");
+
+    const low = tileView(
+      resource({
+        ttlockLockId: 7,
+        door: { ...ok.door, lockId: 7, lockAlias: "Front", lockMac: null, electricQuantity: 15, electricUpdatedAt: null, liveBatteryQueriedAt: null, hasGateway: true, openState: null, openStateUpdatedAt: null, passageMode: null, featureValue: null, modelNum: null, firmwareRevision: null, syncedAt: null, lowBattery: true, features: null },
+      }),
+      null,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(low.door).toEqual({ battery: 15, lowBattery: true, hasGateway: true });
+    expect(low.tone).toBe("bad");
+  });
+
   it("shows seats for a resource people occupy, and the countdown only while it runs", () => {
-    const occupancy: ResourceOccupancyView = { resourceId: "m1", capacity: 4, source: "mahjong", occupants: [] };
-    const table = resource({ homeAssistant: ha, mahjong: { capacity: 4, pricingConfigIds: [] } });
+    const occupancy: ResourceOccupancyView = { resourceId: "m1", capacity: 4, source: "table", occupants: [] };
+    const table = resource({ homeAssistant: ha, table: { capacity: 4, pricingConfigIds: [] } });
     expect(tileView(table, { watching: true, power: "on" }, occupancy, "2026-11-07T22:40:00Z", false)).toMatchObject({
       seats: { capacity: 4, occupants: [] }, powerOffAt: "2026-11-07T22:40:00Z",
     });

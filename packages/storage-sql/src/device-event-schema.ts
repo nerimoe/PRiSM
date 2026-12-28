@@ -7,7 +7,40 @@
  * Capability names, event kinds and action names are validated by the
  * capability catalog in code, never by CHECK constraints.
  */
+/** Written as the partial indexes `shop_events_asset_effects` and `shop_events_player_asset_effects` have it, so SQLite serves asset-effect queries from them. */
+export const ASSET_EFFECTS_CONDITION = `instr(effects_json, '"kind":"asset"') > 0`;
+/** Written as the partial index `shop_events_orders` has it, so SQLite serves all-order queries from it without sorting. */
+export const ORDER_EVENT_NAMES = ["gift.purchased", "gift.redeemed", "kiosk.exchanged"] as const;
+export const ORDER_EVENTS_CONDITION = "name IN ('gift.purchased', 'gift.redeemed', 'kiosk.exchanged')";
+
 export const deviceEventSchema = [
+  `CREATE TABLE IF NOT EXISTS shop_nodes (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    channel TEXT NOT NULL,
+    credential_hash TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (channel)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS shop_nodes_credential ON shop_nodes(credential_hash) WHERE credential_hash IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS shop_nodes_shop_kind ON shop_nodes(shop_id, kind)`,
+  `CREATE TABLE IF NOT EXISTS node_presence (
+    channel TEXT PRIMARY KEY,
+    shop_id TEXT NOT NULL,
+    online INTEGER NOT NULL DEFAULT 0 CHECK (online IN (0, 1)),
+    e2ee INTEGER NOT NULL DEFAULT 0 CHECK (e2ee IN (0, 1)),
+    version TEXT,
+    model TEXT,
+    program TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS node_presence_shop ON node_presence(shop_id)`,
   `CREATE TABLE IF NOT EXISTS device_capabilities (
     shop_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
@@ -19,7 +52,7 @@ export const deviceEventSchema = [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (shop_id, device_id, capability)
   )`,
-  `CREATE TABLE IF NOT EXISTS device_events (
+  `CREATE TABLE IF NOT EXISTS shop_events (
     shop_id TEXT NOT NULL,
     id TEXT NOT NULL,
     device_id TEXT,
@@ -35,6 +68,7 @@ export const deviceEventSchema = [
     occurred_at TEXT NOT NULL,
     via TEXT,
     via_resource_id TEXT,
+    effects_json TEXT,
     PRIMARY KEY (shop_id, id)
   )`,
   `CREATE TABLE IF NOT EXISTS device_operations (
@@ -102,10 +136,21 @@ export const deviceEventSchema = [
     UNIQUE (shop_id, card_hash)
   )`,
   `CREATE INDEX IF NOT EXISTS resource_occupancies_open ON resource_occupancies(shop_id, resource_id, ended_at)`,
+  // A shop's open occupancies alone: who is on its resources now must not read every stay it ever had.
+  `CREATE INDEX IF NOT EXISTS resource_occupancies_shop_open ON resource_occupancies(shop_id, resource_id) WHERE ended_at IS NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS device_capabilities_credential ON device_capabilities(credential_hash) WHERE credential_hash IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS device_events_device ON device_events(shop_id, device_id, occurred_at)`,
-  `CREATE INDEX IF NOT EXISTS device_events_operation ON device_events(shop_id, operation_id)`,
-  `CREATE INDEX IF NOT EXISTS device_events_via ON device_events(shop_id, via_resource_id, occurred_at) WHERE via_resource_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS shop_events_device ON shop_events(shop_id, device_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS shop_events_shop_occurred ON shop_events(shop_id, occurred_at, id)`,
+  `CREATE INDEX IF NOT EXISTS shop_events_shop_name ON shop_events(shop_id, name, occurred_at, id)`,
+  `CREATE INDEX IF NOT EXISTS shop_events_orders ON shop_events(shop_id, occurred_at, id) WHERE ${ORDER_EVENTS_CONDITION}`,
+  `CREATE INDEX IF NOT EXISTS shop_events_operation ON shop_events(shop_id, operation_id)`,
+  // Reading what changed (a player's asset history, grants in a period) looks only at events with asset effects.
+  `CREATE INDEX IF NOT EXISTS shop_events_order_marks ON shop_events(shop_id, json_extract(payload_json, '$.orderEventId'), occurred_at) WHERE name IN ('order.voided', 'order.restored')`,
+  `CREATE INDEX IF NOT EXISTS shop_events_checkout_marks ON shop_events(shop_id, json_extract(payload_json, '$.checkoutId'), occurred_at DESC, id DESC) WHERE name IN ('checkout.archived', 'checkout.restored')`,
+  `CREATE INDEX IF NOT EXISTS shop_events_machine_logins ON shop_events(occurred_at DESC, id DESC) WHERE name = 'machine.login'`,
+  `CREATE INDEX IF NOT EXISTS shop_events_asset_effects ON shop_events(shop_id, occurred_at, id) WHERE ${ASSET_EFFECTS_CONDITION}`,
+  `CREATE INDEX IF NOT EXISTS shop_events_player_asset_effects ON shop_events(shop_id, player_id, occurred_at, id) WHERE ${ASSET_EFFECTS_CONDITION}`,
+  `CREATE INDEX IF NOT EXISTS shop_events_via ON shop_events(shop_id, via_resource_id, occurred_at) WHERE via_resource_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS device_operations_player ON device_operations(shop_id, player_id, requested_at)`,
   `CREATE INDEX IF NOT EXISTS device_operations_device ON device_operations(shop_id, device_id, requested_at)`,
   `CREATE INDEX IF NOT EXISTS device_operations_action ON device_operations(shop_id, action, requested_at)`,

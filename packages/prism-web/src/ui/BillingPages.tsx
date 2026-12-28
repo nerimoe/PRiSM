@@ -1,13 +1,15 @@
+import type { PlatformBindingMode } from "@prism/core";
 import { pricingPreview } from "./merchant/pricing-preview";
 import { billTime } from "./bill-time";
 import { pricingInZone } from "./merchant/pricing-clock";
 import type { Pricing } from "./merchant/Pricing";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Api, api, InlineError } from "../api";
+import { Api, api, InlineError, type ResourceGroup, type ShopLocationMode } from "../api";
 import { useI18n } from "../i18n";
 import { BillingConversionWizard } from "./merchant/BillingSetup";
 import { IdentityPolicyPicker } from "./merchant/IdentityPolicyPicker";
+import { groupResourcesByGroup } from "./merchant/resource-group-grouping";
 import { identityPolicy, identityPolicySettings } from "./merchant/setup-guide";
 import { primary, useMerchant } from "./merchant/shared";
 
@@ -15,7 +17,12 @@ export type Settings = {
   cashierEnabled: boolean;
   autoRegister: boolean;
   identityBindingRequired: boolean;
+  requiredBindingProviders?: string[];
+  requiredBindingMode?: PlatformBindingMode;
+  availableBindingProviders?: string[];
   locationEnabled: boolean;
+  locationMode?: ShopLocationMode;
+  locationRssiThreshold?: number;
   checkinGeo: boolean;
   checkoutGeo: boolean;
   machineGeo: boolean;
@@ -109,12 +116,12 @@ export const post = (body: unknown = {}) => ({
 export async function operationLocation(required: boolean) {
   if (!required) return undefined;
   if (!navigator.geolocation)
-    throw new Error("当前浏览器不支持定位，请联系店员");
+    throw new InlineError("当前浏览器不支持定位，请联系店员", "LOCATION_REQUIRED");
   const position = await new Promise<GeolocationPosition>((resolve, reject) =>
     navigator.geolocation.getCurrentPosition(
       resolve,
       (error) => reject(error.code === error.PERMISSION_DENIED
-        ? new Error("需要定位权限才能确认你在店内")
+        ? new InlineError("需要定位权限才能确认你在店内", "LOCATION_REQUIRED")
         : new InlineError("定位获取失败，请重试")),
       { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
     ),
@@ -133,31 +140,37 @@ export function BillingSettings({
 }: {
   shopCode: string;
   embedded?: boolean;
-  section?: "billing" | "players" | "devices" | null;
+  section?: "billing" | "players" | null;
 }) {
   const { t } = useI18n();
   const { shopId } = useMerchant();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [rules, setRules] = useState<EntryRule[]>([]);
-  const [resources, setResources] = useState<{ id: string; name: string }[]>([]);
+  const [resources, setResources] = useState<{ id: string; name: string; resourceGroupId?: string }[]>([]);
+  const [groups, setGroups] = useState<ResourceGroup[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [savedSection, setSavedSection] = useState<typeof section>(null);
   const [errorSection, setErrorSection] = useState<typeof section>(null);
   const [converting, setConverting] = useState(false);
   const load = useCallback(async () => {
-    const [s, r, m] = await Promise.all([
+    const [s, r, m, g] = await Promise.all([
       api<Settings>(shopApi(shopCode, "settings")),
       api<{ pricingConfigs: EntryRule[] }>(
         shopApi(shopCode, "staff/pricing-configs"),
       ),
       shopId ? Api.machines(shopId).then((result) => result.machines).catch(() => []) : Promise.resolve([]),
+      shopId ? Api.resourceGroups(shopId).then((result) => result.resourceGroups).catch(() => []) : Promise.resolve([]),
     ]);
-    setResources(m.map((machine) => ({ id: machine.id, name: machine.name })));
+    setResources(m.map((machine) => ({ id: machine.id, name: machine.name, resourceGroupId: machine.resourceGroupId })));
+    setGroups(g);
     setSettings({
       ...s,
       cashierEnabled: s.cashierEnabled ?? false,
       identityBindingRequired: s.identityBindingRequired ?? true,
+      requiredBindingProviders: s.requiredBindingProviders ?? [],
+      requiredBindingMode: s.requiredBindingMode ?? "any",
+      availableBindingProviders: s.availableBindingProviders ?? [],
     });
     setRules(r.pricingConfigs);
   }, [shopCode, shopId]);
@@ -166,9 +179,7 @@ export function BillingSettings({
   }, [load]);
   if (!settings)
     return section ? <p role="status">{error || t("加载中...")}</p> : null;
-  const flags = {
-    locationEnabled: "启用位置校验",
-  } as const;
+
   // A shop bills wherever a resource group or resource has a plan. Without a
   // balance asset nothing can bill yet, so quick setup creates one together
   // with a full-day plan for the default group.
@@ -194,17 +205,31 @@ export function BillingSettings({
                     cashierEnabled: settings.cashierEnabled,
                     cashierResourceId: settings.cashierResourceId ?? null,
                   }
-                : savingSection === "players"
-                  ? {
-                      identityBindingRequired: settings.identityBindingRequired,
-                      autoRegister: settings.autoRegister,
-                    }
-                  : { locationEnabled: settings.locationEnabled };
+                : {
+                    identityBindingRequired: settings.identityBindingRequired,
+                    autoRegister: settings.autoRegister,
+                    requiredBindingProviders: settings.requiredBindingProviders ?? [],
+                    requiredBindingMode: settings.requiredBindingMode ?? "any",
+                  };
             const result = await api<Settings>(shopApi(shopCode, "settings"), {
               method: "PUT",
-              body: JSON.stringify({ ...current, ...patch }),
+              body: JSON.stringify({ ...current, ...patch, locationEnabled: undefined }),
             });
-            setSettings(previous => previous && { ...previous, billingConfiguration: result.billingConfiguration });
+            setSettings((previous) =>
+              previous && {
+                ...previous,
+                billingConfiguration: result.billingConfiguration,
+                ...(result.requiredBindingProviders !== undefined
+                  ? { requiredBindingProviders: result.requiredBindingProviders }
+                  : {}),
+                ...(result.requiredBindingMode !== undefined
+                  ? { requiredBindingMode: result.requiredBindingMode }
+                  : {}),
+                ...(result.availableBindingProviders !== undefined
+                  ? { availableBindingProviders: result.availableBindingProviders }
+                  : {}),
+              },
+            );
             setSavedSection(savingSection);
             window.dispatchEvent(new Event("prism-shop-settings"));
           } catch (e) {
@@ -216,13 +241,7 @@ export function BillingSettings({
       >
         <fieldset disabled={busy} className="grid gap-4">
           <h4 className="font-semibold">
-            {t(
-              section === "players"
-                ? "玩家如何进店"
-                : section === "devices"
-                  ? "位置校验"
-                  : "入场与收银",
-            )}
+            {t(section === "players" ? "玩家如何进店" : "入场与收银")}
           </h4>
           {section === "billing" && needsConversion && (
             <div className="grid gap-3 rounded-lg bg-ink/5 p-4 text-sm">
@@ -244,92 +263,83 @@ export function BillingSettings({
                   {t("资源组与计费")}
                 </Link>
               </p>
-              <label className="grid gap-2">
-                <span className="flex items-center gap-3">
-                  <input
-                    type="checkbox"
-                    checked={settings.cashierEnabled}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        cashierEnabled: e.target.checked,
-                      })
-                    }
-                  />
-                  {t("启用前台收银")}
-                </span>
-                <span className="pl-7 text-sm leading-relaxed text-ink/60">
-                  {t(
-                    "默认关闭。开启后，在「在店」页面连接读卡器，使用卡片昵称档案计时并现场收款。关闭前须结清前台账单。",
-                  )}
-                </span>
-              </label>
-              {settings.cashierEnabled && (
-                <label className="grid gap-2 pl-7 text-sm">
-                  <span className="font-medium">{t("前台资源")}</span>
-                  <select
-                    className="focus-ring min-h-11 rounded-lg border border-ink/20 bg-panel px-3 py-2"
-                    value={settings.cashierResourceId ?? ""}
-                    onChange={(e) => setSettings({ ...settings, cashierResourceId: e.target.value || null })}
-                  >
-                    <option value="">{t("请选择")}</option>
-                    {resources.map((resource) => (
-                      <option key={resource.id} value={resource.id}>{resource.name}</option>
-                    ))}
-                  </select>
-                  <span className="text-ink/60">
-                    {t("前台刷卡入场按这个资源计费：它自己的方案，否则是它所在资源组的方案。")}
+              <div data-tour="settings-billing-cashier" className="grid gap-4">
+                <label className="grid cursor-pointer gap-2">
+                  <span className="flex items-center justify-between gap-3">
+                    <span className="font-medium">{t("启用前台收银")}</span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="admin-switch"
+                      checked={settings.cashierEnabled}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          cashierEnabled: e.target.checked,
+                        })
+                      }
+                    />
+                  </span>
+                  <span className="text-sm leading-relaxed text-ink/60">
+                    {t(
+                      "默认关闭。开启后，在「在店」页面连接读卡器，使用卡片昵称档案计时并现场收款。关闭前须结清前台账单。",
+                    )}
                   </span>
                 </label>
-              )}
+                {settings.cashierEnabled && (
+                  <label className="grid gap-2 pl-7 text-sm">
+                    <span className="font-medium">{t("前台资源")}</span>
+                    <select
+                      className="focus-ring min-h-11 rounded-lg border border-ink/20 bg-panel px-3 py-2"
+                      value={settings.cashierResourceId ?? ""}
+                      onChange={(e) => setSettings({ ...settings, cashierResourceId: e.target.value || null })}
+                    >
+                      <option value="">{t("请选择")}</option>
+                      {groupResourcesByGroup(resources, groups).map((groupSection) => (
+                        <optgroup
+                          key={groupSection.group?.id ?? "__ungrouped__"}
+                          label={t(groupSection.group?.name ?? "未分组")}
+                        >
+                          {groupSection.resources.map((resource) => (
+                            <option key={resource.id} value={resource.id}>{resource.name}</option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <span className="text-ink/60">
+                      {t("前台刷卡入场按这个资源计费：它自己的方案，否则是它所在资源组的方案。")}
+                    </span>
+                  </label>
+                )}
+              </div>
             </>
           )}
           {section === "players" && (
-            <IdentityPolicyPicker
-              name="settings-identity-policy"
-              value={identityPolicy(settings)}
-              change={(policy) =>
-                setSettings({ ...settings, ...identityPolicySettings(policy) })
-              }
-            />
+            <div data-tour="settings-identity-picker">
+              <IdentityPolicyPicker
+                name="settings-identity-policy"
+                value={identityPolicy(settings)}
+                change={(policy) =>
+                  setSettings({ ...settings, ...identityPolicySettings(policy) })
+                }
+                requiredProviders={settings.requiredBindingProviders ?? []}
+                requiredMode={settings.requiredBindingMode ?? "any"}
+                availableProviders={settings.availableBindingProviders ?? []}
+                onRequiredChange={({ requiredBindingProviders, requiredBindingMode }) =>
+                  setSettings({
+                    ...settings,
+                    requiredBindingProviders,
+                    requiredBindingMode,
+                  })
+                }
+              />
+            </div>
           )}
-          {section === "devices" && (
-            <label className="grid gap-2">
-              <span className="flex items-center gap-3">
-                <input
-                  type="checkbox"
-                  checked={settings.locationEnabled}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      locationEnabled: e.target.checked,
-                    })
-                  }
-                />
-                {t(flags.locationEnabled)}
-              </span>
-              <span className="pl-7 text-sm leading-relaxed text-ink/60">
-                {t(
-                  "位置校验开启后，入场、开门、开机、投币和刷卡均须在店内；离场结账须定位确认已在店外。",
-                )}{" "}
-                <Link className="underline" to="?group=general">
-                  {t("调整店铺范围")}
-                </Link>
-              </span>
-            </label>
-          )}
-
           {error && errorSection === section && <p role="alert" className="text-sm text-coral">{error}</p>}
           {savedSection === section && <p role="status" className="text-sm text-mint">{t("已保存")}</p>}
           {!(section === "billing" && needsConversion) && (
             <button className={`${primary} justify-self-start`} disabled={busy}>
-              {t(
-                section === "players"
-                  ? "保存身份设置"
-                  : section === "devices"
-                    ? "保存位置校验"
-                    : "保存计费设置",
-              )}
+              {t(section === "players" ? "保存身份设置" : "保存计费设置")}
             </button>
           )}
         </fieldset>
@@ -345,6 +355,18 @@ export function BillingSettings({
               identityBindingRequired:
                 previous?.identityBindingRequired ??
                 value.identityBindingRequired,
+              requiredBindingProviders:
+                previous?.requiredBindingProviders ??
+                value.requiredBindingProviders ??
+                [],
+              requiredBindingMode:
+                previous?.requiredBindingMode ??
+                value.requiredBindingMode ??
+                "any",
+              availableBindingProviders:
+                previous?.availableBindingProviders ??
+                value.availableBindingProviders ??
+                [],
               locationEnabled:
                 previous?.locationEnabled ?? value.locationEnabled,
             }));

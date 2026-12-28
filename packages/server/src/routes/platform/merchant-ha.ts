@@ -6,18 +6,20 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
-import { encryptSecret } from "../../crypto.js";
+import { appSettingName } from "@prism/core";
+import { decryptSecret, encryptSecret } from "../../crypto.js";
+import { commitConfig, settingEffect } from "../../events/config-events.js";
 import {
-  deleteHaConnection,
+  haConnectionEffect,
+  haConnectionRemoval,
   getHaConnection,
   listHaConnections,
   normalizeHaUrl,
   openHaConnection,
-  writeHaConnection,
   type StoredHaConnection,
 } from "../../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../../resources/capabilities/ha-read-access.js";
-import { MAX_WATCHERS, writeWatcherLimit } from "../../resources/capabilities/ha-watchers.js";
+import { DEFAULT_WATCHERS, HA_WATCHER_LIMIT_KEY, MAX_WATCHERS } from "../../resources/capabilities/ha-watchers.js";
 import { refreshShopHub } from "../../durable-objects/shop-hub-client.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
@@ -119,13 +121,18 @@ merchantHaRouter.patch("/ha-connections/:id", async (c) => {
   const { shopId } = await shopFromQuery(c, true);
   const body = patchInput.parse(await c.req.json());
   const connection = await connectionOf(c, shopId);
+  // The token it already has, typed again, stays as it is sealed: saving it changes nothing.
+  const newToken = body.token && await decryptSecret(connection.token, encryptionKey(c)).catch(() => null) !== body.token ? body.token : null;
   const next: StoredHaConnection = {
     ...connection,
     ...(body.url ? { url: normalizeHaUrl(body.url) } : {}),
-    ...(body.token ? { token: await encryptSecret(body.token, encryptionKey(c)) } : {}),
+    ...(newToken ? { token: await encryptSecret(newToken, encryptionKey(c)) } : {}),
     updatedAt: new Date().toISOString(),
   };
-  await writeHaConnection(c.env.DB, shopId, next).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "ha_connection.updated", name: next.url,
+    effects: [await haConnectionEffect(c.env.DB, shopId, next)],
+  });
   // A new address or token may now be an administrator's; try again.
   if (body.url || body.token) scheduleReadAccess(c, shopId, next.id);
   afterHaChange(c, shopId);
@@ -137,7 +144,10 @@ merchantHaRouter.delete("/ha-connections/:id", async (c) => {
   const { shopId } = await shopFromQuery(c, true);
   const connection = await connectionOf(c, shopId);
   if ((await usage(c, shopId)).get(connection.id)) jsonError(409, "还有设备在使用这个 Home Assistant", "HA_CONNECTION_IN_USE");
-  await deleteHaConnection(c.env.DB, shopId, connection.id).run();
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: requireUser(c), event: "ha_connection.deleted", name: connection.url,
+    effects: [await haConnectionRemoval(c.env.DB, shopId, connection)],
+  });
   return c.json({ ok: true });
 });
 
@@ -155,7 +165,10 @@ merchantHaRouter.put("/ha-watchers", async (c) => {
   if (!shopId) jsonError(400, "请选择店铺", "SHOP_REQUIRED");
   const body = watcherLimitInput.parse(await c.req.json());
   if (!(await c.env.DB.prepare("SELECT 1 FROM shops WHERE id = ?").bind(shopId).first())) jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
-  await writeWatcherLimit(c.env.DB, shopId, body.count);
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "ha_watchers.updated", name: appSettingName(HA_WATCHER_LIMIT_KEY),
+    effects: [await settingEffect(c.env.DB, shopId, HA_WATCHER_LIMIT_KEY, { count: body.count }, { count: DEFAULT_WATCHERS })],
+  });
   // The shop hub picks the new number up, and the board is told who watches now.
   afterHaChange(c, shopId);
   return c.json({ count: body.count });

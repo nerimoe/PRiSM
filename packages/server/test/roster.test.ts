@@ -50,10 +50,11 @@ async function fixture_() {
   sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,capacity,aliases_json) VALUES ('cab','cab-pub','shop','maimai','',2,'[\"mai\"]')");
   sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
     VALUES ('shop','cab','hinata_io','{}','{}',?,?)`, [NOW, NOW]);
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','dave','Dave','active',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','dave','active',?)", [NOW]);
+  sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','dave','onebot','404','{\"default\":\"Dave\"}',?)", [NOW]);
   // Carol left every plan but has not paid: only her bill remains.
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','carol','Carol','active',?)", [NOW]);
-  sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','carol','onebot','303',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','carol','active',?)", [NOW]);
+  sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','carol','onebot','303','{\"default\":\"Carol\"}',?)", [NOW]);
   sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,ended_at,status,pricing_config_ids_json,payment_status,label)
     VALUES ('shop','carol-visit','carol',?,?,'closed','["base"]','unpaid','entry')`, [NOW, NOW]);
 
@@ -70,12 +71,18 @@ async function fixture_() {
     return { status: response.status, body: json?.data ?? json };
   };
   const createBot = async (name: string, resourceGroupId?: string) => {
-    const created = await call("POST", "/api/v1/merchant/machines", OWNER, {
-      shopId: "shop", name, bot: {}, ...(resourceGroupId ? { resourceGroupId } : {}),
+    const created = await call("POST", "/api/v1/merchant/bots", OWNER, {
+      shopId: "shop",
+      name,
+      config: {
+        version: 2,
+        entryPricing: { mode: "resource_group", targetId: resourceGroupId ?? null },
+      },
     });
     const token = created.body.botToken as string;
     return {
-      id: created.body.machine.id as string,
+      id: created.body.bot.id as string,
+      config: created.body.bot.config as Record<string, any>,
       get: (path: string) => call("GET", `/api/v1/shops/shop-code/integration/${path}`, token),
       post: (path: string, body: unknown) => call("POST", `/api/v1/shops/shop-code/integration/${path}`, token, body),
     };
@@ -116,7 +123,9 @@ describe("one way to start a plan", () => {
       .toMatchObject({ created: true, planName: "base" });
 
     // Its own plan replaces its group's; a disabled group admits nobody.
-    await call("PATCH", `/api/v1/merchant/machines/${bot.id}`, OWNER, { shopId: "shop", pricingConfigOverrideId: "night" });
+    await call("PATCH", `/api/v1/merchant/bots/${bot.id}`, OWNER, {
+      config: { ...bot.config, entryPricing: { mode: "plan", targetId: "night" } },
+    });
     expect((await bot.post("players/by-identity/session/start", alice)).body)
       .toMatchObject({ created: true, planName: "night", billing: { started: ["night"] } });
     await call("PATCH", "/api/v1/merchant/resource-groups/rhythm-zone", OWNER, { shopId: "shop", enabled: false });
@@ -134,7 +143,9 @@ describe("one way to start a plan", () => {
     expect(await flag(rhythmBot)).toBe(true);
     expect((await bot.post("players/by-identity/session/start", alice)).body.error.code).toBe("RESOURCE_NOT_BILLED");
     // Its own plan bills even in a free group.
-    await call("PATCH", `/api/v1/merchant/machines/${bot.id}`, OWNER, { shopId: "shop", pricingConfigOverrideId: "night" });
+    await call("PATCH", `/api/v1/merchant/bots/${bot.id}`, OWNER, {
+      config: { ...bot.config, entryPricing: { mode: "plan", targetId: "night" } },
+    });
     expect(await flag(bot)).toBe(true);
   });
 
@@ -168,7 +179,7 @@ describe("the roster", () => {
     await bot.post("players/by-identity/session/start", alice);
     // Bob bills rhythm and the base play it requires.
     await rhythmBot.post("players/by-identity/session/start", bob);
-    const occupancy = createOccupancy({ db, shopId: "shop" });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
     const at = Date.now();
     await occupancy.observe({ resourceId: "cab", at: new Date(at - 2000), event: { kind: "action", action: "coin", playerId: "dave" } });
     // A card nobody bound here is not anyone.

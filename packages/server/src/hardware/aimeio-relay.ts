@@ -138,6 +138,8 @@ export type ClientHello = {
   features: string[];
   /** The IO's own version; null from an IO that predates reporting it. */
   ioVersion: string | null;
+  /** The game it was started for, when the Launcher started it. */
+  game?: string;
 };
 
 /** A card reader connected to an IO. */
@@ -199,6 +201,7 @@ export function parseClientHello(value: unknown): ClientHello | null {
     features: Array.isArray(body.features)
       ? body.features.filter((item): item is string => typeof item === "string")
       : [],
+    ...(isRecord(body.io) && typeof body.io.game === "string" ? { game: body.io.game } : {}),
     ioVersion: isRecord(body.io) && typeof body.io.version === "string" ? body.io.version : null,
   };
 }

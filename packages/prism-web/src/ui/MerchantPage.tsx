@@ -1,17 +1,31 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  NavLink,
   Navigate,
   useNavigate,
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { Plus, Store } from "lucide-react";
+import {
+  BarChart3,
+  Bot,
+  ChevronDown,
+  Compass,
+  Cpu,
+  LayoutDashboard,
+  Plus,
+  Receipt,
+  Settings,
+  Shield,
+  Store,
+  Ticket,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { Api, api, type Shop } from "../api";
 import { useI18n } from "../i18n";
+import { AdminShell } from "./AdminShell";
 import { useAuth } from "./AuthContext";
 import { RequireLogin } from "./RequireLogin";
-import { useScrollFade } from "./use-scroll-fade";
 import { shopApi } from "./BillingPages";
 import {
   MerchantContext,
@@ -21,16 +35,20 @@ import {
   button,
   primary,
 } from "./merchant/shared";
+import { DashboardPage } from "./merchant/Dashboard";
 import { PlayerWorkspace } from "./merchant/PlayerWorkspace";
-import { PricingPage } from "./merchant/Pricing";
+import { PricingPage } from "./merchant/PricingWorkbench";
 import { AssetsPage } from "./merchant/Assets";
 import { ReportsPage } from "./merchant/Reports";
 import { SettingsPage } from "./merchant/Settings";
 import { BillingSetupFields, defaultBillingSetup } from "./merchant/BillingSetup";
 import { ResourcesPage } from "./merchant/Resources";
+import { ResourceWorkspace } from "./merchant/resource/ResourceWorkspace";
+import { BotsPage } from "./merchant/bots/BotsPage";
 import { ShopForm, MembersPanel } from "./merchant/ShopDetails";
 import { SetupContext, ShopGuide, useSetupStatus } from "./merchant/ShopGuide";
-import type { StaffMeView } from "@prism/core";
+import { SetupTourProvider } from "./merchant/SetupTour";
+import type { ShopPermission, StaffMeView } from "@prism/core";
 
 export function MerchantPage() {
   return (
@@ -40,7 +58,7 @@ export function MerchantPage() {
   );
 }
 function MerchantContent() {
-  const { shopCode, section } = useParams();
+  const { shopCode, resourceId, section = resourceId ? "resources" : undefined } = useParams();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { t } = useI18n();
@@ -57,7 +75,13 @@ function MerchantContent() {
     window.addEventListener("prism-shop-settings", refresh);
     return () => window.removeEventListener("prism-shop-settings", refresh);
   }, [load]);
-  if (!shops) return <State error={error} />;
+  if (!shops) {
+    return (
+      <MerchantShellLayout>
+        <State error={error} />
+      </MerchantShellLayout>
+    );
+  }
   const shop = shops.find((s) => s.publicId === shopCode);
   if (!shopCode && shops.length && !creating)
     return (
@@ -67,7 +91,7 @@ function MerchantContent() {
       />
     );
   return (
-    <section className="merchant-workspace mx-auto grid w-full max-w-6xl min-w-0 gap-6">
+    <section className="merchant-workspace w-full min-w-0">
       {shop ? (
         <Workspace
           key={shop.id}
@@ -78,17 +102,19 @@ function MerchantContent() {
           reload={load}
         />
       ) : (
-        <div className="mx-auto grid max-w-lg gap-5 py-16 text-center">
-          <Store className="mx-auto text-mint" size={36} />
-          <h1 className="text-2xl font-semibold">{t("创建你的店铺")}</h1>
-          <p className="text-sm text-ink/60">
-            {t("创建后，开店指引会带你一步步把资源和计费接入店里。")}
-          </p>
-          <button className={primary} onClick={() => setCreating(true)}>
-            <Plus size={18} />
-            {t("新建店铺")}
-          </button>
-        </div>
+        <MerchantShellLayout create={() => setCreating(true)}>
+          <div className="mx-auto grid max-w-lg gap-5 py-16 text-center">
+            <Store className="mx-auto text-mint" size={36} />
+            <h1 className="text-2xl font-semibold">{t("创建你的店铺")}</h1>
+            <p className="text-sm text-ink/60">
+              {t("创建后，开店指引会带你一步步把资源和计费接入店里。")}
+            </p>
+            <button className={primary} onClick={() => setCreating(true)}>
+              <Plus size={18} />
+              {t("新建店铺")}
+            </button>
+          </div>
+        </MerchantShellLayout>
       )}
       {creating && (
         <Modal title="新建店铺" close={() => setCreating(false)} wide>
@@ -104,6 +130,125 @@ function MerchantContent() {
     </section>
   );
 }
+
+type MerchantTab = {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+};
+
+function MerchantShellLayout({
+  shop,
+  shops = [],
+  section,
+  tabs = [],
+  timeZone,
+  cashierEnabled,
+  create,
+  children,
+}: {
+  shop?: Shop;
+  shops?: Shop[];
+  section?: string;
+  tabs?: MerchantTab[];
+  timeZone?: string;
+  cashierEnabled?: boolean;
+  create?: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+
+  const activeTab = tabs.find((tab) => tab.key === section);
+  const pageTitle = activeTab
+    ? t(activeTab.label)
+    : shop
+      ? shop.name
+      : t("店家");
+
+  const shopSwitcher = shop && (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <div className="relative min-w-0 flex-1">
+        <select
+          aria-label={t("切换店铺")}
+          className="focus-ring admin-shop-select w-full cursor-pointer appearance-none truncate pr-8"
+          value={shop.publicId}
+          onChange={(e) => navigate(`/merchant/${e.target.value}`)}
+        >
+          {shops.map((s) => (
+            <option value={s.publicId} key={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          size={15}
+          className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--admin-muted)]"
+          aria-hidden="true"
+        />
+      </div>
+      {create && (
+        <button
+          type="button"
+          className="focus-ring admin-icon-btn !size-9 bg-[var(--admin-surface-hi)] hover:!bg-[var(--admin-surface-press)]"
+          aria-label={t("新建店铺")}
+          title={t("新建店铺")}
+          onClick={create}
+        >
+          <Plus size={16} />
+        </button>
+      )}
+    </div>
+  );
+
+  const statusRows: Array<[string, string]> = shop
+    ? [
+        ["店铺编号", shop.publicId],
+        ...(timeZone ? ([["时区", timeZone]] as Array<[string, string]>) : []),
+        ...(cashierEnabled !== undefined
+          ? ([["模式", t(cashierEnabled ? "前台收银" : "自助计费")]] as Array<[string, string]>)
+          : []),
+      ]
+    : [];
+
+  return (
+    <AdminShell
+      title={pageTitle}
+      navLabel="店家导航"
+      navItems={
+        shop
+          ? tabs.map(({ key, label, icon }) => ({
+              key,
+              label,
+              icon,
+              to: `/merchant/${shop.publicId}/${key}`,
+              active: section === key,
+            }))
+          : []
+      }
+      sidebarHeaderExtra={shopSwitcher}
+      sidebarCollapsedHeaderExtra={
+        shop
+          ? (expand) => (
+              <button
+                type="button"
+                onClick={expand}
+                className="focus-ring admin-icon-btn bg-[var(--admin-surface-hi)]"
+                title={`${shop.name} · ${t("切换店铺")}`}
+                aria-label={t("切换店铺")}
+              >
+                <Store size={18} aria-hidden="true" />
+              </button>
+            )
+          : undefined
+      }
+      statusRows={statusRows}
+    >
+      {children}
+    </AdminShell>
+  );
+}
+
 function Workspace({
   shop,
   shops,
@@ -117,29 +262,34 @@ function Workspace({
   create: () => void;
   reload: () => Promise<void>;
 }) {
+  const { resourceId } = useParams();
   const { t } = useI18n();
-  const navigate = useNavigate();
-  const navRef = useScrollFade<HTMLElement>();
   const [state, setState] = useState<{
     cashierEnabled: boolean;
+    privacyModeEnabled: boolean;
     timeZone: string;
     canWrite: boolean;
     owner: boolean;
+    permissions: ReadonlySet<ShopPermission>;
   } | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     const [info, me] = await Promise.all([
-      api<{ shop: { cashierEnabled: boolean; timeZone: string } }>(
+      api<{ shop: { cashierEnabled: boolean; privacyModeEnabled?: boolean; timeZone: string } }>(
         shopApi(shop.publicId),
       ),
       api<{ staff: StaffMeView }>(
         shopApi(shop.publicId, "staff/me"),
       ),
     ]);
+    const isOwner = Boolean(me.staff.isOwner ?? me.staff.role === "owner");
+    const permissions = new Set<ShopPermission>(me.staff.permissions ?? []);
     setState({
       ...info.shop,
+      privacyModeEnabled: !!info.shop.privacyModeEnabled,
       canWrite: me.staff.canWrite,
-      owner: me.staff.role === "owner",
+      owner: isOwner,
+      permissions,
     });
   }, [shop.publicId]);
   useEffect(() => {
@@ -154,34 +304,78 @@ function Workspace({
     return () => window.removeEventListener("prism-shop-settings", refresh);
   }, [load]);
   const setup = useSetupStatus(shop.publicId, shop.id, !!state?.owner);
-  if (!state || !setup.loaded) return <State error={error} />;
-  // A bare shop URL opens where the owner has work left, otherwise on the
-  // screen used every day: who is in the shop.
+  if (!state || !setup.loaded) {
+    return (
+      <MerchantShellLayout shop={shop} shops={shops} create={create}>
+        <State error={error} />
+      </MerchantShellLayout>
+    );
+  }
+  const can = (permission: ShopPermission) => state.owner || state.permissions.has(permission);
+  const canAny = (...list: ShopPermission[]) =>
+    state.owner || list.some((permission) => state.permissions.has(permission));
+
+  const canDashboard = canAny("sessions.read", "resources.read", "reports.read");
+  const canPlayers = canAny("players.read", "sessions.read");
+  const canResources = can("resources.read");
+  const canPricing = can("pricing.read");
+  const canAssets = can("assets.read");
+  const canHistory = canAny("reports.read", "orders.read", "audit.read");
+  const canSettings = state.owner || canAny("resources.manage", "reports.manage");
+
+  const tabs: MerchantTab[] = [
+    ...(state.owner && setup.status && (!setup.status.complete || requested === "guide")
+      ? [{ key: "guide", label: "开店指引", icon: Compass }]
+      : []),
+    ...(canDashboard ? [{ key: "dashboard", label: "仪表板", icon: LayoutDashboard }] : []),
+    ...(canPlayers ? [{ key: "players", label: "玩家", icon: Users }] : []),
+    ...(canResources ? [{ key: "resources", label: "资源", icon: Cpu }] : []),
+    ...(canResources ? [{ key: "bots", label: "机器人", icon: Bot }] : []),
+    ...(canPricing ? [{ key: "pricing", label: "计费", icon: Receipt }] : []),
+    ...(canAssets ? [{ key: "assets", label: "资产", icon: Ticket }] : []),
+    ...(canHistory ? [{ key: "history", label: "历史", icon: BarChart3 }] : []),
+    ...(canSettings ? [{ key: "settings", label: "设置", icon: Settings }] : []),
+  ];
+
+  // Zero-permission staff see a clear explanation instead of a 403 error or blank screen.
+  if (tabs.length === 0) {
+    return (
+      <MerchantShellLayout shop={shop} shops={shops} create={create}>
+        <div className="mx-auto grid max-w-md gap-3 rounded-2xl border border-ink/10 bg-panel px-6 py-12 text-center">
+          <Shield className="mx-auto text-ink/35" size={32} aria-hidden="true" />
+          <h2 className="text-lg font-semibold text-ink">{t("暂未分配管理权限")}</h2>
+          <p className="text-sm leading-relaxed text-ink/60">
+            {t("你已是这家店铺的成员，但负责人尚未为你开通后台模块权限。请联系店铺负责人在「成员与权限」中为你分配权限。")}
+          </p>
+        </div>
+      </MerchantShellLayout>
+    );
+  }
+
+  const defaultSection =
+    state.owner && setup.status && !setup.status.complete
+      ? "guide"
+      : tabs[0]!.key;
+
+  // A bare shop URL opens where the owner has work left, otherwise the first accessible tab.
   if (!requested)
     return (
       <Navigate
         replace
-        to={`/merchant/${shop.publicId}/${
-          setup.status && !setup.status.complete ? "guide" : "live"
-        }`}
+        to={`/merchant/${shop.publicId}/${defaultSection}`}
       />
     );
+  // Older links and bookmarks point at the in-shop workspace under /live.
+  if (requested === "live")
+    return <Navigate replace to={`/merchant/${shop.publicId}/${canDashboard ? "dashboard" : defaultSection}${window.location.search}`} />;
   // Older links and printed guides point at the page under its former name.
   if (requested === "devices")
-    return <Navigate replace to={`/merchant/${shop.publicId}/resources${window.location.search}`} />;
+    return <Navigate replace to={`/merchant/${shop.publicId}/${canResources ? "resources" : defaultSection}${window.location.search}`} />;
+  // Former /reports route merged with historical analytics under /history.
+  if (requested === "reports")
+    return <Navigate replace to={`/merchant/${shop.publicId}/${canHistory ? "history" : defaultSection}${window.location.search}`} />;
   const section = requested;
-  const tabs = [
-    ...(state.owner && setup.status && (!setup.status.complete || section === "guide")
-      ? [["guide", "开店指引"]]
-      : []),
-    ["live", "在店"],
-    ["players", "玩家"],
-    ["resources", "资源"],
-    ["pricing", "计费"],
-    ["assets", "资产"],
-    ["reports", "记录"],
-    ...(state.owner ? [["settings", "设置"]] : []),
-  ];
+
   return (
     <MerchantContext.Provider
       value={{
@@ -189,90 +383,69 @@ function Workspace({
         shopId: shop.id,
         canWrite: state.canWrite,
         owner: state.owner,
+        isOwner: state.owner,
+        permissions: state.permissions,
+        can,
+        canAny,
         timeZone: state.timeZone,
         cashierEnabled: state.cashierEnabled,
+        privacyModeEnabled: state.privacyModeEnabled,
       }}
     >
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="min-w-0">
-            <select
-              aria-label={t("切换店铺")}
-              className="focus-ring max-w-full bg-transparent pr-7 text-2xl font-semibold"
-              value={shop.publicId}
-              onChange={(e) => navigate(`/merchant/${e.target.value}`)}
-            >
-              {shops.map((s) => (
-                <option value={s.publicId} key={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="button"
-            className={`${button} px-3`}
-            aria-label={t("新建店铺")}
-            onClick={create}
-          >
-            <Plus size={18} />
-          </button>
-        </div>
-
-      </header>
-      {/* The fade lives on the wrapper: a pseudo-element inside a scrolling box
-          is painted at the scroll origin, so it would slide away with the tabs. */}
-      <div className="scroll-fade">
-        <nav
-          ref={navRef}
-          aria-label={t("店家导航")}
-          className="flex gap-1 overflow-x-auto border-b border-ink/10"
+      <SetupContext.Provider value={setup}>
+        <SetupTourProvider
+          shopCode={shop.publicId}
+          status={setup.status}
+          reload={setup.reload}
+          enabled={state.owner}
         >
-          {tabs.map(([key, label]) => (
-            <NavLink
-              key={key}
-              to={`/merchant/${shop.publicId}/${key}`}
-              aria-current={section === key ? "page" : undefined}
-              className={`focus-ring whitespace-nowrap border-b-2 px-4 py-3 text-sm ${section === key ? "border-mint font-semibold text-ink" : "border-transparent text-ink/55 hover:text-ink"}`}
-            >
-              {t(label!)}
-            </NavLink>
-          ))}
-        </nav>
-      </div>
-      <div key={section}>
-        {section === "guide" && state.owner ? (
-          <SetupContext.Provider value={setup}>
-            <ShopGuide />
-          </SetupContext.Provider>
-        ) : section === "resources" ? (
-          <ResourcesPage />
-        ) : section === "cashier" ? (
-          <CashierRedirect shopCode={shop.publicId} />
-        ) : section === "live" ? (
-          <PlayerWorkspace live />
-        ) : section === "players" ? (
-          <PlayerWorkspace />
-        ) : section === "pricing" ? (
-          <PricingPage />
-        ) : section === "assets" ? (
-          <AssetsPage />
-        ) : section === "reports" ? (
-          <ReportsPage />
-        ) : section === "settings" && state.owner ? (
-          <div className="mx-auto w-full max-w-5xl">
-            <SettingsPage
-              shopDetails={<section className="rounded-xl border border-ink/10 bg-panel p-5">
-                <ShopForm shop={shop} onSaved={async () => { await reload(); }} />
-              </section>}
-              members={<StaffMembers shopId={shop.id} />}
-              guide={!!setup.status}
-            />
-          </div>
-        ) : (
-          <Navigate to={`/merchant/${shop.publicId}`} replace />
-        )}
-      </div>
+          <MerchantShellLayout
+            shop={shop}
+            shops={shops}
+            section={section}
+            tabs={tabs}
+            timeZone={state.timeZone}
+            cashierEnabled={state.cashierEnabled}
+            create={create}
+          >
+            <div key={section}>
+              {section === "guide" && state.owner ? (
+                <ShopGuide />
+              ) : section === "resources" && canResources ? (
+                resourceId ? <ResourceWorkspace /> : <ResourcesPage />
+              ) : section === "bots" && canResources ? (
+                <BotsPage />
+              ) : section === "cashier" && canDashboard ? (
+                <CashierRedirect shopCode={shop.publicId} />
+              ) : section === "dashboard" && canDashboard ? (
+                <DashboardPage />
+              ) : section === "players" && canPlayers ? (
+                <PlayerWorkspace />
+              ) : section === "pricing" && canPricing ? (
+                <PricingPage />
+              ) : section === "assets" && canAssets ? (
+                <AssetsPage />
+              ) : section === "history" && canHistory ? (
+                <ReportsPage />
+              ) : section === "settings" && canSettings ? (
+                <div className="mx-auto w-full max-w-6xl">
+                  <SettingsPage
+                    shop={shop}
+                    onShopSaved={async () => { await reload(); }}
+                    shopDetails={<section className="admin-card p-6">
+                      <ShopForm shop={shop} hideLocation onSaved={async () => { await reload(); }} />
+                    </section>}
+                    members={state.owner ? <StaffMembers shopId={shop.id} /> : null}
+                    guide={state.owner && !!setup.status}
+                  />
+                </div>
+              ) : (
+                <Navigate to={`/merchant/${shop.publicId}/${defaultSection}`} replace />
+              )}
+            </div>
+          </MerchantShellLayout>
+        </SetupTourProvider>
+      </SetupContext.Provider>
     </MerchantContext.Provider>
   );
 }
@@ -281,7 +454,7 @@ function CashierRedirect({ shopCode }: { shopCode: string }) {
   const next = new URLSearchParams(params);
   const player = next.get("player");
   if (player) { next.set("cashierPlayer", player); next.delete("player"); }
-  return <Navigate replace to={`/merchant/${encodeURIComponent(shopCode)}/live?${next}`} />;
+  return <Navigate replace to={`/merchant/${encodeURIComponent(shopCode)}/dashboard?${next}`} />;
 }
 function StaffMembers({ shopId }: { shopId: string }) {
   const [members, setMembers] = useState<
@@ -317,7 +490,7 @@ const operatingModes: [OperatingMode, string, string][] = [
   [
     "devices",
     "不使用计费",
-    "只用 PRiSM 的设备功能：扫码或碰 NFC 开机、刷卡、投币、开门。收费在你自己的其它经营平台完成。以后给哪个资源组设置计费方案，哪里就开始计费。",
+    "只用 PRiSM 的设备功能：扫码或碰 NFC 开机、调空调、刷卡、投币、开门或开桌游桌。收费在你自己的其它经营平台完成。以后给哪个资源组设置计费方案，哪里就开始计费。",
   ],
 ];
 function ShopWizard({ done }: { done: (shop: Shop) => Promise<void> }) {
@@ -341,10 +514,9 @@ function ShopWizard({ done }: { done: (shop: Shop) => Promise<void> }) {
       <div className="grid gap-5">
         <h3 className="font-semibold">{t("连接 Bot")}</h3>
         <p className="text-sm text-ink/60">
-          {t("把下面三项填进店铺 Bot 的 PRiSM 插件配置。凭据只显示这一次。")}
+          {t("把下面两项填进店铺 Bot 的 PRiSM 插件配置。凭据自己指明店铺，只显示这一次；其余权限、播报和回复设置都在「机器人」页里修改。")}
         </p>
         <CopyValue label="接入凭据" value={created.token} />
-        <CopyValue label="店铺编号" value={created.shop.publicId} />
         <CopyValue label="API 地址" value={window.location.origin} />
         <button className={primary} onClick={() => done(created.shop)}>
           {t("进入开店指引")}
@@ -425,9 +597,9 @@ function ShopWizard({ done }: { done: (shop: Shop) => Promise<void> }) {
             {t("先用一条全天规则开张，之后可以在「计费」页按时段细调。")}
           </p>
           <BillingSetupFields value={setup} change={value => setSetup({ ...setup, ...value })} />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={setup.createBotToken} onChange={event => setSetup({ ...setup, createBotToken: event.target.checked })} />
-            {t("同时创建 Bot 接入凭据")}
+          <label className="flex cursor-pointer items-center justify-between gap-3 text-sm">
+            <span>{t("同时创建 Bot 接入凭据")}</span>
+            <input type="checkbox" role="switch" className="admin-switch" checked={setup.createBotToken} onChange={event => setSetup({ ...setup, createBotToken: event.target.checked })} />
           </label>
           <div className="flex justify-between gap-3">
             <button type="button" className={button} onClick={() => setStep(0)}>

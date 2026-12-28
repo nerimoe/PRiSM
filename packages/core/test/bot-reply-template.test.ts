@@ -22,6 +22,7 @@ it("substitutes once, retains player segments and falls back safely", () => {
   expect(renderBotReplyTemplate("login.behalf", { "login.behalf": "{result}" }, result)).toEqual(result);
   expect(canonicalBotCommand("入场")).toBe("login");
   expect(canonicalBotCommand("prism.bind")).toBe("bind");
+  expect(canonicalBotCommand("table")).toBe("上桌");
   expect(canonicalBotCommand("mahjong")).toBe("上桌");
 });
 
@@ -31,7 +32,8 @@ it("covers every announcement in the catalog, including both idle reminder reaso
   expect(botReplyTemplateError("announce.card.consumed.message", "{device}：{player}")).toBeNull();
   // Any of an announcement's variables may be left out, and only its own may be used.
   expect(botReplyTemplateError("announce.coin.sent.message", "有人投币了")).toBeNull();
-  expect(botReplyTemplateError("announce.coin.sent.message", "{coins}")).toContain("未知变量");
+  expect(botReplyTemplateError("announce.coin.sent.message", "{player} 投了 {coins} 枚币")).toBeNull();
+  expect(botReplyTemplateError("announce.coin.sent.message", "{bill}")).toContain("未知变量");
   expect(botReplyTemplateError("announce.idle.reminder.shop_empty", "快关机了")).toContain("{minutes}");
 });
 
@@ -42,4 +44,10 @@ it("previews each refusal with a reason it really meets, and a refused checkout 
   expect(samples("checkout.refused").bill).not.toContain("结算账单");
   // A settled checkout still reads as its bill.
   expect(samples("checkout.settled").bill).toStartWith("🧾 结算账单");
+
+  // Every event template exposes Chinese parameter labels matching its samples.
+  const doorRecord = botAnnouncementTemplates.find((tpl) => tpl.key === "announce.door.record.message")!;
+  expect(doorRecord.paramLabels?.method).toBe("开锁方式");
+  expect(doorRecord.paramLabels?.battery).toBe("电量");
+  expect(Object.keys(doorRecord.samples)).toEqual(["player", "device", "where", "method", "actor", "result", "battery"]);
 });

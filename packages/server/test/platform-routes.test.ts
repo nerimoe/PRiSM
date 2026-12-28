@@ -41,9 +41,17 @@ class InMemoryD1Database implements D1DatabaseLike {
     };
   }
 
+  // D1 runs a batch as one transaction: a statement that fails takes the ones before it with it.
   async batch(statements: readonly D1BoundStatementLike[]) {
-    for (const statement of statements) {
-      await statement.run();
+    this.db.run("BEGIN");
+    try {
+      for (const statement of statements) {
+        await statement.run();
+      }
+      this.db.run("COMMIT");
+    } catch (error) {
+      this.db.run("ROLLBACK");
+      throw error;
     }
     return [];
   }
@@ -124,6 +132,7 @@ function createTestEnvironment(): { db: D1DatabaseLike; sqlite: Database; env: E
       shop_id TEXT NOT NULL REFERENCES shops(id),
       user_id TEXT NOT NULL REFERENCES users(id),
       role TEXT NOT NULL DEFAULT 'owner',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(shop_id, user_id)
     );
@@ -144,6 +153,49 @@ function createTestEnvironment(): { db: D1DatabaseLike; sqlite: Database; env: E
       value_json TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (shop_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS live_activity_tokens (
+      id TEXT PRIMARY KEY,
+      shop_id TEXT NOT NULL REFERENCES shops(id),
+      user_id TEXT NOT NULL REFERENCES users(id),
+      activity_id TEXT NOT NULL,
+      token TEXT NOT NULL,
+      environment TEXT NOT NULL CHECK(environment IN ('sandbox','production')),
+      bundle_id TEXT NOT NULL,
+      session_id TEXT,
+      attributes_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(shop_id, user_id, activity_id)
+    );
+    CREATE TABLE IF NOT EXISTS shop_bots (
+      shop_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      public_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      adapter TEXT NOT NULL DEFAULT 'koishi',
+      token_id TEXT,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      secret_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (shop_id, id),
+      UNIQUE (public_id)
+    );
+    CREATE TABLE IF NOT EXISTS shop_bot_state (
+      shop_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (shop_id, bot_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+      bot_id TEXT NOT NULL,
+      event_key TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (bot_id, event_key)
     );
     CREATE TABLE IF NOT EXISTS api_tokens (
       shop_id TEXT NOT NULL,
@@ -524,6 +576,8 @@ describe("Platform & System Routes", () => {
           body: JSON.stringify({ shopId, user: "shop-owner", role: "staff" }) }, env,
       );
       expect(demote.status).toBe(409);
+      expect(await env.DB.prepare("SELECT role FROM shop_members WHERE id='member-owner'").bind().first<{ role: string }>())
+        .toEqual({ role: "owner" });
       expect((await post(ownerCookie, "owner")).status).toBe(200);
     });
 
@@ -635,10 +689,16 @@ describe("Platform & System Routes", () => {
       expect(data.shop.timeZone).toBe("Asia/Shanghai");
       expect(data.shop.radiusMeters).toBe(100);
       expect(data.botToken).toMatch(/^prism_integration_/);
-      // The bot is a resource from the start, in the default group, so the shop
-      // sees it before it ever connects and its credential names one resource.
-      const bot = sqlite.query("SELECT m.id, m.resource_group_id AS grp FROM machines m JOIN device_capabilities c ON c.device_id=m.id AND c.capability='bot'").get() as { id: string; grp: string | null };
-      expect(bot.grp).toBeNull();
+      // The standalone bot starts bound to the shop's default resource group and holds a live token.
+      const bot = sqlite
+        .query(
+          "SELECT id, adapter, enabled, token_id, json_extract(config_json, '$.entryPricing') AS entryPricing FROM shop_bots",
+        )
+        .get() as { id: string; adapter: string; enabled: number; token_id: string | null; entryPricing: string };
+      expect(bot.enabled).toBe(1);
+      expect(bot.adapter).toBe("koishi");
+      expect(bot.token_id).toBeTruthy();
+      expect(JSON.parse(bot.entryPricing)).toEqual({ mode: "resource_group", targetId: null });
 
       // Verify owner can list the shop
       const listRes = await app.request(
@@ -783,25 +843,34 @@ describe("Platform & System Routes", () => {
       expect(isAssetEligiblePath("/index.html")).toBe(true);
       expect(isAssetEligiblePath("/assets/app.js")).toBe(true);
       expect(isAssetEligiblePath("/api/v1/health")).toBe(false);
+      expect(isAssetEligiblePath("/mcp")).toBe(false);
+      expect(isAssetEligiblePath("/oauth/mcp/authorize")).toBe(false);
       expect(isAssetEligiblePath("/callback")).toBe(false);
       expect(isAssetEligiblePath("/.well-known/apple")).toBe(false);
       expect(isAssetEligiblePath("/health")).toBe(false);
       expect(isAssetEligiblePath("/version")).toBe(false);
       expect(isAssetEligiblePath("/t/shop1/mach1")).toBe(false);
+      expect(isAssetEligiblePath("/node/launcher/update.json")).toBe(false);
+      expect(isAssetEligiblePath("/node/launcher/download/0.3.8/prism-launcher.exe")).toBe(false);
     });
 
     it("has Cloudflare run the Worker first on every path it answers itself", async () => {
       // Static assets with an SPA fallback answer before the Worker unless the path is
       // listed: a bot's /integration/ws upgrade otherwise got index.html with a 200.
       const config = await Bun.file(new URL("../../../wrangler.jsonc", import.meta.url)).json() as {
-        assets: { run_worker_first: string[] };
+        assets: { run_worker_first: string[]; not_found_handling: string };
       };
+      // Static assets must NOT auto-fallback missing /assets/*.js to index.html (200 text/html);
+      // the Worker handles SPA fallback for HTML navigations while returning 404 no-store for missing files.
+      expect(config.assets.not_found_handling).toBe("none");
       // A glob's `*` matches anything; every other character matches itself.
       const literal = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, (char) => `\\${char}`);
       const patterns = config.assets.run_worker_first.map((glob) =>
         new RegExp(`^${glob.split("*").map(literal).join(".*")}$`));
       const workerPaths = [
-        "/api/v1/shops/x", "/rpc/integration/bot", "/io/ws", "/integration/ws", "/.well-known/assetlinks.json",
+        "/api/v1/shops/x", "/mcp", "/oauth/mcp/authorize", "/rpc/integration/bot", "/io/ws", "/node/ws",
+        "/node/launcher/update.json", "/node/launcher/download/0.3.8/prism-launcher.exe",
+        "/integration/ws", "/.well-known/assetlinks.json",
         "/callback", "/health", "/version", "/t/shop/resource",
       ];
       for (const path of workerPaths) {
@@ -823,6 +892,11 @@ describe("Platform & System Routes", () => {
         ASSETS: {
           fetch: async (req: Request) => {
             const url = new URL(req.url);
+            if (url.pathname === "/") {
+              return new Response("<!doctype html><div id='root'></div>", {
+                headers: { "content-type": "text/html; charset=utf-8" },
+              });
+            }
             if (url.pathname === "/test.css") {
               return new Response("body { color: red; }", {
                 headers: { "content-type": "text/css" },
@@ -837,9 +911,49 @@ describe("Platform & System Routes", () => {
       expect(assetRes.status).toBe(200);
       expect(await assetRes.text()).toBe("body { color: red; }");
 
+      // Missing hashed JS chunk must return 404 + no-store, never 200 text/html (even with Accept: text/html)
+      const missingChunk = await assetApp.request(
+        "https://prism.test/assets/index-OLDHASH.js",
+        { headers: { accept: "text/html,*/*" } },
+        customEnv,
+      );
+      expect(missingChunk.status).toBe(404);
+      expect(missingChunk.headers.get("content-type")).not.toContain("text/html");
+      expect(missingChunk.headers.get("cache-control")).toBe("no-store");
+
+      // SPA page route with Accept: text/html falls back to /
+      const spaRes = await assetApp.request(
+        "https://prism.test/merchant/DEMO01/settings",
+        { headers: { accept: "text/html,application/xhtml+xml" } },
+        customEnv,
+      );
+      expect(spaRes.status).toBe(200);
+      expect(spaRes.headers.get("content-type")).toContain("text/html");
+
       const apiRes = await assetApp.request("https://prism.test/api/ping", {}, customEnv);
       expect(apiRes.status).toBe(200);
       expect(await apiRes.text()).toBe("pong");
+    });
+
+    it("caches hashed /assets/* via _headers without affecting Worker 404/503 no-store responses", async () => {
+      const headersText = await Bun.file(
+        new URL("../../../packages/prism-web/public/_headers", import.meta.url),
+      ).text();
+      const rules = new Map<string, string[]>();
+      let currentPath: string | null = null;
+      for (const rawLine of headersText.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        if (!/^\s/.test(rawLine)) {
+          currentPath = trimmed;
+          if (!rules.has(currentPath)) rules.set(currentPath, []);
+        } else if (currentPath) {
+          rules.get(currentPath)!.push(trimmed);
+        }
+      }
+
+      expect(rules.get("/*")).toContain("Referrer-Policy: no-referrer");
+      expect(rules.get("/assets/*")).toContain("Cache-Control: public, max-age=31536000, immutable");
     });
   });
 });

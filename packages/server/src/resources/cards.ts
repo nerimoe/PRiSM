@@ -9,10 +9,18 @@
  *
  * A card is bound when its player swipes it through one of the shop's QR pages
  * or adds it at one of the shop's readers. A player may have several cards; a
- * card belongs to at most one player per shop.
+ * card belongs to at most one player per shop. Binding one is an event
+ * (`card.bound` for a card its player added at a reader, `card.linked` for one
+ * the shop learned from a swipe); when a card was last used is read off its
+ * swipes and is not an event. A shop has no way to remove one: cards are
+ * managed on the platform, and deleting an account's card takes it off every
+ * shop.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import type { Env } from "../bindings.js";
+import { shopRepositories } from "../events/shop-repositories.js";
 import { decryptSecret, encryptSecret, toBase64Url } from "../crypto.js";
+import { ACCOUNT_PROFILES_SQL } from "./account-profiles.js";
 
 /** A card as a reader reported it: its type and the number games log in with. */
 export type ReportedCard = { type: string; accessCode: string };
@@ -31,12 +39,22 @@ export function reportedCard(snapshot: unknown): ReportedCard | null {
   return /^\d{20}$/.test(value) ? { type, accessCode: value } : null;
 }
 
-/** An IO card snapshot without its numbers: what may be kept in the device log. */
+/** What of an IO's card snapshot says nothing of the card's numbers. */
+const KEPT_CARD_FIELDS = ["source", "duration", "disposable"] as const;
+
+/**
+ * An IO card snapshot without its numbers: what may be kept in the device log. Only what is named here is kept, whatever
+ * shape a device reports: its type, and what says where it came from.
+ */
 export function withoutCardNumber(snapshot: unknown): unknown {
-  if (!snapshot || typeof snapshot !== "object") return snapshot;
-  const { card, ...rest } = snapshot as { card?: unknown };
-  const type = card && typeof card === "object" ? (card as { type?: unknown }).type : undefined;
-  return { ...rest, ...(typeof type === "string" ? { type } : {}) };
+  if (snapshot === null || snapshot === undefined) return snapshot;
+  if (typeof snapshot !== "object") return {};
+  const told = snapshot as Record<string, unknown>;
+  const inner = told.card && typeof told.card === "object" ? told.card as Record<string, unknown> : told;
+  return {
+    ...Object.fromEntries(KEPT_CARD_FIELDS.filter((field) => told[field] !== undefined).map((field) => [field, told[field]])),
+    ...(typeof inner.type === "string" ? { type: inner.type } : {}),
+  };
 }
 
 const encoder = new TextEncoder();
@@ -52,25 +70,27 @@ async function hashOf(key: string, shopId: string, accessCode: string): Promise<
   return toBase64Url(await crypto.subtle.sign("HMAC", hmac, encoder.encode(`${shopId}:${accessCode}`)));
 }
 
-/** Revoke an account card and its bindings in the account's own shop profiles. */
+/**
+ * Revoke an account card and its bindings in the account's own shop profiles. This takes back a
+ * credential across every shop at once, all or nothing, so it is not an event: events belong to one
+ * shop.
+ */
 export async function deleteAccountCard(db: D1DatabaseLike, userId: string, cardId: string, key: string | undefined): Promise<void> {
   const card = await db.prepare("SELECT access_code FROM cards WHERE id = ? AND user_id = ?")
     .bind(cardId, userId).first<{ access_code: string }>();
   if (!card) return;
-  const profiles = await db.prepare("SELECT shop_id, player_id FROM shop_player_accounts WHERE user_id = ?")
+  const profiles = await db.prepare("SELECT shop_id, player_id FROM player_identities WHERE provider = 'web-account' AND subject = ?")
     .bind(userId).all<{ shop_id: string; player_id: string }>();
   if (profiles.results.length && !key) throw new Error("URL_ENCRYPTION_KEY is required to revoke shop cards.");
   const statements = [];
   for (const profile of profiles.results) {
     // The same number can be on another account; only revoke our own profiles.
-    const ownsProfile = `EXISTS (SELECT 1 FROM shop_player_accounts WHERE shop_id = ? AND player_id = ? AND user_id = ?)
+    const ownsProfile = `EXISTS (SELECT 1 FROM ${ACCOUNT_PROFILES_SQL} WHERE shop_id = ? AND player_id = ? AND user_id = ?)
       AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND user_id = ? AND access_code = ?)`;
     const scope = [profile.shop_id, profile.player_id, userId, cardId, userId, card.access_code];
     statements.push(
       db.prepare(`DELETE FROM player_cards WHERE shop_id = ? AND player_id = ? AND card_hash = ? AND ${ownsProfile}`)
         .bind(profile.shop_id, profile.player_id, await hashOf(key!, profile.shop_id, card.access_code), ...scope),
-      db.prepare(`DELETE FROM player_identities WHERE shop_id = ? AND player_id = ? AND provider = 'aime' AND subject = ? AND ${ownsProfile}`)
-        .bind(profile.shop_id, profile.player_id, card.access_code, ...scope),
     );
   }
   statements.push(db.prepare("DELETE FROM cards WHERE id = ? AND user_id = ?").bind(cardId, userId));
@@ -86,50 +106,24 @@ export type CardStore = {
    * Bind a card to a player. `taken` when it belongs to another player here;
    * a card already theirs is marked used.
    */
-  bind(input: { playerId: string; card: ReportedCard; source: "scan" | "reader" }): Promise<"bound" | "exists" | "taken">;
+  bind(input: { playerId: string; card: ReportedCard; source: "scan" | "reader"; resourceId?: string | null }): Promise<"bound" | "exists" | "taken">;
   /** The card most recently used by a player here, decrypted, for sending to a machine. */
   latestOf(playerId: string): Promise<string | null>;
-  /** How many cards a player has here, and when each was bound and last used. Never the numbers. */
-  listOf(playerId: string): Promise<Array<{ id: string; type: string; source: string; createdAt: string; lastUsedAt: string | null }>>;
-  remove(playerId: string, cardId: string): Promise<boolean>;
 };
 
-export function createCardStore(db: D1DatabaseLike, shopId: string, key: string | undefined): CardStore {
+export function createCardStore(env: Env, shopId: string, key = env.URL_ENCRYPTION_KEY): CardStore {
+  const db: D1DatabaseLike = env.DB;
   const requireKey = () => {
     if (!key) throw new Error("URL_ENCRYPTION_KEY is required to keep cards.");
     return key;
   };
-
-  /**
-   * A card identity from before cards were encrypted (`player_identities`,
-   * provider `aime`) is moved into the encrypted store the first time it is
-   * needed, and the plaintext row removed.
-   */
-  async function adoptLegacy(where: { accessCode: string } | { playerId: string }): Promise<{ playerId: string; accessCode: string } | null> {
-    const row = "accessCode" in where
-      ? await db.prepare("SELECT player_id, subject FROM player_identities WHERE shop_id = ? AND provider = 'aime' AND subject = ?")
-          .bind(shopId, where.accessCode).first<{ player_id: string; subject: string }>()
-      : await db.prepare("SELECT player_id, subject FROM player_identities WHERE shop_id = ? AND provider = 'aime' AND player_id = ? ORDER BY created_at LIMIT 1")
-          .bind(shopId, where.playerId).first<{ player_id: string; subject: string }>();
-    if (!row || !/^\d{20}$/.test(row.subject)) return null;
-    const now = new Date().toISOString();
-    await db.batch([
-      db.prepare(
-        `INSERT INTO player_cards(shop_id, id, player_id, card_hash, card_encrypted, card_type, source, created_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, 'aime', 'legacy', ?, NULL) ON CONFLICT(shop_id, card_hash) DO NOTHING`,
-      ).bind(shopId, crypto.randomUUID(), row.player_id, await hashOf(requireKey(), shopId, row.subject),
-        await encryptSecret(row.subject, requireKey()), now),
-      db.prepare("DELETE FROM player_identities WHERE shop_id = ? AND provider = 'aime' AND subject = ?").bind(shopId, row.subject),
-    ]);
-    return { playerId: row.player_id, accessCode: row.subject };
-  }
 
   return {
     async playerOf(accessCode) {
       if (!key) return null;
       const row = await db.prepare("SELECT player_id FROM player_cards WHERE shop_id = ? AND card_hash = ?")
         .bind(shopId, await hashOf(key, shopId, accessCode)).first<{ player_id: string }>();
-      return row?.player_id ?? (await adoptLegacy({ accessCode }))?.playerId ?? null;
+      return row?.player_id ?? null;
     },
 
     hashOf: (accessCode) => hashOf(requireKey(), shopId, accessCode),
@@ -138,19 +132,32 @@ export function createCardStore(db: D1DatabaseLike, shopId: string, key: string 
       const secret = requireKey();
       const hash = await hashOf(secret, shopId, input.card.accessCode);
       const now = new Date().toISOString();
-      const owner = (await db.prepare("SELECT id, player_id FROM player_cards WHERE shop_id = ? AND card_hash = ?")
-        .bind(shopId, hash).first<{ id: string; player_id: string }>())
-        ?? await adoptLegacy({ accessCode: input.card.accessCode }).then((adopted) => adopted ? { id: "", player_id: adopted.playerId } : null);
-      if (owner && owner.player_id !== input.playerId) return "taken";
-      if (owner) {
+      const ownerOf = () => db.prepare("SELECT player_id FROM player_cards WHERE shop_id = ? AND card_hash = ?")
+        .bind(shopId, hash).first<{ player_id: string }>();
+      const held = async (owner: { player_id: string }) => {
+        if (owner.player_id !== input.playerId) return "taken" as const;
         await db.prepare("UPDATE player_cards SET last_used_at = ? WHERE shop_id = ? AND card_hash = ?").bind(now, shopId, hash).run();
-        return "exists";
+        return "exists" as const;
+      };
+      const owner = await ownerOf();
+      if (owner) return held(owner);
+      try {
+        await shopRepositories({ db, env, shopId }).events.commit({
+          id: crypto.randomUUID(),
+          // Adding a card is news the player made; learning whose card swiped is not announced.
+          name: input.source === "reader" ? "card.bound" : "card.linked",
+          playerId: input.playerId,
+          ...(input.resourceId ? { resourceId: input.resourceId } : {}),
+          occurredAt: new Date(now),
+          payload: { type: input.card.type },
+        }, [{ kind: "player_card", cardId: crypto.randomUUID(), cardHash: hash,
+          cardEncrypted: await encryptSecret(input.card.accessCode, secret), cardType: input.card.type, source: input.source }]);
+      } catch (error) {
+        // Someone bound the same card while this was being written.
+        const winner = await ownerOf();
+        if (winner) return held(winner);
+        throw error;
       }
-      await db.prepare(
-        `INSERT INTO player_cards(shop_id, id, player_id, card_hash, card_encrypted, card_type, source, created_at, last_used_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(shop_id, card_hash) DO NOTHING`,
-      ).bind(shopId, crypto.randomUUID(), input.playerId, hash, await encryptSecret(input.card.accessCode, secret),
-        input.card.type, input.source, now, now).run();
       return "bound";
     },
 
@@ -160,24 +167,7 @@ export function createCardStore(db: D1DatabaseLike, shopId: string, key: string 
         `SELECT card_encrypted FROM player_cards WHERE shop_id = ? AND player_id = ?
          ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 1`,
       ).bind(shopId, playerId).first<{ card_encrypted: string }>();
-      if (row) return decryptSecret(row.card_encrypted, key);
-      return (await adoptLegacy({ playerId }))?.accessCode ?? null;
-    },
-
-    async listOf(playerId) {
-      const rows = await db.prepare(
-        `SELECT id, card_type, source, created_at, last_used_at FROM player_cards
-         WHERE shop_id = ? AND player_id = ? ORDER BY created_at`,
-      ).bind(shopId, playerId).all<{ id: string; card_type: string; source: string; created_at: string; last_used_at: string | null }>();
-      return rows.results.map((row) => ({
-        id: row.id, type: row.card_type, source: row.source, createdAt: row.created_at, lastUsedAt: row.last_used_at,
-      }));
-    },
-
-    async remove(playerId, cardId) {
-      const result = await db.prepare("DELETE FROM player_cards WHERE shop_id = ? AND player_id = ? AND id = ?")
-        .bind(shopId, playerId, cardId).run() as { meta?: { changes?: number } };
-      return (result.meta?.changes ?? 0) > 0;
+      return row ? decryptSecret(row.card_encrypted, key) : null;
     },
   };
 }

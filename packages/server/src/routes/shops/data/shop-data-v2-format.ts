@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { sqliteSchema } from "@prism/storage-sql";
 import {
+  assetHistoryTables,
   backupSchema,
   businessTables,
   configurationTables,
+  redeemRecordsTable,
   tableSchemas,
   type DataRow,
 } from "./shop-data-format.js";
@@ -22,9 +24,9 @@ export const extraSchema = [
  aliases_json TEXT NOT NULL,resource_group_id TEXT,pricing_config_override_id TEXT,
  capacity INTEGER,occupancy_minutes INTEGER,
  PRIMARY KEY(shop_id,id),UNIQUE(shop_id,public_id))`,
-  `CREATE TABLE IF NOT EXISTS mahjong_seats (
+  `CREATE TABLE IF NOT EXISTS table_seats (
  shop_id TEXT NOT NULL,player_id TEXT NOT NULL,machine_id TEXT NOT NULL,session_id TEXT NOT NULL,
- entry_session_id TEXT,joined_at TEXT NOT NULL,PRIMARY KEY(shop_id,player_id),UNIQUE(shop_id,session_id),
+ entry_session_id TEXT,entry_owned INTEGER NOT NULL CHECK(entry_owned IN (0,1)),joined_at TEXT NOT NULL,PRIMARY KEY(shop_id,player_id),UNIQUE(shop_id,session_id),
  FOREIGN KEY(shop_id,player_id) REFERENCES players(shop_id,id),
  FOREIGN KEY(shop_id,machine_id) REFERENCES machines(shop_id,id),
  FOREIGN KEY(shop_id,session_id) REFERENCES sessions(shop_id,id),
@@ -35,6 +37,70 @@ export const extraSchema = [
  PRIMARY KEY(shop_id,source_user_id),UNIQUE(shop_id,player_id),UNIQUE(shop_id,staff_id),
  FOREIGN KEY(shop_id,player_id) REFERENCES players(shop_id,id),
  FOREIGN KEY(shop_id,staff_id) REFERENCES staff_users(shop_id,id))`,
+  `CREATE TABLE IF NOT EXISTS shop_bots (
+ shop_id TEXT NOT NULL,id TEXT NOT NULL,public_id TEXT NOT NULL,name TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),adapter TEXT NOT NULL,token_id TEXT,
+ config_json TEXT NOT NULL,secret_json TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+ PRIMARY KEY(shop_id,id),UNIQUE(public_id))`,
+] as const;
+
+/**
+ * v1 to v11 files stored cashier payments and checkout report archive flags in
+ * separate tables; v12 folds cashier payments onto `player_checkouts` and turns
+ * checkout archive flags into `shop_events`.
+ */
+const v11LegacySchema = [
+  `CREATE TABLE IF NOT EXISTS player_checkouts (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    id TEXT NOT NULL,
+    player_id TEXT NOT NULL,
+    subtotal INTEGER NOT NULL CHECK (typeof(subtotal) = 'integer'),
+    total INTEGER NOT NULL CHECK (typeof(total) = 'integer'),
+    status TEXT NOT NULL CHECK (status IN ('settled')),
+    settled_at TEXT NOT NULL,
+    FOREIGN KEY (shop_id, player_id) REFERENCES players(shop_id, id),
+    PRIMARY KEY (shop_id, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS cashier_payments (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    checkout_id TEXT NOT NULL,
+    staff_id TEXT NOT NULL,
+    method TEXT NOT NULL CHECK (method IN ('wechat','alipay','cash','other')),
+    collected_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, checkout_id),
+    FOREIGN KEY (shop_id, checkout_id) REFERENCES player_checkouts(shop_id, id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS checkout_report_states (
+    shop_id TEXT NOT NULL DEFAULT 'legacy',
+    checkout_id TEXT NOT NULL,
+    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    PRIMARY KEY (shop_id, checkout_id),
+    FOREIGN KEY (shop_id, checkout_id) REFERENCES player_checkouts(shop_id, id)
+  )`,
+] as const;
+
+/** v7 files do not say whether a seat opened its entry session (`entry_owned`, added in v8). */
+const v7SeatSchema = [
+  `CREATE TABLE IF NOT EXISTS table_seats (
+ shop_id TEXT NOT NULL,player_id TEXT NOT NULL,machine_id TEXT NOT NULL,session_id TEXT NOT NULL,
+ entry_session_id TEXT,joined_at TEXT NOT NULL,PRIMARY KEY(shop_id,player_id),UNIQUE(shop_id,session_id),
+ FOREIGN KEY(shop_id,player_id) REFERENCES players(shop_id,id),
+ FOREIGN KEY(shop_id,machine_id) REFERENCES machines(shop_id,id),
+ FOREIGN KEY(shop_id,session_id) REFERENCES sessions(shop_id,id),
+ FOREIGN KEY(shop_id,entry_session_id) REFERENCES sessions(shop_id,id))`,
+] as const;
+
+/** v2 to v6 files named the table `mahjong_seats`; v7 renamed it to `table_seats`. */
+const v6SeatSchema = [
+  `CREATE TABLE IF NOT EXISTS mahjong_seats (
+ shop_id TEXT NOT NULL,player_id TEXT NOT NULL,machine_id TEXT NOT NULL,session_id TEXT NOT NULL,
+ entry_session_id TEXT,joined_at TEXT NOT NULL,PRIMARY KEY(shop_id,player_id),UNIQUE(shop_id,session_id),
+ FOREIGN KEY(shop_id,player_id) REFERENCES players(shop_id,id),
+ FOREIGN KEY(shop_id,machine_id) REFERENCES machines(shop_id,id),
+ FOREIGN KEY(shop_id,session_id) REFERENCES sessions(shop_id,id),
+ FOREIGN KEY(shop_id,entry_session_id) REFERENCES sessions(shop_id,id))`,
 ] as const;
 
 /**
@@ -156,7 +222,7 @@ const v3BusinessTables = [
 ] as const;
 // v4 adds resource groups; machines name the group they bill from, how many
 // people they hold and how long someone counts as on them.
-export const fullConfigurationTables = [
+const v7ConfigurationTables = [
   ...configurationTables,
   "app_settings",
   "shop_billing_settings",
@@ -165,7 +231,60 @@ export const fullConfigurationTables = [
   "machines",
   "device_capabilities",
 ] as const;
+const v7BusinessTables = [
+  "staff_users",
+  ...businessTables,
+  "app_settings",
+  "shop_billing_settings",
+  "api_tokens",
+  "resource_groups",
+  "machines",
+  "device_capabilities",
+  "table_seats",
+  "device_operations",
+  "device_events",
+  "device_state",
+  "account_links",
+  "checkout_report_states",
+] as const;
+/**
+ * v8 adds what resources and the gift store point at: identity groups (who may
+ * start a launcher game), the nodes resources are bound to, and the
+ * self-service gift store with its orders. It also carries the price list
+ * history with its scheduled changes (`pricing_changes`), which an older file's
+ * import clears instead of keeping: they point at the price list being replaced.
+ */
+export const addedInV8 = ["identity_groups", "shop_nodes", "self_service_gift_offers", "self_service_gift_order_proofs"] as const;
+export const fullConfigurationTables = [
+  ...v7ConfigurationTables,
+  "identity_groups",
+  "shop_nodes",
+  "self_service_gift_offers",
+  "shop_bots",
+] as const;
 export const fullBusinessTables = [
+  "staff_users",
+  ...businessTables,
+  "app_settings",
+  "shop_billing_settings",
+  "api_tokens",
+  "resource_groups",
+  "machines",
+  "device_capabilities",
+  "table_seats",
+  "device_operations",
+  "shop_events",
+  "device_state",
+  "account_links",
+  "identity_groups",
+  "shop_nodes",
+  "self_service_gift_offers",
+  "self_service_gift_order_proofs",
+  "pricing_changes",
+  "resource_shop_stock",
+  "shop_bots",
+] as const;
+const v6BusinessTables = [
   "staff_users",
   ...businessTables,
   "app_settings",
@@ -196,10 +315,14 @@ const v2BusinessTables = [
   "account_links",
   "checkout_report_states",
 ] as const;
-export type FullTable = (typeof fullBusinessTables)[number] | (typeof v2BusinessTables)[number];
-/** The tables the current format (v6, and v4 and v5 before it) carries; export writes exactly these. */
+export type FullTable = (typeof fullBusinessTables)[number] | (typeof v6BusinessTables)[number] | (typeof v2BusinessTables)[number] | (typeof assetHistoryTables)[number] | typeof redeemRecordsTable | "cashier_payments";
+/** The tables the current format (v14) carries; export writes exactly these. */
 export const currentTablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? fullBusinessTables : fullConfigurationTables;
+const v7TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
+  scope === "business" ? v7BusinessTables : v7ConfigurationTables;
+const v6TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
+  scope === "business" ? v6BusinessTables : v7ConfigurationTables;
 const v3TablesFor = (scope: "business" | "configuration"): readonly FullTable[] =>
   scope === "business" ? v3BusinessTables : v3ConfigurationTables;
 type TableSchema = (typeof tableSchemas)[(typeof businessTables)[number]];
@@ -249,8 +372,10 @@ function buildSchemas(tables: readonly FullTable[], ddl: readonly string[]) {
   return result;
 }
 
-/** The current (v6) table shapes. */
+/** The current (v12) table shapes. */
 export const schemas = buildSchemas(fullBusinessTables, [...sqliteSchema, ...extraSchema]);
+// Backups up to v10 name the event log `device_events`; v9/v10 share the current columns.
+schemas.device_events = schemas.shop_events;
 // A machine may only name a group the backup also carries.
 schemas.machines = {
   ...schemas.machines,
@@ -264,20 +389,61 @@ for (const table of ["device_capabilities", "device_state"] as const)
     ...schemas[table],
     foreignKeys: [...schemas[table].foreignKeys, { table: "machines", columns: ["device_id"], referenced: ["id"] }],
   };
+const v11PlayerCheckouts: TableSchema = {
+  ...schemas.player_checkouts,
+  columns: schemas.player_checkouts.columns.filter((c) => !c.name.startsWith("cashier_")),
+  enums: schemas.player_checkouts.enums.filter((e) => !e.column.startsWith("cashier_")),
+};
+const v11Legacy = buildSchemas(["cashier_payments", "checkout_report_states"], v11LegacySchema);
+const v11Schemas = { ...schemas, cashier_payments: v11Legacy.cashier_payments, checkout_report_states: v11Legacy.checkout_report_states, player_checkouts: v11PlayerCheckouts };
 const v4Operations = buildSchemas(["device_operations"], v4OperationSchema).device_operations;
 const v5Events = buildSchemas(["device_events"], v5EventSchema).device_events;
-const v5Schemas = { ...schemas, device_events: v5Events };
+const v6Seat = buildSchemas(["mahjong_seats"], v6SeatSchema).mahjong_seats;
+/** v8 events did not say what they changed; its two asset tables did. */
+const v8Schemas = { ...v11Schemas, device_events: { ...schemas.shop_events,
+  columns: schemas.shop_events.columns.filter((column) => column.name !== "effects_json") } };
+const v7Schemas = { ...v8Schemas, table_seats: buildSchemas(["table_seats"], v7SeatSchema).table_seats };
+const v6Schemas = { ...v7Schemas, mahjong_seats: v6Seat };
+const v5Schemas = { ...v6Schemas, device_events: v5Events };
 const v4Schemas = { ...v5Schemas, device_operations: v4Operations };
-const v3Schemas = buildSchemas(v3BusinessTables, [...v3MachineSchema, ...sqliteSchema, ...extraSchema]);
+const v3Schemas = buildSchemas([...v3BusinessTables, "cashier_payments"], [...v3MachineSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema, ...v5EventSchema]);
 for (const table of ["device_capabilities", "device_state"] as const) v3Schemas[table] = schemas[table];
+v3Schemas.player_checkouts = v11PlayerCheckouts;
 v3Schemas.device_operations = v4Operations;
 v3Schemas.device_events = v5Events;
-const v2Schemas = buildSchemas(v2BusinessTables, [...v2DeviceSchema, ...sqliteSchema, ...extraSchema]);
+const v2Schemas = buildSchemas([...v2BusinessTables, "cashier_payments"], [...v2DeviceSchema, ...sqliteSchema, ...extraSchema, ...v11LegacySchema, ...v6SeatSchema]);
+v2Schemas.player_checkouts = v11PlayerCheckouts;
 
-export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6;
+export type FormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14;
 export function schemasFor(version: FormatVersion): Record<FullTable, TableSchema> {
-  return version === 6 ? schemas : version === 5 ? v5Schemas : version === 4 ? v4Schemas : version === 3 ? v3Schemas : v2Schemas;
+  return version >= 12
+    ? schemas
+    : version >= 9
+    ? v11Schemas
+    : version === 8
+    ? v8Schemas
+    : version === 7
+    ? v7Schemas
+    : version === 6
+      ? v6Schemas
+      : version === 5
+        ? v5Schemas
+        : version === 4
+          ? v4Schemas
+          : version === 3
+            ? v3Schemas
+            : v2Schemas;
 }
+
+/** The table a file's table is written to, when a later format renamed it. */
+export const importTarget = (table: FullTable): FullTable =>
+  table === "mahjong_seats"
+    ? "table_seats"
+    : table === "device_events"
+      ? "shop_events"
+      : table === redeemRecordsTable
+        ? "present_claims"
+        : table;
 
 /**
  * The columns of a file's row that the current table still has. A column the
@@ -285,13 +451,15 @@ export function schemasFor(version: FormatVersion): Record<FullTable, TableSchem
  * the insert.
  */
 export function importColumns(table: FullTable, version: FormatVersion): string[] {
-  const current = new Set(schemas[table]?.columns.map((c) => c.name) ?? []);
+  const target = importTarget(table);
+  // `redeemed_at` is the claim's time under its older name; the importer reads it as `claimed_at`.
+  const current = new Set(schemas[target]?.columns.map((c) => c.name) ?? []);
   return schemasFor(version)[table].columns.map((c) => c.name).filter((name) => current.size === 0 || current.has(name));
 }
 export const fullHeaderSchema = backupSchema
   .omit({ tables: true, version: true })
   .extend({
-    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10), z.literal(11), z.literal(12), z.literal(13), z.literal(14)]),
     shopProfile: z
       .object({
         name: z.string().min(1).max(80),
@@ -302,20 +470,12 @@ export const fullHeaderSchema = backupSchema
       })
       .strict()
       .optional(),
-    /**
-     * A file converted from another system (prism-neo) that carries business
-     * data only: players, balances, pricing and history. Importing it replaces
-     * those and keeps everything the file knows nothing about: the shop's name,
-     * cover, location and time zone, its settings, resources, resource groups,
-     * bots, staff and device configuration.
-     */
-    partial: z.literal(true).optional(),
   })
   .strict()
-  .refine((value) => value.version === 1 || value.partial || !!value.shopProfile, "v2 and later require shopProfile");
+  .refine((value) => value.version === 1 || !!value.shopProfile, "v2 and later require shopProfile");
 export type FullHeader = z.infer<typeof fullHeaderSchema>;
 export const uploadBytes = 2 * 1024 * 1024 - 8192;
-export function fullTables(header: FullHeader): readonly FullTable[] {
+function baseTables(header: FullHeader): readonly FullTable[] {
   return header.version === 1
     ? header.scope === "business"
       ? businessTables
@@ -324,9 +484,36 @@ export function fullTables(header: FullHeader): readonly FullTable[] {
       ? header.scope === "business" ? v2BusinessTables : v2ConfigurationTables
       : header.version === 3
         ? v3TablesFor(header.scope)
-        : currentTablesFor(header.scope);
+        : header.version <= 6
+          ? v6TablesFor(header.scope)
+          : header.version === 7
+            ? v7TablesFor(header.scope)
+            : currentTablesFor(header.scope);
 }
-export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 6): string[] {
+/** The tables a file of this header carries. */
+export function fullTables(header: FullHeader): readonly FullTable[] {
+  // Counted stock came with v13 and standalone shop_bots came with v14; older files leave existing rows alone.
+  const tables: FullTable[] = baseTables(header)
+    .filter(
+      (table) =>
+        (header.version >= 13 || table !== "resource_shop_stock") &&
+        (header.version >= 14 || table !== "shop_bots"),
+    )
+    .map((table) =>
+    header.version < 10 && table === "present_claims"
+      ? redeemRecordsTable
+      : header.version < 11 && table === "shop_events"
+        ? "device_events"
+        : table,
+  );
+  if (header.scope === "business") {
+    if (header.version < 12 && !tables.includes("cashier_payments")) tables.push("cashier_payments");
+    if (header.version >= 2 && header.version < 12 && !tables.includes("checkout_report_states")) tables.push("checkout_report_states");
+    if (header.version < 9) tables.push(...assetHistoryTables);
+  }
+  return tables;
+}
+export function validateRows(table: FullTable, rows: DataRow[], version: FormatVersion = 14): string[] {
   const errors: string[] = [],
     schema = schemasFor(version)[table];
   const columns = schema.columns
@@ -334,6 +521,25 @@ export function validateRows(table: FullTable, rows: DataRow[], version: FormatV
     .sort()
     .join(",");
   for (const [index, row] of rows.entries()) {
+    if (table === "players") {
+      // Strip legacy static `display_name` column from older backups (names now live on `player_identities.names_json`).
+      if ("display_name" in row) delete row.display_name;
+      if (schema.columns.some(c => c.name === "report_excluded") && row.report_excluded === undefined) row.report_excluded = 0;
+      if (schema.columns.some(c => c.name === "privacy_mode") && row.privacy_mode === undefined) row.privacy_mode = 0;
+    }
+    if (table === "player_identities") {
+      // Upgrade legacy backups that stored a plain-text `display_name` column into flat `names_json`.
+      if ("display_name" in row) {
+        if (row.names_json === undefined) {
+          const legacy = typeof row.display_name === "string" ? row.display_name.trim() : "";
+          row.names_json = legacy ? JSON.stringify({ default: legacy }) : null;
+        }
+        delete row.display_name;
+      }
+      if (schema.columns.some(c => c.name === "names_json") && row.names_json === undefined) {
+        row.names_json = null;
+      }
+    }
     if (Object.keys(row).sort().join(",") !== columns) {
       errors.push(`${table} 第 ${index + 1} 行字段不完整或含未知字段`);
       continue;

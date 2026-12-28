@@ -1,3 +1,4 @@
+import type { EventEffect } from "@prism/core";
 import type {
   DeviceCommand,
   Cents,
@@ -12,11 +13,12 @@ import type {
   SessionRepository,
 } from "@prism/core";
 import {
+  DEFAULT_IDENTITY_NAME_SCOPE,
   chatName,
-  isPlaceholderPlayerName,
   normalizeExternalIdentity,
   parseIdentityKey,
   PrismDomainError,
+  serializeIdentityNames,
 } from "@prism/core";
 import type { PlayerCommandService, StartPlayerSessionCommand } from "./player-commands";
 import type {
@@ -68,18 +70,14 @@ export type IntegrationAssetAdjustmentInput = IntegrationIdentityInput & {
 
 export type IntegrationWalletAdjustmentInput = IntegrationIdentityInput & {
   amount: number;
+  freeAmount?: number;
+  paidAmount?: number;
   reason: string;
 };
 
 export type IntegrationCheckoutOverrideInput = IntegrationIdentityInput & {
   total: number;
   reason: string;
-  /**
-   * Same meaning as on `checkout`: when explicitly `false`, the balance is
-   * verified before any session is written, so a failed override leaves the
-   * session running instead of closing it as unpaid.
-   */
-  closeSessionsBeforeBalanceCheck?: boolean;
 };
 
 export type IntegrationPlayerSummary = {
@@ -103,6 +101,7 @@ export type IntegrationPlayerQueries = {
 export type IntegrationServiceDependencies = {
   players: PlayerRepository;
   playerIdentities: PlayerIdentityRepository;
+  events: import("@prism/core").ShopEventStore;
   registerPlayer?: (input: { displayName: string }) => Promise<Player>;
   sessions?: SessionRepository;
   playerCommands: PlayerCommandService;
@@ -139,14 +138,25 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
     const existing = await dependencies.playerIdentities.findPlayerByIdentity(identity.provider, identity.subject);
     const said = chatName(input.displayName);
     if (existing) {
-      // Each platform's name stays on its own identity, so a player bound on two
-      // platforms is not renamed back and forth. Their own name is filled from it
-      // only while it is still a stand-in.
+      // Each platform's name stays exclusively on its own identity (`names_json`),
+      // never copied into `players.display_name`.
       if (said) {
-        await dependencies.playerIdentities.setName?.(identity.provider, identity.subject, said);
-        if (said !== existing.displayName && isPlaceholderPlayerName(existing.displayName, identity)) {
-          existing.displayName = said;
-          await dependencies.players.save(existing);
+        const held = (await dependencies.playerIdentities.listByPlayerId(existing.id))
+          .find((candidate) => candidate.provider === identity.provider && candidate.subject === identity.subject);
+        const currentDefault = held?.names?.[DEFAULT_IDENTITY_NAME_SCOPE];
+        if (held && currentDefault !== said) {
+          const nextNamesJson = serializeIdentityNames({ ...(held.names ?? {}), [DEFAULT_IDENTITY_NAME_SCOPE]: said });
+          if (nextNamesJson) {
+            await dependencies.events.commit({
+              id: dependencies.id(),
+              name: "player.renamed",
+              playerId: existing.id,
+              occurredAt: dependencies.now(),
+              payload: { source: "integration" },
+            }, [
+              { kind: "player_identity", action: "rename", provider: identity.provider, subject: identity.subject, namesJson: nextNamesJson, displayName: said },
+            ]);
+          }
         }
       }
       return existing;
@@ -165,14 +175,27 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
           status: "active" as const,
           createdAt: dependencies.now(),
         };
-    if (!dependencies.registerPlayer) await dependencies.players.save(player);
-    await dependencies.playerIdentities.save({
-      playerId: player.id,
-      provider: identity.provider,
-      subject: identity.subject,
-      createdAt: player.createdAt,
-    });
-    if (said) await dependencies.playerIdentities.setName?.(identity.provider, identity.subject, said);
+    // The player and the identity they came by, or just the identity of one just registered.
+    const initialNamesJson = said ? serializeIdentityNames({ [DEFAULT_IDENTITY_NAME_SCOPE]: said }) : null;
+    const bound: EventEffect[] = [
+      { kind: "player_identity", action: "bind", provider: identity.provider, subject: identity.subject, createdAt: player.createdAt },
+      ...(said && initialNamesJson ? [{ kind: "player_identity" as const, action: "rename" as const, provider: identity.provider, subject: identity.subject, namesJson: initialNamesJson, displayName: said }] : []),
+    ];
+    await dependencies.events.commit(dependencies.registerPlayer
+      ? {
+        id: dependencies.id(),
+        name: "player.changed",
+        playerId: player.id,
+        occurredAt: player.createdAt,
+        payload: { provider: identity.provider, subject: identity.subject, source: "integration" },
+      }
+      : {
+        id: `player.created:${player.id}`,
+        name: "player.changed",
+        playerId: player.id,
+        occurredAt: player.createdAt,
+        payload: { displayName: player.displayName, source: "integration" },
+      }, dependencies.registerPlayer ? bound : [{ kind: "player", player }, ...bound]);
     return player;
   }
 
@@ -214,7 +237,6 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
       const player = await resolveOrRegister(input);
       return dependencies.playerCheckoutCommands.checkout({
         playerId: player.id,
-        closeSessionsBeforeBalanceCheck: input.closeSessionsBeforeBalanceCheck,
       });
     },
 
@@ -330,6 +352,8 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
         staffId: "integration",
         playerId: player.id,
         amount: input.amount,
+        ...(input.freeAmount !== undefined ? { freeAmount: input.freeAmount } : {}),
+        ...(input.paidAmount !== undefined ? { paidAmount: input.paidAmount } : {}),
         reason: input.reason,
       });
     },
@@ -344,7 +368,6 @@ export function createIntegrationService(dependencies: IntegrationServiceDepende
         playerId: player.id,
         total: input.total,
         reason: input.reason,
-        closeSessionsBeforeBalanceCheck: input.closeSessionsBeforeBalanceCheck,
       });
     },
   };

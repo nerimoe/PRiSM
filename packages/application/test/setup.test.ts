@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { PrismDomainError, type AssetDefinition, type StaffUser, type AdminSession, type ApiToken } from "@prism/core";
 import { createSetupService } from "../src/setup";
+import { setupEvents } from "./memory-setup";
 
 describe("createSetupService", () => {
   it("installs a store once with owner login, base assets, settings, and generated API tokens", async () => {
@@ -8,6 +9,10 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
+      events: setupEvents({
+        assetDefinition: (value) => store.assetDefinitions.save(value),
+        appSetting: (key, value) => store.system.setAppSetting(key, value),
+      }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -96,6 +101,10 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
+      events: setupEvents({
+        assetDefinition: (value) => store.assetDefinitions.save(value),
+        appSetting: (key, value) => store.system.setAppSetting(key, value),
+      }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -152,6 +161,10 @@ describe("createSetupService", () => {
     const service = createSetupService({
       system: store.system,
       assetDefinitions: store.assetDefinitions,
+      events: setupEvents({
+        assetDefinition: (value) => store.assetDefinitions.save(value),
+        appSetting: (key, value) => store.system.setAppSetting(key, value),
+      }),
       id: createSequentialId(),
       now: () => new Date("2026-06-08T10:00:00.000Z"),
       hashPassword: async (password) => ({ hash: `hash:${password}`, salt: "salt-1" }),
@@ -268,17 +281,6 @@ function createMemorySetupStore() {
       },
       async findActiveApiTokenByHash(tokenHash: string) {
         return [...apiTokens.values()].find((token) => token.tokenHash === tokenHash && token.status === "active") ?? null;
-      },
-      async updateApiTokenLastUsed(tokenId: string, usedAt: Date) {
-        const token = apiTokens.get(tokenId);
-        if (token) token.lastUsedAt = usedAt;
-      },
-      async revokeApiToken(tokenId: string, revokedAt: Date) {
-        const token = apiTokens.get(tokenId);
-        if (token) {
-          token.status = "revoked";
-          token.revokedAt = revokedAt;
-        }
       },
       async setAppSetting(key: string, value: unknown) {
         settings.set(key, value);

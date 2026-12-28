@@ -1,0 +1,174 @@
+name: PRiSM Launcher
+on:
+  pull_request:
+    paths: ['clients/prism-launcher/**', '.github/workflows/launcher-release.yml']
+  push:
+    branches: [main]
+    paths: ['clients/prism-launcher/**', '.github/workflows/launcher-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: launcher-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    defaults:
+      run:
+        working-directory: clients/prism-launcher
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/prism-launcher
+      - name: Read Launcher version
+        id: meta
+        run: |
+          $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = ($metadata.packages | Where-Object name -eq 'prism-launcher').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Launcher releases require a stable SemVer' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Prepare signing key
+        env:
+          # Pull requests build without it.
+          LAUNCHER_UPDATE_SIGNING_KEY: ${{ github.event_name != 'pull_request' && secrets.LAUNCHER_UPDATE_SIGNING_KEY || '' }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:LAUNCHER_UPDATE_SIGNING_KEY)) {
+            if ('${{ github.event_name }}' -ne 'pull_request') { throw 'Releases must be signed: set the LAUNCHER_UPDATE_SIGNING_KEY secret (see docs/nodes-protocol.md)' }
+            exit 0
+          }
+          $pub = node scripts/update-manifest.mjs public-key
+          if ($LASTEXITCODE -or -not ($pub -match '^[0-9a-f]{64}$')) { throw 'Failed to derive Ed25519 public key' }
+          "PRISM_LAUNCHER_UPDATE_PUBKEY=$pub" >> $env:GITHUB_ENV
+      - name: Test and build
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The installer carries the two programs just built.
+          $release = (Resolve-Path target/x86_64-pc-windows-msvc/release).Path
+          $env:PRISM_SETUP_LAUNCHER = "$release\prism-launcher.exe"
+          $env:PRISM_SETUP_AGENT = "$release\prism-agent.exe"
+          cargo test --locked --features setup --bin prism-setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --features setup --bin prism-setup --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force staging | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/prism-launcher.exe staging/prism-launcher.exe
+          Copy-Item "$release\prism-setup.exe" staging/prism-setup.exe
+          Copy-Item "$release\prism-agent.exe" staging/prism-agent.exe
+          foreach ($name in 'prism-agent', 'prism-setup') {
+            $reported = & "$release\$name.exe" --version
+            if ($LASTEXITCODE -or $reported -ne "$name ${{ steps.meta.outputs.version }}") { throw "Unexpected version: $reported" }
+          }
+          $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path staging/prism-launcher.exe).Path)
+          $psi.ArgumentList.Add('--self-check')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          try {
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $selfCheckRaw = $proc.StandardOutput.ReadToEnd()
+            $proc.WaitForExit()
+            $selfCheckErr = $errTask.GetAwaiter().GetResult()
+            if ($proc.ExitCode -ne 0) {
+              throw "--self-check failed with exit code $($proc.ExitCode): $selfCheckErr"
+            }
+          } finally {
+            $proc.Dispose()
+          }
+          $selfCheck = $selfCheckRaw | ConvertFrom-Json
+          if ($selfCheck.app -ne 'prism-launcher' -or $selfCheck.version -ne '${{ steps.meta.outputs.version }}' -or $selfCheck.target -ne 'x86_64-pc-windows-msvc') {
+            throw "Unexpected --self-check output: $selfCheckRaw"
+          }
+      - name: Sign
+        if: github.event_name != 'pull_request'
+        env:
+          LAUNCHER_UPDATE_SIGNING_KEY: ${{ secrets.LAUNCHER_UPDATE_SIGNING_KEY }}
+        run: |
+          $version = '${{ steps.meta.outputs.version }}'
+          foreach ($name in 'launcher', 'agent') {
+            $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/launcher-v$version/prism-$name.exe"
+            $manifest = node scripts/update-manifest.mjs manifest "prism-$name" $version "staging/prism-$name.exe" $url
+            if ($LASTEXITCODE) { throw "Failed to sign prism-$name" }
+            $manifest | Set-Content "staging/$name-update.json" -Encoding utf8NoBOM
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prism-launcher
+          path: clients/prism-launcher/staging/
+  # The Agent replacing itself, as the service it is on a real machine.
+  agent-update:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: clients/prism-launcher
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/prism-launcher
+      - name: Update to a good and to a bad version
+        run: |
+          # A key for this run only.
+          $env:LAUNCHER_UPDATE_SIGNING_KEY = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()
+          $env:PRISM_LAUNCHER_UPDATE_PUBKEY = node scripts/update-manifest.mjs public-key
+          if ($LASTEXITCODE) { throw 'No public key' }
+          $toml = Get-Content Cargo.toml -Raw
+          foreach ($version in '9.0.1', '9.0.2', '9.0.3') {
+            ([regex]'(?m)^version = ".*"').Replace($toml, "version = `"$version`"", 1) | Set-Content Cargo.toml -NoNewline
+            cargo build --bin prism-agent
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Copy-Item target/debug/prism-agent.exe "$env:RUNNER_TEMP/agent-$version.exe"
+          }
+          $t = $env:RUNNER_TEMP
+          node scripts/agent-update-check.mjs "$t/agent-9.0.1.exe" 9.0.1 "$t/agent-9.0.2.exe" 9.0.2 "$t/agent-9.0.3.exe" 9.0.3
+          exit $LASTEXITCODE
+  publish:
+    needs: [build, agent-update]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prism-launcher
+          path: staging
+      - name: Publish new versions to this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="launcher-v$VERSION"
+          # Only a missing release is considered unpublished; API/auth errors fail the job.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if ! printf '%s\n' "$releases" | grep -Fxq "$tag"; then
+            gh release create "$tag" staging/* --target "$COMMIT" --title "PRiSM Launcher $VERSION" --notes "Windows x64 Launcher $VERSION. Updates apply on next launch." --latest=false
+          fi
+          # Use the published manifest even on reruns with an unchanged version.
+          gh release download "$tag" --pattern launcher-update.json --dir published --clobber
+          if ! printf '%s\n' "$releases" | grep -Fxq launcher-updates; then
+            gh release create launcher-updates --target "$COMMIT" --title "PRiSM Launcher update channel" --notes "Stable update manifest; download the executable from its versioned Launcher release." --prerelease --latest=false
+          fi
+          gh release upload launcher-updates published/launcher-update.json --clobber
+          gh release download "$tag" --pattern agent-update.json --dir published --clobber
+          gh release upload launcher-updates published/agent-update.json --clobber
+          # The console links to the installer here; it is not part of the update manifest.
+          gh release download "$tag" --pattern prism-setup.exe --dir published --clobber
+          gh release upload launcher-updates published/prism-setup.exe --clobber

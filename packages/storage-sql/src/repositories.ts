@@ -1,4 +1,4 @@
-import type { LiveBillingSnapshot } from "@prism/core";
+import type { DeviceEvent, LiveBillingSnapshot } from "@prism/core";
 import {
   centsOf,
   assetQuantityOf,
@@ -7,29 +7,23 @@ import {
   centsOfInteger,
   type Cents,
   yuanOf,
+  parseIdentityNames,
   PLACEHOLDER_PRICING_CONFIG_ID,
   PrismDomainError,
 } from "@prism/core";
 import { sqlShop, shopValues } from "./shop-scope";
 import { createDeviceEventRepository } from "./device-event-repository";
+import { createShopEventStore, type SqlShopEventStore } from "./shop-event-store";
 import type {
-  CheckoutCommit,
   AssetHolding,
   AssetDefinition,
   AssetDefinitionRepository,
-  AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   AdminSession,
   ApiToken,
-  BusinessItem,
-  BusinessItemOrder,
-  BusinessItemOrderRepository,
   OperationLockRepository,
-  BusinessItemRepository,
   DeviceEventRepository,
   Player,
-  PlayerCheckout,
   PlayerIdentity,
   PlayerIdentityRepository,
   PlayerRepository,
@@ -37,18 +31,16 @@ import type {
   PlayerSessionRepository,
   PlayerStatus,
   PricingConfig,
-  PricingCapHistoryEntry,
   PricingCapHistoryLookupKey,
   PricingCapHistoryRepository,
   PricingConfigRepository,
   PricingEffect,
   PricingEffectRepository,
-  PricingHistoryEntry,
   PricingHistoryLookupKey,
   PricingHistoryRepository,
   Present,
   RedeemCode,
-  RedeemRecord,
+  PresentClaim,
   RedeemRepository,
   Session,
   SessionRepository,
@@ -58,6 +50,7 @@ import type {
   StaffUser,
   SystemRepository,
 } from "@prism/core";
+import { resolveSqlPlayerDisplayNames } from "./player-display-names";
 
 export type SqlValue = string | number | null;
 
@@ -77,7 +70,7 @@ export type SqlExecutor = {
 export type SqlRepositories = {
   reportArchives?: import("@prism/core").ReportArchiveRepository;
   readLiveBillingSnapshot?(playerIds: readonly string[], at: Date): Promise<LiveBillingSnapshot>;
-  commitCheckout(input: CheckoutCommit): Promise<void>;
+  events: SqlShopEventStore;
   system: SystemRepository;
   players: PlayerRepository;
   playerIdentities: PlayerIdentityRepository;
@@ -93,8 +86,6 @@ export type SqlRepositories = {
   pricingConfigs: PricingConfigRepository;
   pricingHistory: PricingHistoryRepository;
   pricingCapHistory: PricingCapHistoryRepository;
-  businessItems: BusinessItemRepository;
-  businessItemOrders: BusinessItemOrderRepository;
 };
 
 export type CreateSqlRepositoriesInput = {
@@ -111,40 +102,35 @@ export function createSqlRepositories(
       async setArchived(command) {
         const executor = input.executor;
         const shop = sqlShop(executor);
-        const checkout = await executor.first(
-          `SELECT 1 FROM player_checkouts WHERE shop_id=${shop} AND id=?`,
+        const checkout = await executor.first<{ player_id: string }>(
+          `SELECT player_id FROM player_checkouts WHERE shop_id=${shop} AND id=?`,
           [command.checkoutId],
         );
         if (!checkout) return false;
+        const latest = await executor.first<{ name: string }>(
+          `SELECT name FROM shop_events
+           WHERE shop_id=${shop} AND name IN ('checkout.archived','checkout.restored')
+             AND json_extract(payload_json, '$.checkoutId') = ?
+           ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+          [command.checkoutId],
+        );
+        if ((latest?.name === "checkout.archived") === command.archived) return true;
         await executor.run(
-          `INSERT INTO checkout_report_states(shop_id,checkout_id,archived,updated_at,updated_by)
-           SELECT shop_id,id,?,?,? FROM player_checkouts WHERE shop_id=${shop} AND id=?
-           ON CONFLICT(shop_id,checkout_id) DO UPDATE SET
-             archived=excluded.archived,updated_at=excluded.updated_at,updated_by=excluded.updated_by
-           WHERE checkout_report_states.archived!=excluded.archived`,
-          [+command.archived, command.at.toISOString(), command.staffId, command.checkoutId],
+          `INSERT INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at)
+           VALUES (${shop}, ?, NULL, 'shop', 'signal', ?, 'staff', ?, ?, ?, ?)`,
+          [
+            input.id(),
+            command.archived ? "checkout.archived" : "checkout.restored",
+            checkout.player_id,
+            command.staffId,
+            JSON.stringify({ checkoutId: command.checkoutId }),
+            command.at.toISOString(),
+          ],
         );
         return true;
       },
     },
     readLiveBillingSnapshot: (playerIds, at) => readLiveBillingSnapshot(input, playerIds, at),
-    async commitCheckout(checkout) {
-      const statements: SqlStatement[] = [];
-      const writer: SqlExecutor = {
-        shopId: input.executor.shopId,
-        async first() { throw new Error("Checkout commit must not perform reads"); },
-        async all() { throw new Error("Checkout commit must not perform reads"); },
-        async run(sql, params) { statements.push({ sql, params }); },
-        async batch(batch) { statements.push(...batch); },
-      };
-      const repositories = createSqlRepositories({ ...input, executor: writer });
-      if (checkout.assets) await repositories.assets.commitAssetTransaction(checkout.assets);
-      await repositories.settlements.saveCheckout!(checkout.checkout, checkout.settlements);
-      await repositories.sessions.saveMany!(checkout.sessions);
-      await repositories.pricingHistory.appendEntries(checkout.pricingHistory);
-      await repositories.pricingCapHistory.appendEntries(checkout.pricingCapHistory);
-      await input.executor.batch(statements);
-    },
     system: createSystemRepository(input),
     players: createPlayerRepository(input.executor),
     playerIdentities: createPlayerIdentityRepository(input.executor),
@@ -154,14 +140,13 @@ export function createSqlRepositories(
     sessions: createSessionRepository(input.executor),
     operationLocks: createOperationLockRepository(input.executor),
     assets: createAssetRepository(input),
+    events: createShopEventStore(input),
     deviceEvents: createDeviceEventRepository(input.executor),
     redeems: createRedeemRepository(input),
     settlements: createSettlementRepository(input),
     pricingConfigs: createPricingConfigRepository(input.executor),
     pricingHistory: createPricingHistoryRepository(input.executor),
     pricingCapHistory: createPricingCapHistoryRepository(input.executor),
-    businessItems: createBusinessItemRepository(input.executor),
-    businessItemOrders: createBusinessItemOrderRepository(input.executor),
   };
 }
 
@@ -174,22 +159,6 @@ export async function runSqlValuesInBatches(
 ): Promise<void> {
   for (const statement of insertStatements(rows, createSql)) {
     await executor.run(statement.sql, statement.params);
-  }
-}
-
-async function runDeleteByValues(
-  executor: SqlExecutor,
-  table: string,
-  column: string,
-  values: readonly string[],
-): Promise<void> {
-  const uniqueValues = [...new Set(values)];
-  for (let offset = 0; offset < uniqueValues.length; offset += maxSqlParametersPerStatement) {
-    const chunk = uniqueValues.slice(offset, offset + maxSqlParametersPerStatement);
-    await executor.run(
-      `DELETE FROM ${table} WHERE shop_id = ${sqlShop(executor)} AND ${column} IN (${chunk.map(() => "?").join(", ")})`,
-      chunk,
-    );
   }
 }
 
@@ -218,18 +187,6 @@ function createOperationLockRepository(executor: SqlExecutor): OperationLockRepo
 function createSystemRepository(
   input: CreateSqlRepositoriesInput,
 ): SystemRepository {
-  const setAppSettings = async (settings: readonly { key: string; value: unknown }[]) => {
-    const updatedAt = input.now().toISOString();
-    await runSqlValuesInBatches(
-      input.executor,
-      settings.map((setting) => [setting.key, JSON.stringify(setting.value), updatedAt]),
-      (values) => `INSERT INTO app_settings (shop_id, key, value_json, updated_at)
-                   VALUES ${shopValues(input.executor, values)}
-                   ON CONFLICT(shop_id, key) DO UPDATE SET
-                     value_json = excluded.value_json,
-                     updated_at = excluded.updated_at`,
-    );
-  };
   const saveApiTokens = async (tokens: readonly ApiToken[]) => {
     await runSqlValuesInBatches(
       input.executor,
@@ -386,28 +343,6 @@ function createSystemRepository(
       return row ? toApiToken(row) : null;
     },
 
-    async updateApiTokenLastUsed(tokenId, usedAt) {
-      await input.executor.run(
-        `UPDATE api_tokens SET last_used_at = ? WHERE shop_id = ${sqlShop(input.executor)} AND id = ?`,
-        [usedAt.toISOString(), tokenId],
-      );
-    },
-
-    async revokeApiToken(tokenId, revokedAt) {
-      await input.executor.run(
-        `UPDATE api_tokens SET status = 'revoked', revoked_at = ? WHERE shop_id = ${sqlShop(input.executor)} AND id = ?`,
-        [revokedAt.toISOString(), tokenId],
-      );
-    },
-
-    async setAppSetting(key, value) {
-      await setAppSettings([{ key, value }]);
-    },
-
-    async setAppSettings(settings) {
-      await setAppSettings(settings);
-    },
-
     async getAppSetting<T = unknown>(key: string): Promise<T | null> {
       const row = await input.executor.first<AppSettingRow>(
         `SELECT key, value_json, updated_at FROM (SELECT * FROM app_settings WHERE shop_id = ${sqlShop(input.executor)}) WHERE key = ? LIMIT 1`,
@@ -432,42 +367,7 @@ function createSystemRepository(
 function createAssetDefinitionRepository(
   executor: SqlExecutor,
 ): AssetDefinitionRepository {
-  const saveMany = async (definitions: readonly AssetDefinition[]) => {
-    await runSqlValuesInBatches(
-      executor,
-      definitions.map((definition) => [
-        definition.type,
-        definition.code,
-        definition.name,
-        definition.stackable ? 1 : 0,
-        definition.status ?? "active",
-        definition.pricingEffectId ?? null,
-        definition.activeAt?.toISOString() ?? null,
-        definition.expiresAt?.toISOString() ?? null,
-        definition.metadata ? JSON.stringify(definition.metadata) : null,
-      ]),
-      (values) => `INSERT INTO asset_definitions (shop_id, type, code, name, stackable, status, pricing_effect_id, active_at, expires_at, metadata_json)
-                   VALUES ${shopValues(executor, values)}
-                   ON CONFLICT(shop_id, type, code) DO UPDATE SET
-                     name = excluded.name,
-                     stackable = excluded.stackable,
-                     status = excluded.status,
-                     pricing_effect_id = excluded.pricing_effect_id,
-                     active_at = excluded.active_at,
-                     expires_at = excluded.expires_at,
-                     metadata_json = excluded.metadata_json`,
-    );
-  };
-
   return {
-    async save(definition) {
-      await saveMany([definition]);
-    },
-
-    async saveMany(definitions) {
-      await saveMany(definitions);
-    },
-
     async findByCode(type, code) {
       const row = await executor.first<AssetDefinitionRow>(
         `${assetDefinitionSelectSql(executor)} WHERE ad.type = ? AND ad.code = ? LIMIT 1`,
@@ -489,37 +389,6 @@ function createPricingEffectRepository(
   executor: SqlExecutor,
 ): PricingEffectRepository {
   return {
-    async save(effect) {
-      await executor.run(
-        `INSERT INTO pricing_effects (shop_id, id, name, type, scope, value, consumable, limit_per_day, active_at, expires_at, status, config_json)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           name = excluded.name,
-           type = excluded.type,
-           scope = excluded.scope,
-           value = excluded.value,
-           consumable = excluded.consumable,
-           limit_per_day = excluded.limit_per_day,
-           active_at = excluded.active_at,
-           expires_at = excluded.expires_at,
-           status = excluded.status,
-           config_json = excluded.config_json`,
-        [
-          effect.id,
-          effect.name,
-          effect.type,
-          effect.scope,
-          effect.value == null ? null : centsOf(effect.value),
-          effect.consumable ? 1 : 0,
-          effect.limitPerDay,
-          effect.activeAt?.toISOString() ?? null,
-          effect.expiresAt?.toISOString() ?? null,
-          effect.status ?? "active",
-          effect.config ? JSON.stringify(mapEffectConfigMoney(effect.config, centsOf)) : null,
-        ],
-      );
-    },
-
     async findById(effectId) {
       const row = await executor.first<PricingEffectRow>(
         `SELECT id, name, type, scope, value, consumable, limit_per_day, active_at, expires_at, status, config_json
@@ -543,40 +412,53 @@ function createPlayerRepository(executor: SqlExecutor): PlayerRepository {
   return {
     async findById(playerId) {
       const row = await executor.first<PlayerRow>(
-        `SELECT id, display_name, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players WHERE id = ? LIMIT 1`,
+        `SELECT id, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players WHERE id = ? LIMIT 1`,
         [playerId],
       );
-      return row ? toPlayer(row) : null;
+      if (!row) return null;
+      const names = await resolveSqlPlayerDisplayNames(executor, [row.id]);
+      return toPlayer(row, names.get(row.id) ?? row.id);
     },
 
     async listPlayers() {
       const rows = await executor.all<PlayerRow>(
-        `SELECT id, display_name, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players ORDER BY created_at DESC, id`,
+        `SELECT id, status, created_at, EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = players.id) AS cashier FROM (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) players ORDER BY created_at DESC, id`,
       );
-      return rows.map(toPlayer);
+      const names = await resolveSqlPlayerDisplayNames(executor, rows.map((r) => r.id));
+      return rows.map((row) => toPlayer(row, names.get(row.id) ?? row.id));
     },
 
-    async save(player) {
-      await executor.run(
-        `INSERT INTO players (shop_id, id, display_name, status, created_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           display_name = excluded.display_name,
-           status = excluded.status`,
-        [
-          player.id,
-          player.displayName,
-          player.status,
-          player.createdAt.toISOString(),
-        ],
+    async findDeleteBlockers(playerId) {
+      const shop = sqlShop(executor);
+      const row = await executor.first<{
+        sessions: number;
+        checkouts: number;
+        table_seats: number;
+        pricing_history: number;
+        present_claims: number;
+        device_operations: number;
+        active_occupancies: number;
+      }>(
+        `SELECT
+           (SELECT COUNT(*) FROM sessions WHERE shop_id = ${shop} AND player_id = ?) AS sessions,
+           (SELECT COUNT(*) FROM player_checkouts WHERE shop_id = ${shop} AND player_id = ?) AS checkouts,
+           (SELECT COUNT(*) FROM table_seats WHERE shop_id = ${shop} AND player_id = ?) AS table_seats,
+           (SELECT COUNT(*) FROM pricing_history_entries WHERE shop_id = ${shop} AND player_id = ?)
+             + (SELECT COUNT(*) FROM pricing_cap_history_entries WHERE shop_id = ${shop} AND player_id = ?) AS pricing_history,
+           (SELECT COUNT(*) FROM present_claims WHERE shop_id = ${shop} AND player_id = ?) AS present_claims,
+           (SELECT COUNT(*) FROM device_operations WHERE shop_id = ${shop} AND player_id = ?) AS device_operations,
+           (SELECT COUNT(*) FROM resource_occupancies WHERE shop_id = ${shop} AND player_id = ? AND ended_at IS NULL) AS active_occupancies`,
+        [playerId, playerId, playerId, playerId, playerId, playerId, playerId, playerId],
       );
-    },
-
-    async updateStatus(playerId, status) {
-      await executor.run(`UPDATE players SET status = ? WHERE shop_id = ${sqlShop(executor)} AND id = ?`, [
-        status,
-        playerId,
-      ]);
+      return {
+        sessions: Number(row?.sessions ?? 0),
+        checkouts: Number(row?.checkouts ?? 0),
+        tableSeats: Number(row?.table_seats ?? 0),
+        pricingHistory: Number(row?.pricing_history ?? 0),
+        presentClaims: Number(row?.present_claims ?? 0),
+        deviceOperations: Number(row?.device_operations ?? 0),
+        activeOccupancies: Number(row?.active_occupancies ?? 0),
+      };
     },
   };
 }
@@ -585,38 +467,9 @@ function createPlayerIdentityRepository(
   executor: SqlExecutor,
 ): PlayerIdentityRepository {
   return {
-    async save(identity) {
-      await executor.run(
-        `INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, provider, subject) DO NOTHING`,
-        [
-          identity.playerId,
-          identity.provider,
-          identity.subject,
-          identity.createdAt.toISOString(),
-        ],
-      );
-      const owner = await executor.first<{ player_id: string }>(
-        `SELECT player_id FROM player_identities WHERE shop_id = ${sqlShop(executor)} AND provider = ? AND subject = ?`,
-        [identity.provider, identity.subject],
-      );
-      if (owner?.player_id !== identity.playerId) {
-        throw new PrismDomainError("Identity is already bound to another player.", "IDENTITY_ALREADY_BOUND");
-      }
-    },
-
-    async delete(playerId, provider, subject) {
-      await executor.run(
-        `DELETE FROM player_identities
-         WHERE shop_id = ${sqlShop(executor)} AND player_id = ? AND provider = ? AND subject = ?`,
-        [playerId, provider, subject],
-      );
-    },
-
     async findPlayerByIdentity(provider, subject) {
       const row = await executor.first<PlayerRow>(
-        `SELECT p.id, p.display_name, p.status, p.created_at,
+        `SELECT p.id, p.status, p.created_at,
            EXISTS(SELECT 1 FROM cashier_profiles cp WHERE cp.shop_id = ${sqlShop(executor)} AND cp.player_id = p.id) AS cashier
          FROM (SELECT * FROM player_identities WHERE shop_id = ${sqlShop(executor)}) i
          INNER JOIN (SELECT * FROM players WHERE shop_id = ${sqlShop(executor)}) p ON p.id = i.player_id
@@ -624,20 +477,14 @@ function createPlayerIdentityRepository(
          LIMIT 1`,
         [provider, subject],
       );
-      return row ? toPlayer(row) : null;
-    },
-
-    async setName(provider, subject, name) {
-      await executor.run(
-        `UPDATE player_identities SET display_name = ?
-         WHERE shop_id = ${sqlShop(executor)} AND provider = ? AND subject = ? AND display_name IS NOT ?`,
-        [name, provider, subject, name],
-      );
+      if (!row) return null;
+      const names = await resolveSqlPlayerDisplayNames(executor, [row.id]);
+      return toPlayer(row, names.get(row.id) ?? row.id);
     },
 
     async listByPlayerId(playerId) {
       const rows = await executor.all<PlayerIdentityRow>(
-        `SELECT player_id, provider, subject, created_at
+        `SELECT player_id, provider, subject, created_at, names_json
          FROM (SELECT * FROM player_identities WHERE shop_id = ${sqlShop(executor)})
          WHERE player_id = ?
          ORDER BY provider, subject`,
@@ -694,34 +541,6 @@ function createPlayerSessionRepository(
 }
 
 function createSessionRepository(executor: SqlExecutor): SessionRepository {
-  const saveMany = async (sessions: readonly Session[]) => {
-    await runSqlValuesInBatches(
-      executor,
-      sessions.map((session) => [
-        session.id,
-        session.playerId,
-        session.startedAt.toISOString(),
-        session.endedAt?.toISOString() ?? null,
-        session.status ?? "active",
-        JSON.stringify(session.pricingConfigIds ?? []),
-        session.paymentStatus ?? "unpaid",
-        session.label ?? null,
-        session.metadata ? JSON.stringify(session.metadata) : null,
-      ]),
-      (values) => `INSERT INTO sessions (shop_id, id, player_id, started_at, ended_at, status, pricing_config_ids_json, payment_status, label, metadata_json)
-                   VALUES ${shopValues(executor, values)}
-                   ON CONFLICT(shop_id, id) DO UPDATE SET
-                     player_id = excluded.player_id,
-                     started_at = excluded.started_at,
-                     ended_at = excluded.ended_at,
-                     status = excluded.status,
-                     pricing_config_ids_json = excluded.pricing_config_ids_json,
-                     payment_status = excluded.payment_status,
-                     label = excluded.label,
-                     metadata_json = excluded.metadata_json`,
-    );
-  };
-
   return {
     async findActiveByPlayerId(playerId) {
       const rows = await executor.all<SessionRow>(
@@ -746,53 +565,7 @@ function createSessionRepository(executor: SqlExecutor): SessionRepository {
       );
       return rows.map(toSession);
     },
-
-    async save(session) {
-      try { await saveMany([session]); }
-      catch (error) { throw sessionWriteError(error); }
-    },
-
-    async saveMany(sessions) {
-      await saveMany(sessions);
-    },
-
-    async applyTransition(transition) {
-      const shop = sqlShop(executor);
-      const statements: SqlStatement[] = transition.close.map((session) => ({
-        sql: `UPDATE sessions SET status = 'closed', ended_at = ?
-              WHERE shop_id = ${shop} AND id = ? AND status = 'active'`,
-        params: [session.endedAt!.toISOString(), session.id],
-      }));
-      for (const session of transition.create) {
-        statements.push({
-          sql: `INSERT INTO sessions (shop_id, id, player_id, started_at, ended_at, status, pricing_config_ids_json, payment_status, label, metadata_json)
-                VALUES (${shop}, ?, ?, ?, NULL, 'active', ?, 'unpaid', ?, ?)`,
-          params: [
-            session.id,
-            session.playerId,
-            session.startedAt.toISOString(),
-            JSON.stringify(session.pricingConfigIds ?? []),
-            session.label ?? null,
-            session.metadata ? JSON.stringify(session.metadata) : null,
-          ],
-        });
-      }
-      try { await executor.batch(statements); }
-      catch (error) { throw sessionWriteError(error); }
-    },
   };
-}
-
-/** Turns the database's session guards into the domain errors callers handle. */
-function sessionWriteError(error: unknown): unknown {
-  const message = String(error);
-  if (message.includes("PRICING_CONFIG_NOT_IN_RELEASE")) {
-    return new PrismDomainError("当前入场版本不包含此计费方案，请先结账后重新入场", "PRICING_CONFIG_NOT_IN_RELEASE");
-  }
-  if (message.includes("idx_sessions_active_plan")) {
-    return new PrismDomainError("该计费方案已在计费中", "PRICING_PLAN_ALREADY_ACTIVE");
-  }
-  return error;
 }
 
 function createAssetRepository(
@@ -806,116 +579,10 @@ function createAssetRepository(
       );
       return rows.map(toAssetHolding);
     },
-
-    async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }) {
-      const playerId = transaction.playerId;
-      const statements: SqlStatement[] = [
-        {
-          sql: `INSERT INTO asset_transactions (shop_id, id, player_id, kind, ref_id, created_at, metadata_json)
-                VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?)`,
-          params: [
-            transaction.id,
-            playerId,
-            transaction.kind,
-            transaction.refId,
-            transaction.createdAt.toISOString(),
-            transaction.metadata ? JSON.stringify(transaction.metadata) : null,
-          ],
-        },
-        ...assetHoldingUpsertStatements(input, playerId, holdingChanges.upserts),
-        ...assetHoldingDeleteStatements(input.executor, playerId, holdingChanges.deleteIds),
-        ...assetLedgerInsertStatements(input, transaction, assetLedgerEntries),
-      ];
-
-      await input.executor.batch(statements);
-    },
-
-    async listLedgerEntriesByPlayerId(playerId) {
-      const rows = await input.executor.all<AssetLedgerEntryRow>(
-        `SELECT transaction_id, asset_type, asset_code, delta, reason, ref_id FROM (SELECT * FROM asset_ledger_entries WHERE shop_id = ${sqlShop(input.executor)}) WHERE player_id = ? ORDER BY created_at, id`,
-        [playerId],
-      );
-      return rows.map(toAssetLedgerEntry);
-    },
-
-    async listTransactionsByPlayerId(playerId) {
-      const rows = await input.executor.all<AssetTransactionRow>(
-        `SELECT id, player_id, kind, ref_id, created_at, metadata_json
-         FROM (SELECT * FROM asset_transactions WHERE shop_id = ${sqlShop(input.executor)})
-         WHERE player_id = ?
-         ORDER BY created_at, id`,
-        [playerId],
-      );
-      return rows.map(toAssetTransaction);
-    },
   };
 }
 
-function assetHoldingUpsertStatements(
-  input: CreateSqlRepositoriesInput,
-  playerId: string,
-  holdings: readonly AssetHolding[],
-): SqlStatement[] {
-  return insertStatements(
-    holdings.map((holding) => [
-      holding.id ?? input.id(),
-      playerId,
-      holding.assetType,
-      holding.assetCode,
-      holding.quantity,
-      holding.activeAt?.toISOString() ?? null,
-      holding.expiresAt?.toISOString() ?? null,
-    ]),
-    (values) => `INSERT INTO asset_holdings (shop_id, id, player_id, asset_type, asset_code, quantity, active_at, expires_at)
-                 VALUES ${shopValues(input.executor, values)}
-                 ON CONFLICT(shop_id, id) DO UPDATE SET
-                   asset_type = excluded.asset_type,
-                   asset_code = excluded.asset_code,
-                   quantity = excluded.quantity,
-                   active_at = excluded.active_at,
-                   expires_at = excluded.expires_at
-                 WHERE asset_holdings.player_id = excluded.player_id`,
-  );
-}
-
-function assetHoldingDeleteStatements(executor: SqlExecutor, playerId: string, deleteIds: readonly string[]): SqlStatement[] {
-  const ids = [...new Set(deleteIds)];
-  const statements: SqlStatement[] = [];
-  for (let offset = 0; offset < ids.length; offset += maxSqlParametersPerStatement - 1) {
-    const chunk = ids.slice(offset, offset + maxSqlParametersPerStatement - 1);
-    statements.push({
-      sql: `DELETE FROM asset_holdings
-            WHERE shop_id = ${sqlShop(executor)} AND player_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
-      params: [playerId, ...chunk],
-    });
-  }
-  return statements;
-}
-
-function assetLedgerInsertStatements(
-  input: CreateSqlRepositoriesInput,
-  transaction: AssetTransaction,
-  entries: readonly AssetLedgerEntry[],
-): SqlStatement[] {
-  const createdAt = input.now().toISOString();
-  return insertStatements(
-    entries.map((entry) => [
-      input.id(),
-      transaction.playerId,
-      entry.transactionId ?? transaction.id,
-      entry.assetType,
-      entry.assetCode,
-      entry.delta,
-      entry.reason,
-      entry.refId,
-      createdAt,
-    ]),
-    (values) => `INSERT INTO asset_ledger_entries (shop_id, id, player_id, transaction_id, asset_type, asset_code, delta, reason, ref_id, created_at)
-                 VALUES ${shopValues(input.executor, values)}`,
-  );
-}
-
-function insertStatements(
+export function insertStatements(
   rows: readonly (readonly SqlValue[])[],
   createSql: (valueGroups: string) => string,
 ): SqlStatement[] {
@@ -941,33 +608,11 @@ const redeemCodeSelectSql = (executor: SqlExecutor) => `SELECT rc.id,
        rc.max_use_count,
        COUNT(rr.id) AS usage_count
 FROM (SELECT * FROM redeem_codes WHERE shop_id = ${sqlShop(executor)}) rc
-LEFT JOIN (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(executor)}) rr ON rr.code_id = rc.id`;
+LEFT JOIN (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(executor)}) rr ON rr.code_id = rc.id`;
 
 function createRedeemRepository(
   input: CreateSqlRepositoriesInput,
 ): RedeemRepository {
-  const saveRedeemCodes = async (codes: readonly RedeemCode[]) => {
-    await runSqlValuesInBatches(
-      input.executor,
-      codes.map((code) => [
-        code.id,
-        code.code,
-        code.presentId,
-        code.activeAt?.toISOString() ?? null,
-        code.expiresAt?.toISOString() ?? null,
-        code.maxUseCount,
-      ]),
-      (values) => `INSERT INTO redeem_codes (shop_id, id, code, present_id, active_at, expires_at, max_use_count)
-                   VALUES ${shopValues(input.executor, values)}
-                   ON CONFLICT(shop_id, id) DO UPDATE SET
-                     code = excluded.code,
-                     present_id = excluded.present_id,
-                     active_at = excluded.active_at,
-                     expires_at = excluded.expires_at,
-                     max_use_count = excluded.max_use_count`,
-    );
-  };
-
   return {
     async findRedeemCodeByCode(code) {
       const row = await input.executor.first<RedeemCodeRow>(
@@ -997,42 +642,11 @@ function createRedeemRepository(
       return row ? toPresent(row) : null;
     },
 
-    async savePresent(present) {
-      await input.executor.run(
-        `INSERT INTO presents (shop_id, id, name, once_per_player, active_at, expires_at, status, grants_json)
-         VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           name = excluded.name,
-           once_per_player = excluded.once_per_player,
-           active_at = excluded.active_at,
-           expires_at = excluded.expires_at,
-           status = excluded.status,
-           grants_json = excluded.grants_json`,
-        [
-          present.id,
-          present.name,
-          present.oncePerPlayer ? 1 : 0,
-          present.activeAt?.toISOString() ?? null,
-          present.expiresAt?.toISOString() ?? null,
-          present.status ?? "active",
-          JSON.stringify(serializePresentGrants(present.grants)),
-        ],
-      );
-    },
-
     async listPresents() {
       const rows = await input.executor.all<PresentRow>(
         `SELECT id, name, once_per_player, active_at, expires_at, status, grants_json FROM (SELECT * FROM presents WHERE shop_id = ${sqlShop(input.executor)}) ORDER BY id`,
       );
       return rows.map(toPresent);
-    },
-
-    async saveRedeemCode(code) {
-      await saveRedeemCodes([code]);
-    },
-
-    async saveRedeemCodes(codes) {
-      await saveRedeemCodes(codes);
     },
 
     async listRedeemCodes() {
@@ -1044,16 +658,16 @@ function createRedeemRepository(
       return rows.map(toRedeemCode);
     },
 
-    async listRedeemRecords() {
-      const rows = await input.executor.all<RedeemRecordRow>(
-        `SELECT player_id, code_id, present_id, redeemed_at FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)})`,
+    async listPresentClaims() {
+      const rows = await input.executor.all<PresentClaimRow>(
+        `SELECT player_id, present_id, code_id, claimed_at FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)})`,
       );
-      return rows.map(toRedeemRecord);
+      return rows.map(toPresentClaim);
     },
 
     async countRedeemCodeUses(codeId) {
       const row = await input.executor.first<{ count: number }>(
-        `SELECT COUNT(*) AS count FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) WHERE code_id = ?`,
+        `SELECT COUNT(*) AS count FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) WHERE code_id = ?`,
         [codeId],
       );
       return row?.count ?? 0;
@@ -1062,32 +676,19 @@ function createRedeemRepository(
     async getRedemptionCounts(codeId, playerId, presentId) {
       const row = await input.executor.first<{ codeUses: number; playerPresentUses: number }>(
         `SELECT
-           (SELECT COUNT(*) FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)} AND code_id = ?) AS codeUses,
-           (SELECT COUNT(*) FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)} AND player_id = ? AND present_id = ?) AS playerPresentUses`,
+           (SELECT COUNT(*) FROM present_claims WHERE shop_id = ${sqlShop(input.executor)} AND code_id = ?) AS codeUses,
+           (SELECT COUNT(*) FROM present_claims WHERE shop_id = ${sqlShop(input.executor)} AND player_id = ? AND present_id = ?) AS playerPresentUses`,
         [codeId, playerId, presentId],
       );
       return row!;
     },
 
-    async hasPlayerRedeemedPresent(playerId, presentId) {
+    async countPresentClaims(playerId, presentId) {
       const row = await input.executor.first<{ count: number }>(
-        `SELECT COUNT(*) AS count FROM (SELECT * FROM redeem_records WHERE shop_id = ${sqlShop(input.executor)}) WHERE player_id = ? AND present_id = ?`,
+        `SELECT COUNT(*) AS count FROM (SELECT * FROM present_claims WHERE shop_id = ${sqlShop(input.executor)}) WHERE player_id = ? AND present_id = ?`,
         [playerId, presentId],
       );
-      return (row?.count ?? 0) > 0;
-    },
-
-    async saveRedeemRecord(record) {
-      await input.executor.run(
-        `INSERT INTO redeem_records (shop_id, id, player_id, code_id, present_id, redeemed_at) VALUES (${sqlShop(input.executor)}, ?, ?, ?, ?, ?)`,
-        [
-          input.id(),
-          record.playerId,
-          record.codeId,
-          record.presentId,
-          record.redeemedAt.toISOString(),
-        ],
-      );
+      return row?.count ?? 0;
     },
   };
 }
@@ -1095,76 +696,7 @@ function createRedeemRepository(
 function createSettlementRepository(
   input: CreateSqlRepositoriesInput,
 ): SettlementRepository {
-  const saveSettlements = async (
-    records: readonly SettlementRecord[],
-    checkoutId: string | null = null,
-  ) => {
-    if (records.length === 0) return;
-    await runSqlValuesInBatches(
-      input.executor,
-      records.map(({ settlement }) => [
-        input.id(),
-        settlement.sessionId,
-        checkoutId,
-        settlement.subtotal,
-        settlement.total,
-        settlement.status,
-        settlement.settledAt.toISOString(),
-      ]),
-      (values) => `INSERT INTO settlements (shop_id, id, session_id, checkout_id, subtotal, total, status, settled_at)
-                   VALUES ${shopValues(input.executor, values)}
-                   ON CONFLICT(shop_id, session_id) DO UPDATE SET
-                     checkout_id = excluded.checkout_id,
-                     subtotal = excluded.subtotal,
-                     total = excluded.total,
-                     status = excluded.status,
-                     settled_at = excluded.settled_at`,
-    );
-    const sessionIds = records.map(({ settlement }) => settlement.sessionId);
-    await runDeleteByValues(input.executor, "settlement_charge_items", "session_id", sessionIds);
-    await runDeleteByValues(input.executor, "settlement_adjustments", "session_id", sessionIds);
-    await runSqlValuesInBatches(
-      input.executor,
-      records.flatMap((record) => record.chargeItems.map((item, index) => [
-        item.id,
-        record.settlement.sessionId,
-        index,
-        item.source,
-        item.label,
-        item.amount,
-      ])),
-      (values) => `INSERT INTO settlement_charge_items (shop_id, id, session_id, item_order, source, label, amount)
-                   VALUES ${shopValues(input.executor, values)}`,
-    );
-    await runSqlValuesInBatches(
-      input.executor,
-      records.flatMap((record) => record.adjustments.map((adjustment, index) => [
-        adjustment.id,
-        record.settlement.sessionId,
-        index,
-        adjustment.source,
-        adjustment.label,
-        adjustment.amount,
-      ])),
-      (values) => `INSERT INTO settlement_adjustments (shop_id, id, session_id, adjustment_order, source, label, amount)
-                   VALUES ${shopValues(input.executor, values)}`,
-    );
-  };
-
   return {
-    async saveSettlement(record) {
-      await saveSettlements([record]);
-    },
-
-    async saveSettlements(records) {
-      await saveSettlements(records);
-    },
-
-    async saveCheckout(checkout, records) {
-      await savePlayerCheckout(input.executor, checkout);
-      await saveSettlements(records, checkout.id);
-    },
-
     async findSettlementBySessionId(sessionId) {
       const rows = await input.executor.all<SettlementDetailRow>(
         `WITH settlement_row AS (
@@ -1238,30 +770,6 @@ function createPricingConfigRepository(
          AND v.version_id IN (SELECT value FROM json_each(r.version_ids_json)) ORDER BY v.config_id`, [releaseId]);
       return { id: release.id, timeZone: release.time_zone, configs: rows.map(toPricingConfig) };
     },
-    async save(config) {
-      await executor.run(
-        `INSERT INTO pricing_configs (shop_id, id, kind, name, enabled, status, provider_json, created_at, updated_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           kind = excluded.kind,
-           name = excluded.name,
-           enabled = excluded.enabled,
-           status = excluded.status,
-           provider_json = excluded.provider_json,
-           updated_at = excluded.updated_at`,
-        [
-          config.id,
-          config.kind,
-          config.name,
-          config.enabled ? 1 : 0,
-          config.status ?? "active",
-          JSON.stringify(serializePricingConfigProviderJson(config)),
-          config.createdAt.toISOString(),
-          config.updatedAt.toISOString(),
-        ],
-      );
-    },
-
     async findById(configId) {
       const row = await executor.first<PricingConfigRow>(
         `SELECT config_id AS id, kind, name, enabled, status, provider_json, created_at, updated_at, version_id, version FROM (SELECT v.* FROM pricing_config_versions v JOIN pricing_configs c ON c.shop_id=v.shop_id AND c.id=v.config_id WHERE v.shop_id = ${sqlShop(executor)} AND v.version=(SELECT MAX(x.version) FROM pricing_config_versions x WHERE x.shop_id=v.shop_id AND x.config_id=v.config_id)) WHERE config_id = ? LIMIT 1`,
@@ -1344,35 +852,6 @@ function createPricingHistoryRepository(
       return totals;
     },
 
-    async appendEntries(entries) {
-      await runSqlValuesInBatches(
-        executor,
-        entries.map((entry) => [
-            entry.id,
-            entry.playerId,
-            entry.pricingConfigId,
-            entry.providerId,
-            entry.ruleId,
-            entry.ruleAnchorAt.toISOString(),
-            entry.sessionId,
-            entry.amount,
-            entry.createdAt.toISOString(),
-            entry.metadata ? JSON.stringify(entry.metadata) : null,
-        ]),
-        (values) => `INSERT INTO pricing_history_entries (shop_id, id, player_id, pricing_config_id, provider_id, rule_id, rule_anchor_at, session_id, amount, created_at, metadata_json)
-                     VALUES ${shopValues(executor, values)}
-                     ON CONFLICT(shop_id, id) DO UPDATE SET
-                       player_id = excluded.player_id,
-                       pricing_config_id = excluded.pricing_config_id,
-                       provider_id = excluded.provider_id,
-                       rule_id = excluded.rule_id,
-                       rule_anchor_at = excluded.rule_anchor_at,
-                       session_id = excluded.session_id,
-                       amount = excluded.amount,
-                       created_at = excluded.created_at,
-                       metadata_json = excluded.metadata_json`,
-      );
-    },
   };
 }
 
@@ -1426,182 +905,6 @@ function createPricingCapHistoryRepository(
       return totals;
     },
 
-    async appendEntries(entries) {
-      await runSqlValuesInBatches(
-        executor,
-        entries.map((entry) => [
-            entry.id,
-            entry.playerId,
-            entry.capConfigId,
-            entry.capRuleId,
-            entry.capAnchorAt.toISOString(),
-            JSON.stringify(entry.includedPricingConfigIds),
-            JSON.stringify(entry.sessionIds),
-            entry.amount,
-            entry.createdAt.toISOString(),
-            entry.metadata ? JSON.stringify(entry.metadata) : null,
-        ]),
-        (values) => `INSERT INTO pricing_cap_history_entries (shop_id, id, player_id, cap_config_id, cap_rule_id, cap_anchor_at, included_pricing_config_ids_json, session_ids_json, amount, created_at, metadata_json)
-                     VALUES ${shopValues(executor, values)}
-                     ON CONFLICT(shop_id, id) DO UPDATE SET
-                       player_id = excluded.player_id,
-                       cap_config_id = excluded.cap_config_id,
-                       cap_rule_id = excluded.cap_rule_id,
-                       cap_anchor_at = excluded.cap_anchor_at,
-                       included_pricing_config_ids_json = excluded.included_pricing_config_ids_json,
-                       session_ids_json = excluded.session_ids_json,
-                       amount = excluded.amount,
-                       created_at = excluded.created_at,
-                       metadata_json = excluded.metadata_json`,
-      );
-    },
-  };
-}
-
-function createBusinessItemRepository(
-  executor: SqlExecutor,
-): BusinessItemRepository {
-  return {
-    async save(item) {
-      await executor.run(
-        `INSERT INTO business_items (shop_id, id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at)
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           kind = excluded.kind,
-           name = excluded.name,
-           status = excluded.status,
-           price = excluded.price,
-           asset_type = excluded.asset_type,
-           asset_code = excluded.asset_code,
-           active_at = excluded.active_at,
-           expires_at = excluded.expires_at,
-           metadata_json = excluded.metadata_json,
-           updated_at = excluded.updated_at`,
-        [
-          item.id,
-          item.kind,
-          item.name,
-          item.status,
-          item.price,
-          item.assetType,
-          item.assetCode,
-          item.activeAt?.toISOString() ?? null,
-          item.expiresAt?.toISOString() ?? null,
-          item.metadata ? JSON.stringify(item.metadata) : null,
-          item.createdAt.toISOString(),
-          item.updatedAt.toISOString(),
-        ],
-      );
-    },
-
-    async findById(itemId) {
-      const row = await executor.first<BusinessItemRow>(
-        `SELECT id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at
-         FROM (SELECT * FROM business_items WHERE shop_id = ${sqlShop(executor)})
-         WHERE id = ?
-         LIMIT 1`,
-        [itemId],
-      );
-      return row ? toBusinessItem(row) : null;
-    },
-
-    async listAll() {
-      const rows = await executor.all<BusinessItemRow>(
-        `SELECT id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at
-         FROM (SELECT * FROM business_items WHERE shop_id = ${sqlShop(executor)})
-         ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updated_at DESC, id`,
-      );
-      return rows.map(toBusinessItem);
-    },
-  };
-}
-
-function createBusinessItemOrderRepository(
-  executor: SqlExecutor,
-): BusinessItemOrderRepository {
-  return {
-    async save(order) {
-      await executor.run(
-        `INSERT INTO business_item_orders (shop_id,
-          id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-          price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-        )
-         VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(shop_id, id) DO UPDATE SET
-           business_item_id = excluded.business_item_id,
-           business_item_kind = excluded.business_item_kind,
-           business_item_name = excluded.business_item_name,
-           player_id = excluded.player_id,
-           session_id = excluded.session_id,
-           status = excluded.status,
-           price = excluded.price,
-           asset_type = excluded.asset_type,
-           asset_code = excluded.asset_code,
-           metadata_json = excluded.metadata_json,
-           updated_at = excluded.updated_at,
-           fulfilled_at = excluded.fulfilled_at,
-           cancelled_at = excluded.cancelled_at`,
-        [
-          order.id,
-          order.businessItemId,
-          order.businessItemKind,
-          order.businessItemName,
-          order.playerId,
-          order.sessionId,
-          order.status,
-          order.price,
-          order.assetType,
-          order.assetCode,
-          order.metadata ? JSON.stringify(order.metadata) : null,
-          order.createdAt.toISOString(),
-          order.updatedAt.toISOString(),
-          order.fulfilledAt?.toISOString() ?? null,
-          order.cancelledAt?.toISOString() ?? null,
-        ],
-      );
-    },
-
-    async findById(orderId) {
-      const row = await executor.first<BusinessItemOrderRow>(
-        `SELECT id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-                price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-         FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)})
-         WHERE id = ?
-         LIMIT 1`,
-        [orderId],
-      );
-      return row ? toBusinessItemOrder(row) : null;
-    },
-
-    async listAll() {
-      const rows = await executor.all<BusinessItemOrderRow>(
-        `SELECT id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-                price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-         FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)})
-         ORDER BY created_at DESC, id`,
-      );
-      return rows.map(toBusinessItemOrder);
-    },
-
-    async listByPlayerId(playerId) {
-      const rows = await executor.all<BusinessItemOrderRow>(
-        `SELECT id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status,
-                price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at
-         FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)})
-         WHERE player_id = ?
-         ORDER BY created_at DESC, id`,
-        [playerId],
-      );
-      return rows.map(toBusinessItemOrder);
-    },
-
-    async countOpenByItemId(itemId) {
-      const row = await executor.first<{ count: number }>(
-        `SELECT COUNT(*) AS count FROM (SELECT * FROM business_item_orders WHERE shop_id = ${sqlShop(executor)}) WHERE business_item_id = ? AND status != 'cancelled'`,
-        [itemId],
-      );
-      return row?.count ?? 0;
-    },
   };
 }
 
@@ -1621,7 +924,6 @@ type SessionRow = {
 type PlayerRow = {
   cashier?: number;
   id: string;
-  display_name: string;
   status: PlayerStatus;
   created_at: string;
 };
@@ -1631,6 +933,7 @@ type PlayerIdentityRow = {
   provider: string;
   subject: string;
   created_at: string;
+  names_json?: string | null;
 };
 
 type PlayerSessionRow = {
@@ -1689,24 +992,6 @@ type PricingEffectRow = {
   config_json: string | null;
 };
 
-type AssetLedgerEntryRow = {
-  transaction_id: string | null;
-  asset_type: string;
-  asset_code: string;
-  delta: number;
-  reason: string;
-  ref_id: string;
-};
-
-type AssetTransactionRow = {
-  id: string;
-  player_id: string;
-  kind: string;
-  ref_id: string;
-  created_at: string;
-  metadata_json: string | null;
-};
-
 type RedeemCodeRow = {
   id: string;
   code: string;
@@ -1727,11 +1012,11 @@ type PresentRow = {
   grants_json: string;
 };
 
-type RedeemRecordRow = {
+type PresentClaimRow = {
   player_id: string;
-  code_id: string;
   present_id: string;
-  redeemed_at: string;
+  code_id: string | null;
+  claimed_at: string;
 };
 
 type SettlementRow = {
@@ -1776,39 +1061,6 @@ type PricingCapHistoryTotalRow = {
   cap_rule_id: string;
   cap_anchor_at: string;
   total: number;
-};
-
-type BusinessItemRow = {
-  id: string;
-  kind: string;
-  name: string;
-  status: BusinessItem["status"];
-  price: number;
-  asset_type: string | null;
-  asset_code: string | null;
-  active_at: string | null;
-  expires_at: string | null;
-  metadata_json: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-type BusinessItemOrderRow = {
-  id: string;
-  business_item_id: string;
-  business_item_kind: string;
-  business_item_name: string;
-  player_id: string;
-  session_id: string;
-  status: BusinessItemOrder["status"];
-  price: number;
-  asset_type: string | null;
-  asset_code: string | null;
-  metadata_json: string | null;
-  created_at: string;
-  updated_at: string;
-  fulfilled_at: string | null;
-  cancelled_at: string | null;
 };
 
 type StaffUserRow = {
@@ -1868,22 +1120,24 @@ function toSession(row: SessionRow): Session {
   };
 }
 
-function toPlayer(row: PlayerRow): Player {
+function toPlayer(row: PlayerRow, displayName: string): Player {
   return {
     ...(row.cashier ? { paymentMode: "cashier" as const } : {}),
     id: row.id,
-    displayName: row.display_name,
+    displayName,
     status: row.status,
     createdAt: new Date(row.created_at),
   };
 }
 
 function toPlayerIdentity(row: PlayerIdentityRow): PlayerIdentity {
+  const names = parseIdentityNames(row.names_json);
   return {
     playerId: row.player_id,
     provider: row.provider,
     subject: row.subject,
     createdAt: new Date(row.created_at),
+    ...(Object.keys(names).length ? { names } : {}),
   };
 }
 
@@ -1985,30 +1239,6 @@ function assetDefinitionSelectSql(executor: SqlExecutor): string {
     LEFT JOIN (SELECT * FROM pricing_effects WHERE shop_id = ${sqlShop(executor)}) pe ON pe.id = ad.pricing_effect_id`;
 }
 
-function toAssetLedgerEntry(row: AssetLedgerEntryRow): AssetLedgerEntry {
-  return {
-    assetType: row.asset_type,
-    assetCode: row.asset_code,
-    delta: assetQuantityFromStored(row.asset_type, row.delta),
-    reason: row.reason,
-    refId: row.ref_id,
-    ...(row.transaction_id ? { transactionId: row.transaction_id } : {}),
-  };
-}
-
-function toAssetTransaction(row: AssetTransactionRow): AssetTransaction {
-  return {
-    id: row.id,
-    playerId: row.player_id,
-    kind: row.kind,
-    refId: row.ref_id,
-    createdAt: new Date(row.created_at),
-    metadata: row.metadata_json
-      ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
-      : null,
-  };
-}
-
 function toRedeemCode(row: RedeemCodeRow): RedeemCode {
   return {
     id: row.id,
@@ -2064,12 +1294,12 @@ function toOptionalDateValue(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function toRedeemRecord(row: RedeemRecordRow): RedeemRecord {
+function toPresentClaim(row: PresentClaimRow): PresentClaim {
   return {
     playerId: row.player_id,
-    codeId: row.code_id,
     presentId: row.present_id,
-    redeemedAt: new Date(row.redeemed_at),
+    codeId: row.code_id,
+    claimedAt: new Date(row.claimed_at),
   };
 }
 
@@ -2081,43 +1311,6 @@ function toSettlement(row: SettlementRow): SettlementRecord["settlement"] {
     status: row.status,
     settledAt: new Date(row.settled_at),
   };
-}
-
-async function savePlayerCheckout(
-  executor: SqlExecutor,
-  checkout: PlayerCheckout,
-): Promise<void> {
-  await executor.run(
-    `INSERT INTO player_checkouts (shop_id, id, player_id, subtotal, total, status, settled_at)
-     VALUES (${sqlShop(executor)}, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(shop_id, id) DO UPDATE SET
-       player_id = excluded.player_id,
-       subtotal = excluded.subtotal,
-       total = excluded.total,
-       status = excluded.status,
-       settled_at = excluded.settled_at`,
-    [
-      checkout.id,
-      checkout.playerId,
-      checkout.subtotal,
-      checkout.total,
-      checkout.status,
-      checkout.settledAt.toISOString(),
-    ],
-  );
-  if (checkout.externalPayment) {
-    await executor.run(
-      `INSERT INTO cashier_payments (shop_id, checkout_id, staff_id, method, collected_at) VALUES (${sqlShop(executor)}, ?, ?, ?, ?)`,
-      [checkout.id, checkout.externalPayment.staffId, checkout.externalPayment.method, checkout.externalPayment.collectedAt.toISOString()],
-    );
-  }
-  if (checkout.timeline) {
-    await executor.run(
-      `INSERT INTO checkout_timelines (shop_id, checkout_id, timeline_json) VALUES (${sqlShop(executor)}, ?, ?)
-       ON CONFLICT(shop_id, checkout_id) DO UPDATE SET timeline_json = excluded.timeline_json`,
-      [checkout.id, JSON.stringify(checkout.timeline)],
-    );
-  }
 }
 
 export function toPricingConfig(row: PricingConfigRow): PricingConfig {
@@ -2168,47 +1361,6 @@ export function toPricingConfig(row: PricingConfigRow): PricingConfig {
         >["provider"],
       };
   }
-}
-
-function toBusinessItem(row: BusinessItemRow): BusinessItem {
-  return {
-    id: row.id,
-    kind: row.kind,
-    name: row.name,
-    status: row.status,
-    price: centsOfInteger(row.price),
-    assetType: row.asset_type,
-    assetCode: row.asset_code,
-    activeAt: row.active_at ? new Date(row.active_at) : null,
-    expiresAt: row.expires_at ? new Date(row.expires_at) : null,
-    metadata: row.metadata_json
-      ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
-      : null,
-    createdAt: new Date(row.created_at),
-    updatedAt: new Date(row.updated_at),
-  };
-}
-
-function toBusinessItemOrder(row: BusinessItemOrderRow): BusinessItemOrder {
-  return {
-    id: row.id,
-    businessItemId: row.business_item_id,
-    businessItemKind: row.business_item_kind,
-    businessItemName: row.business_item_name,
-    playerId: row.player_id,
-    sessionId: row.session_id,
-    status: row.status,
-    price: centsOfInteger(row.price),
-    assetType: row.asset_type,
-    assetCode: row.asset_code,
-    metadata: row.metadata_json
-      ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
-      : null,
-    createdAt: new Date(row.created_at),
-    updatedAt: new Date(row.updated_at),
-    fulfilledAt: row.fulfilled_at ? new Date(row.fulfilled_at) : null,
-    cancelledAt: row.cancelled_at ? new Date(row.cancelled_at) : null,
-  };
 }
 
 function toStaffUser(row: StaffUserRow): StaffUser {
@@ -2301,7 +1453,7 @@ function mapPricingProviderMoney(provider: PricingConfig["provider"], convert: (
   })) };
 }
 
-function mapEffectConfigMoney(config: Record<string, unknown>, convert: (value: number) => number): Record<string, unknown> {
+export function mapEffectConfigMoney(config: Record<string, unknown>, convert: (value: number) => number): Record<string, unknown> {
   return typeof config.minSubtotal === "number" ? { ...config, minSubtotal: convert(config.minSubtotal) } : config;
 }
 

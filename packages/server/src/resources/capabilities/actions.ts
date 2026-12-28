@@ -25,7 +25,9 @@ import { actionSpec, capabilityForAction, isActionName, type ActionName } from "
 import { can, loadResources, matchesRef, type Resource } from "../resource.js";
 import { createCardStore } from "../cards.js";
 import { createRuntimeBus } from "./runtime.js";
+import { atPlay } from "../playing.js";
 import { coinGate } from "./cabinet.js";
+import { currentOrigin } from "../../events/event-origin.js";
 import { logger } from "../../log.js";
 
 const log = logger("devices");
@@ -93,7 +95,7 @@ function resolveTargets(devices: Resource[], input: RequestDeviceActionInput, ac
  * shop, otherwise the one they used last, decrypted for the machine only.
  */
 async function scanAccessCode(deps: DeviceActionDependencies, playerId: string, payload: Record<string, unknown> | undefined): Promise<string> {
-  const cards = createCardStore(deps.db, deps.shopId, deps.env.URL_ENCRYPTION_KEY);
+  const cards = createCardStore(deps.env, deps.shopId);
   const named = typeof payload?.subject === "string" ? payload.subject.trim() : "";
   const accessCode = named
     ? (await cards.playerOf(named)) === playerId ? named : null
@@ -115,6 +117,7 @@ export function createDeviceActionService(deps: DeviceActionDependencies): Devic
       const actor = actorOf(input);
       const playerId = actor.type === "player" ? actor.playerId : null;
 
+      const origin = currentOrigin();
       const bus = createRuntimeBus({
         db: deps.db,
         env: deps.env,
@@ -123,7 +126,11 @@ export function createDeviceActionService(deps: DeviceActionDependencies): Devic
         now: deps.now,
         id: deps.id,
         // A caller that does not say came through the HTTP API with a token.
-        via: input.via ?? { channel: "api", resourceId: null },
+        via: input.via ?? origin.via ?? { channel: "api", resourceId: null },
+        ...(origin.hub ? { hub: origin.hub } : {}),
+        ...(origin.botChannel !== undefined ? { botChannel: origin.botChannel } : {}),
+        ...(origin.botChannelName !== undefined ? { botChannelName: origin.botChannelName } : {}),
+        ...(origin.defer ? { defer: origin.defer } : {}),
       });
       // The one device the request named, once it is known: a refusal is its event.
       let named: Resource | null = null;
@@ -140,6 +147,8 @@ export function createDeviceActionService(deps: DeviceActionDependencies): Devic
       async function request(): Promise<DeviceCommand> {
         const devices = await loadResources(deps.db, deps.shopId, deps.env.URL_ENCRYPTION_KEY);
         const targets = resolveTargets(devices, input, action);
+        // Which coin goes in is up to the game that runs.
+        if (action === "coin") for (const target of targets) target.device = await atPlay(deps.db, deps.env, target.device);
         if (targets.length === 1) named = targets[0]!.device;
 
         if (playerId && spec.requiresBilling) {

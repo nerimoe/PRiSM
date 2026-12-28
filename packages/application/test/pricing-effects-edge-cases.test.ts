@@ -264,14 +264,12 @@ describe("pricing effects edge cases", () => {
       async findByCode(type, code) {
         return definitions.find((d) => d.type === type && d.code === code) ?? null;
       },
-      async save() {},
     };
 
     const assetRepo: AssetRepository = {
       async listAssetHoldings() {
         return assetHoldings;
       },
-      async commitAssetTransaction() {},
     } as any;
 
     const sessionRepo: SessionRepository = {

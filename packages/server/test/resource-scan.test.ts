@@ -46,8 +46,8 @@ async function fixture() {
   // Every resource without a group of its own bills through the default group.
   sqlite.run("INSERT INTO resource_groups(shop_id,id,name,enabled,default_pricing_config_id,created_at,updated_at) VALUES ('shop','default','默认资源组',1,'base',?,?)", [NOW, NOW]);
   sqlite.run("INSERT INTO asset_definitions(shop_id,type,code,name,stackable,status) VALUES ('shop','currency','paid','余额',1,'active')");
-  sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','P1','active',?)", [NOW]);
-  sqlite.run("INSERT INTO shop_player_accounts(shop_id,user_id,player_id,verified_at) VALUES ('shop','player-user','p1',?)", [NOW]);
+  sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active',?)", [NOW]);
+  sqlite.run("INSERT INTO player_identities (shop_id, subject, player_id, created_at, provider) VALUES ('shop','player-user','p1',?, 'web-account')", [NOW]);
 
   // The design's game area and rest area: both stack on base play and exclude each other.
   plan(sqlite, "base");
@@ -119,7 +119,7 @@ describe("resource deletion", () => {
       sqlite.run("PRAGMA foreign_keys=ON");
       if (source === "occupancy") sqlite.run(
         "INSERT INTO resource_occupancies(shop_id,id,resource_id,player_id,source,started_at,last_seen_at,ended_at) VALUES ('shop','stay','cabinet','p1','hinata_io',?,?,?)", [NOW, NOW, NOW]);
-      else sqlite.run("INSERT INTO mahjong_seats(shop_id,player_id,machine_id,session_id,joined_at) VALUES ('shop','p1','cabinet','seat-session',?)", [NOW]);
+      else sqlite.run("INSERT INTO table_seats(shop_id,player_id,machine_id,session_id,joined_at) VALUES ('shop','p1','cabinet','seat-session',?)", [NOW]);
       const result = await call("DELETE", "/api/v1/merchant/machines/cabinet", OWNER);
       expect(result.status).toBe(409);
       expect(result.body.error.code).toBe("MACHINE_HAS_HISTORY");
@@ -131,24 +131,23 @@ describe("resource deletion", () => {
     const { sqlite, call, app, env } = await fixture();
     try {
       sqlite.run("PRAGMA foreign_keys=ON");
-      const created = await call("POST", "/api/v1/merchant/machines", OWNER, { shopId: "shop", name: "临时 Bot", bot: {} });
+      const created = await call("POST", "/api/v1/merchant/bots", OWNER, { shopId: "shop", name: "临时 Bot" });
       expect(created.status).toBe(201);
-      const id = created.body.machine.id;
-      const { tokenId } = sqlite.query("SELECT json_extract(config_json,'$.tokenId') AS tokenId FROM device_capabilities WHERE device_id=? AND capability='bot'").get(id) as { tokenId: string };
+      const id = created.body.bot.id;
+      const { tokenId } = sqlite.query("SELECT token_id AS tokenId FROM shop_bots WHERE id=?").get(id) as { tokenId: string };
       const refreshed: string[] = [], tasks: Promise<unknown>[] = [];
       env.SHOP_HUB = { getByName: () => ({
         async botsChanged() { refreshed.push("bots"); },
         async refresh(shopId: string) { refreshed.push(shopId); },
       }) } as any;
-      const response = await app.fetch(new Request(`https://prism.test/api/v1/merchant/machines/${id}`, {
+      const response = await app.fetch(new Request(`https://prism.test/api/v1/merchant/bots/${id}`, {
         method: "DELETE", headers: { authorization: `Bearer ${OWNER}` },
       }), env, { waitUntil(task: Promise<unknown>) { tasks.push(task); }, passThroughOnException() {} } as any);
       await Promise.all(tasks);
       expect(response.status).toBe(200);
       expect(sqlite.query("SELECT status FROM api_tokens WHERE shop_id='shop' AND id=?").get(tokenId)).toEqual({ status: "revoked" });
-      expect(sqlite.query("SELECT 1 FROM device_capabilities WHERE device_id=?").get(id)).toBeNull();
+      expect(sqlite.query("SELECT 1 FROM shop_bots WHERE id=?").get(id)).toBeNull();
       expect(refreshed).toContain("bots");
-      expect(refreshed).toContain("shop");
     } finally { sqlite.close(); }
   });
 });
@@ -296,7 +295,7 @@ describe("scanning a resource", () => {
     const { scan, sqlite } = await fixture();
     sqlite.run("UPDATE pricing_configs SET enabled=0 WHERE id='base'");
     const { state } = await scan("special-cabinet");
-    expect(state.billing.error).toEqual({ code: "PRICING_REQUIREMENT_UNAVAILABLE", message: "这里依赖的计费方案已停用，请联系店员" });
+    expect(state.billing.error).toEqual({ code: "PRICING_REQUIREMENT_UNAVAILABLE", message: "暂时无法开始计费，请联系店员" });
   });
 });
 

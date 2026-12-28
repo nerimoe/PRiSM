@@ -68,7 +68,6 @@ export function createLiveBillingCalculator(
   const clock = snapshot.capturedAt;
   const now = () => clock;
   const definitions: AssetDefinitionRepository = {
-    save: readOnly,
     listAll: async () => snapshot.assetDefinitions,
     findByCode: async (type, code) =>
       snapshot.assetDefinitions.find(
@@ -77,9 +76,6 @@ export function createLiveBillingCalculator(
   };
   const assets: AssetRepository = {
     listAssetHoldings: async (id) => state(id).holdings,
-    commitAssetTransaction: readOnly,
-    listLedgerEntriesByPlayerId: readOnly,
-    listTransactionsByPlayerId: readOnly,
   };
   const sessions: SessionRepository = {
     findActiveByPlayerId: async (id) =>
@@ -93,17 +89,13 @@ export function createLiveBillingCalculator(
       snapshot.players
         .flatMap((player) => player.sessions)
         .find((session) => session.id === id) ?? null,
-    save: readOnly,
   };
   const settlements: SettlementRepository = {
-    saveSettlement: readOnly,
-    saveCheckout: readOnly,
     findSettlementBySessionId: readOnly,
     listPastAppliedAdjustmentsByPlayerId: async (id) =>
       state(id).pastAppliedAdjustments,
   };
   const history: PricingHistoryRepository = {
-    appendEntries: readOnly,
     sumByPlayerAndKeys: async (id, keys) =>
       Object.fromEntries(
         keys.map((key) => {
@@ -113,7 +105,6 @@ export function createLiveBillingCalculator(
       ),
   };
   const capHistory: PricingCapHistoryRepository = {
-    appendEntries: readOnly,
     sumByPlayerAndKeys: async (id, keys) =>
       Object.fromEntries(
         keys.map((key) => {

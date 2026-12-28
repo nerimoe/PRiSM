@@ -17,6 +17,7 @@
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
 import type { CabinetSnapshot } from "../../hardware/aimeio-relay.js";
+import { hasSeveralGames } from "../playing.js";
 import { coinConfigOf, type Resource } from "../resource.js";
 
 export type CabinetBooks = Extract<CabinetSnapshot, { players: unknown }>;
@@ -58,7 +59,8 @@ export const COIN_SETTLE_MS = 2000;
 
 /**
  * Where a cabinet stands against its `coinCap`: `unknown` when no limit is set or
- * the books are not known now (no IO reporting them, or its link is down).
+ * the books are not known now (no IO reporting them, or its link is down). Where
+ * several games run, only the running game's books count: another game's say nothing.
  */
 export async function coinLimit(db: D1DatabaseLike, shopId: string, device: Resource): Promise<"full" | "room" | "unknown"> {
   const cap = coinConfigOf(device)?.cap ?? null;
@@ -67,7 +69,8 @@ export async function coinLimit(db: D1DatabaseLike, shopId: string, device: Reso
     "SELECT key, value_json FROM device_state WHERE shop_id = ? AND device_id = ? AND capability = 'hinata_io' AND key IN ('cabinet', 'link')",
   ).bind(shopId, device.id).all<{ key: string; value_json: string }>();
   const state = Object.fromEntries(rows.results.map((row) => [row.key, JSON.parse(row.value_json) as unknown]));
-  const books = state.cabinet as { players?: Array<{ credit: number }> } | undefined;
+  const books = state.cabinet as { game?: string | null; players?: Array<{ credit: number }> } | undefined;
+  if (hasSeveralGames(device) && (!books?.game || (device.playing && books.game !== device.playing))) return "unknown";
   const credit = books?.players?.[0]?.credit;
   if (state.link !== "online" || typeof credit !== "number") return "unknown";
   return credit >= cap ? "full" : "room";

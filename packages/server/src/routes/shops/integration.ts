@@ -1,15 +1,16 @@
 import { Hono, type Context } from "hono";
-import { yuanOf } from "@prism/core";
+import { z } from "zod";
+import { PrismDomainError, yuanOf } from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { confirmPlatformBinding } from "./binding.js";
 import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { botConfigView, ensureBotResource } from "../../resources/bot.js";
+import { botConfigView, requireBotResource, resolveBotEntryPlanId } from "../../resources/bot.js";
 import { notifyBotsChangedAfter } from "../../durable-objects/shop-hub-client.js";
 import { loadResources, matchesRef } from "../../resources/resource.js";
 import { loadScannedResource } from "../platform/resource-ticket.js";
-import { mahjongState, operateMahjong } from "../platform/mahjong.js";
+import { tableState, operateTable } from "../platform/table.js";
 import {
   toPlayerAssetsView,
   toPlayerCheckoutPreviewView,
@@ -103,10 +104,11 @@ integrationSocketRouter.get("/ws", async (c) => {
   const hub = (c.env.SHOP_HUB as unknown as { getByName(name: string): Promise<{ fetch(request: Request): Promise<Response> }> } | undefined);
   if (!hub) jsonError(503, "店铺连接服务尚未配置", "SHOP_HUB_UNAVAILABLE");
   const { code, id } = await shopOfIntegrationToken(c);
-  // A credential from before bots were resources gets one when it connects.
-  const tokenRow = await integrationToken(c, { id });
-  const bot = await ensureBotResource(c.env.DB, id, tokenRow);
+  const bot = await requireBotResource(c.env.DB, id, (await integrationToken(c, { id })).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   const headers = new Headers(c.req.raw.headers);
   headers.set("x-prism-hub-shop", id);
   headers.set("x-prism-hub-shop-code", code);
@@ -119,6 +121,11 @@ integrationRouter.get("/ws", async (c) => {
   const hub = (c.env.SHOP_HUB as unknown as { getByName(name: string): { fetch(request: Request): Promise<Response> } } | undefined);
   if (!hub) jsonError(503, "店铺连接服务尚未配置", "SHOP_HUB_UNAVAILABLE");
   const shop = getShop(c);
+  const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
+  if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   const code = c.req.path.match(/^\/api\/v1\/shops\/([^/]+)\//)?.[1] ?? shop.id;
   const headers = new Headers(c.req.raw.headers);
   headers.set("x-prism-hub-shop", shop.id);
@@ -136,6 +143,11 @@ export function botRequest<T extends Record<string, any>>(c: Context<AppBindings
     autoRegister: !!getShop(c).auto_register,
   } as T & { identity?: { provider: string; subject: string }; autoRegister: boolean };
 }
+
+/** What a bot has to say of each holding it changes; the rest is checked where it is applied. */
+const assetAdjustmentsBody = z.object({
+  adjustments: z.array(z.object({ assetType: z.string().min(1), assetCode: z.string().min(1), quantityDelta: z.number() }).passthrough()).min(1).max(100),
+});
 
 // Accept the nested { identity: { provider, subject } } envelope used by
 // koishi-plugin-prism as well as the historical flat { provider, subject }
@@ -186,15 +198,22 @@ integrationRouter.post("/players/by-identity/register", async (c) => {
 integrationRouter.post("/players/by-identity/session/start", async (c) => {
   const shop = getShop(c);
   const deps = getShopDeps(c);
-  const bot = await ensureBotResource(c.env.DB, shop.id, await integrationToken(c, shop));
+  const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   const body = await c.req.json<any>();
   if (body.pricingConfigIds !== undefined || body.label !== undefined)
     jsonError(400, "请升级 Bot 并使用上下桌接口", "VALIDATION_FAILED");
+  const planId = await resolveBotEntryPlanId(c.env.DB, shop.id, bot.config.entryPricing, {
+    throwOnDisabledGroup: true,
+  });
+  if (!planId) throw new PrismDomainError("这里不计费，无需确认", "RESOURCE_NOT_BILLED");
   const player = await deps.integrationCommands.resolveOrRegisterPlayerByIdentity(botRequest(c, body));
   const result = await deps.resourceBilling.activate({
     playerId: player.id,
-    resourceId: bot.id,
+    pricingConfigId: planId,
     // Audit trail only: records which bot started this session.
     metadata: { createdBy: "integration", botResourceId: bot.id },
   });
@@ -299,9 +318,10 @@ integrationRouter.post("/players/by-identity/redeem", async (c) => {
 integrationRouter.post("/players/by-identity/assets/adjustments", async (c) => {
   const deps = getShopDeps(c);
   const body = await c.req.json<any>();
+  const { adjustments } = assetAdjustmentsBody.parse(body);
   const result = await deps.integrationCommands.adjustAssetsByIdentity({
     ...botRequest(c, body),
-    adjustments: body.adjustments,
+    adjustments: adjustments as unknown as Parameters<typeof deps.integrationCommands.adjustAssetsByIdentity>[0]["adjustments"],
   });
   return c.json(result);
 });
@@ -322,8 +342,11 @@ integrationRouter.post("/players/by-identity/wallet/adjustment", async (c) => {
 // reads this when it connects and again when told its configuration changed.
 integrationRouter.get("/bot", async (c) => {
   const shop = getShop(c);
-  const bot = await ensureBotResource(c.env.DB, shop.id, await integrationToken(c, shop));
+  const bot = await requireBotResource(c.env.DB, shop.id, (await integrationToken(c, shop)).id);
   if (!bot.enabled) jsonError(403, "这个 Bot 已停用", "BOT_DISABLED");
+  if (bot.adapter !== "koishi") {
+    jsonError(409, "该 Bot 当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停（原凭据已保留）", "BOT_ADAPTER_INACTIVE");
+  }
   // The shop is told here so a bot joined by credential alone learns it once.
   return c.json({
     ...(await botConfigView(c.env.DB, shop.id, bot)),
@@ -331,36 +354,36 @@ integrationRouter.get("/bot", async (c) => {
   });
 });
 
-/** The shop's mahjong table named by id, name or alias. */
-async function mahjongTable(c: Context<AppBindings>, ref: unknown) {
+/** The shop's table named by id, name or alias. */
+async function findTable(c: Context<AppBindings>, ref: unknown) {
   const shop = getShop(c);
   const tables = (await loadResources(c.env.DB, shop.id, c.env.URL_ENCRYPTION_KEY))
-    .filter((resource) => resource.capabilities.has("mahjong") && resource.enabled);
+    .filter((resource) => resource.capabilities.has("table") && resource.enabled);
   const table = typeof ref === "string" ? tables.find((resource) => matchesRef(resource, ref)) : undefined;
-  if (!table) jsonError(404, "没有找到这张麻将桌", "MAHJONG_TABLE_NOT_FOUND");
+  if (!table) jsonError(404, "没有找到这张桌游桌", "TABLE_NOT_FOUND");
   return (await loadScannedResource(c, shop.id, table.id))!;
 }
 
 // Seat or unseat a player at a table, as the player's own command through the bot.
-integrationRouter.post("/players/by-identity/mahjong", async (c) => {
+integrationRouter.post("/players/by-identity/table", async (c) => {
   const deps = getShopDeps(c);
   const body = await c.req.json<{ table?: unknown; action?: unknown } & Record<string, any>>();
   if (body.action !== "join" && body.action !== "leave") jsonError(400, "请说明上桌还是下桌", "VALIDATION_FAILED");
-  const table = await mahjongTable(c, body.table);
+  const table = await findTable(c, body.table);
   const player = body.action === "join"
     ? await deps.integrationCommands.resolveOrRegisterPlayerByIdentity(botRequest(c, body))
     : await deps.integrationCommands.resolvePlayerByIdentity(botIdentity(body as Parameters<typeof botIdentity>[0]));
-  return operateMahjong(c, table, { action: `mahjong.${body.action}` }, { bot: { playerId: player.id } });
+  return operateTable(c, table, { action: `table.${body.action}` }, { bot: { playerId: player.id } });
 });
 
 // Every table with its seats, for the bot's roster.
-integrationRouter.get("/mahjong-tables", async (c) => {
+integrationRouter.get("/tables", async (c) => {
   const shop = getShop(c);
   const tables = (await loadResources(c.env.DB, shop.id, c.env.URL_ENCRYPTION_KEY))
-    .filter((resource) => resource.capabilities.has("mahjong") && resource.enabled);
+    .filter((resource) => resource.capabilities.has("table") && resource.enabled);
   return c.json({
     tables: await Promise.all(tables.map(async (resource) => {
-      const state = await mahjongState(c, (await loadScannedResource(c, shop.id, resource.id))!, { playerId: "" });
+      const state = await tableState(c, (await loadScannedResource(c, shop.id, resource.id))!, { playerId: "" });
       return {
         id: resource.id,
         name: resource.name,
@@ -375,12 +398,14 @@ integrationRouter.get("/mahjong-tables", async (c) => {
 // Who is in the shop, each listed once at the resource they occupy or their
 // most specific plan; with `?name=`, one resource or one plan only.
 integrationRouter.get("/roster", async (c) => {
+  const shop = getShop(c);
   const deps = getShopDeps(c);
   const name = c.req.query("name")?.trim();
-  if (!name) return c.json(toRosterView(await deps.roster.list()));
+  const hidePrivate = !!shop.privacy_mode_enabled;
+  if (!name) return c.json(toRosterView(await deps.roster.list(), { hidePrivate }));
   const roster = await deps.roster.only(name);
   if (!roster) jsonError(404, `找不到「${name}」`, "ROSTER_TARGET_NOT_FOUND");
-  return c.json(toRosterView(roster));
+  return c.json(toRosterView(roster, { hidePrivate }));
 });
 
 // Active sessions, flat, for older bots; each says which plan it bills.

@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { closeSession, startSession, type PricingConfig, type Session, type SessionTransitionWrite } from "@prism/core";
 import { splitD1MigrationStatements, sqliteSchema } from "@prism/storage-sql";
 import { createSqliteRepositories } from "../src/index";
+import { commitTransition, seedSession, seedPricingConfig } from "@prism/storage-sql/testing";
 
 const at = new Date("2026-10-24T10:00:00.000Z");
 
@@ -11,7 +12,7 @@ function createDb() {
   const db = new Database(":memory:");
   db.run("PRAGMA foreign_keys = ON");
   for (const statement of sqliteSchema) db.run(statement);
-  db.run("INSERT INTO players (id, display_name, status, created_at) VALUES ('player-1', 'Neri', 'active', ?)", [at.toISOString()]);
+  db.run("INSERT INTO players (id, status, created_at) VALUES ('player-1', 'active', ?)", [at.toISOString()]);
   return db;
 }
 
@@ -29,8 +30,8 @@ function transition(close: Session[], create: Session[]): SessionTransitionWrite
 describe("single-plan sessions in SQL", () => {
   it("reads a single-plan row back with its plan, and a placeholder without one", async () => {
     const repositories = repositoriesOf(createDb());
-    await repositories.sessions.save(session("s-1", "play"));
-    await repositories.sessions.save(startSession({ playerId: "player-1", now: at, id: "s-2", pricingConfigIds: ["default"] }));
+    await seedSession(repositories, session("s-1", "play"));
+    await seedSession(repositories, startSession({ playerId: "player-1", now: at, id: "s-2", pricingConfigIds: ["default"] }));
 
     expect((await repositories.sessions.findById("s-1"))?.pricingConfigId).toBe("play");
     expect((await repositories.sessions.findById("s-2"))?.pricingConfigId).toBeUndefined();
@@ -38,11 +39,11 @@ describe("single-plan sessions in SQL", () => {
 
   it("refuses a second active session of the same plan for one player", async () => {
     const repositories = repositoriesOf(createDb());
-    await repositories.sessions.save(session("s-1", "play"));
-    await expect(repositories.sessions.save(session("s-2", "play"))).rejects.toMatchObject({ code: "PRICING_PLAN_ALREADY_ACTIVE" });
+    await seedSession(repositories, session("s-1", "play"));
+    await expect(seedSession(repositories, session("s-2", "play"))).rejects.toMatchObject({ code: "PRICING_PLAN_ALREADY_ACTIVE" });
 
-    await repositories.sessions.save(closeSession({ session: session("s-1", "play"), now: at }));
-    await repositories.sessions.save(session("s-3", "play"));
+    await commitTransition(repositories, transition([closeSession({ session: session("s-1", "play"), now: at })], []));
+    await seedSession(repositories, session("s-3", "play"));
     expect((await repositories.sessions.findActiveByPlayerId("player-1")).map((s) => s.id)).toEqual(["s-3"]);
   });
 
@@ -50,10 +51,10 @@ describe("single-plan sessions in SQL", () => {
     const repositories = repositoriesOf(createDb());
     const base = session("base", "base");
     const eight = session("eight", "eight");
-    await repositories.sessions.applyTransition!(transition([], [base, eight]));
+    await commitTransition(repositories, transition([], [base, eight]));
 
     const later = new Date(at.getTime() + 60_000);
-    await repositories.sessions.applyTransition!(
+    await commitTransition(repositories,
       transition([closeSession({ session: eight, now: later })], [startSession({ playerId: "player-1", now: later, id: "four", pricingConfigId: "four" })]),
     );
 
@@ -69,11 +70,11 @@ describe("single-plan sessions in SQL", () => {
     const repositories = repositoriesOf(createDb());
     const base = session("base", "base");
     const eight = session("eight", "eight");
-    await repositories.sessions.applyTransition!(transition([], [base, eight]));
+    await commitTransition(repositories, transition([], [base, eight]));
 
     const later = new Date(at.getTime() + 60_000);
     await expect(
-      repositories.sessions.applyTransition!(
+      commitTransition(repositories,
         transition([closeSession({ session: eight, now: later })], [startSession({ playerId: "player-1", now: later, id: "base-2", pricingConfigId: "base" })]),
       ),
     ).rejects.toMatchObject({ code: "PRICING_PLAN_ALREADY_ACTIVE" });
@@ -154,8 +155,8 @@ describe("pricing relations in SQL", () => {
 
   it("versions relations with the plan and leaves unrelated plans untouched", async () => {
     const repositories = repositoriesOf(createDb());
-    await repositories.pricingConfigs.save(plan("base"));
-    await repositories.pricingConfigs.save(plan("eight", { requires: ["base"], conflicts: ["four"] }));
+    await seedPricingConfig(repositories, plan("base"));
+    await seedPricingConfig(repositories, plan("eight", { requires: ["base"], conflicts: ["four"] }));
 
     const eight = await repositories.pricingConfigs.findById("eight");
     expect(eight).toMatchObject({ relations: { requires: ["base"], conflicts: ["four"] } });
@@ -163,10 +164,10 @@ describe("pricing relations in SQL", () => {
     expect(await repositories.pricingConfigs.findById("base")).not.toHaveProperty("relations");
 
     const baseVersion = (await repositories.pricingConfigs.findById("base"))?.version;
-    await repositories.pricingConfigs.save(plan("base", { requires: [], conflicts: [] }));
+    await seedPricingConfig(repositories, plan("base", { requires: [], conflicts: [] }));
     expect((await repositories.pricingConfigs.findById("base"))?.version).toBe(baseVersion);
 
-    await repositories.pricingConfigs.save(plan("eight", { requires: ["base"], conflicts: [] }));
+    await seedPricingConfig(repositories, plan("eight", { requires: ["base"], conflicts: [] }));
     const next = await repositories.pricingConfigs.findById("eight");
     expect(next?.version).toBe((eight?.version ?? 0) + 1);
     expect(next).toMatchObject({ relations: { requires: ["base"], conflicts: [] } });

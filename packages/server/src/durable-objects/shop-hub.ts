@@ -7,10 +7,11 @@ import { listHaConnections } from "../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../resources/capabilities/ha-read-access.js";
 import { DEFAULT_WATCHERS, MAX_WATCHERS, readWatcherLimit } from "../resources/capabilities/ha-watchers.js";
 import { loadResource } from "../resources/resource.js";
-import { announcementFrame, announcementMessage, idleReminderMessage, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
+import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyActiveForAnnouncement, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
+import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
-import { announcementDeliveries, botMessage, type BotMessage } from "@prism/core";
+import { botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, parseBotChatChannel, parseBotConfigV2, resolveBotCommand, resolveBotV2AnnouncementDeliveries, resolveBotV2ChatPolicy, resolveBotV2ScheduledRules, type BotCommandAliasMap, type BotMessage } from "@prism/core";
 import {
   applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
@@ -41,14 +42,18 @@ import {
   climatesToSwitchOff, devicesSeenOn, heldResources, idleGroups, loadIdleSettings, shopIsEmpty, switchOff, type IdleNotice,
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
-import { DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type SayFrame } from "./shop-hub-bot.js";
-import { botCommandRecord, judgeBotCommand, type BotCommandOutcome, type BotView } from "../resources/bot-commands.js";
+import { recordObservedBotChat } from "../resources/bot-chats.js";
+import { commandDoneFrame, DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
+import { dispatchBotCommand } from "../resources/bot-channel.js";
+import type { BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
+import { fromOrigin } from "../events/event-origin.js";
 import { botConfigView, type BotResource } from "../resources/bot.js";
 import { getOrCreateShopDependencies, readTenantShop, tenantShop } from "../middleware/tenant.js";
 import type { PageScope } from "./shop-hub-client.js";
 import { app } from "../app.js";
 import { logger } from "../log.js";
+import { profileAccountId } from "../resources/account-profiles.js";
 
 const log = logger("shop-hub");
 
@@ -73,6 +78,39 @@ type PageAttachment = { kind: "page"; deviceId: string; userId: string; v?: 2 };
 type BoardAttachment = { kind: "board" };
 /** A write a bot sent is answered from here if it arrives again (a resend after a lost reply). */
 const REPLAY_MS = 10 * 60_000;
+/** Maximum number of claimed group command fingerprints retained in memory (FIFO eviction). */
+export const MAX_CLAIMED_COMMANDS = 512;
+
+function normalizeSentAtSeconds(sentAt: number): number {
+  return sentAt >= 1e12 ? Math.floor(sentAt / 1000) : Math.floor(sentAt);
+}
+
+/**
+ * Fingerprint for cross-bot group command deduplication.
+ * Returns null when `frame.sentAt` is absent or for private chats (where messaging two bots
+ * is two distinct user actions). Including the platform send timestamp (normalized to seconds)
+ * uniquely identifies that message without relying on a fixed time window.
+ */
+function crossBotCommandFingerprint(
+  frame: BotCommandFrame,
+  commandAliases?: BotCommandAliasMap | null,
+): string | null {
+  if (frame.sentAt === undefined || frame.isDirect === true) return null;
+  const channel = normalizeBotReplyChannel(frame.channel, frame.from.provider);
+  if (!channel || channel.startsWith("private:") || /^[^:]+:private:/i.test(channel)) return null;
+  const target = frame.target ? `${frame.target.provider}:${frame.target.subject}` : "";
+  const commandId = resolveBotCommand(frame.name, commandAliases)?.id
+    ?? normalizeBotCommandToken(frame.name).toLowerCase();
+  return JSON.stringify([
+    channel,
+    frame.from.provider,
+    frame.from.subject,
+    commandId,
+    frame.args.map((arg) => arg.trim()),
+    target,
+    normalizeSentAtSeconds(frame.sentAt),
+  ]);
+}
 
 let BaseDurableObject: typeof DurableObject;
 try {
@@ -121,11 +159,13 @@ const isBot = (key: string) => key.startsWith(BOT_PREFIX);
  */
 type Candidate = {
   machineId: string;
-  /** The relay channel an IO is reached through; a bot is reached on its own socket. */
+  /** The relay channel a node is reached through; a bot is reached on its own socket. */
   channel: string;
   session?: string;
+  /** Node kind when offered by a relay node (`iot` ranks above bots and IOs). */
+  kind?: "iot" | "hinata_io" | "launcher";
   since: number;
-  /** A bot's name for the board. */
+  /** A display name for the board (bot or edge node). */
   label?: string;
   /** Ranked after the others for this long after it failed to take the watch. */
   benchedUntil?: number;
@@ -263,8 +303,11 @@ const WRITE_CHUNK = 40;
 export class ShopHub extends BaseDurableObject<Env> {
   /** Requests running now, so a resend while the first is in flight is not run twice. */
   private readonly running = new Set<string>();
+  /** Group command fingerprints (with platform `sentAt`) already claimed; bounded FIFO set. */
+  private readonly claimedCommands = new Set<string>();
   /** What each connected commands bot is told, by token; cleared whenever the shop's bots are told something changed. */
   private readonly botViews = new Map<string, { bot: BotResource; view: BotView }>();
+  private readonly observedBotChats = new Map<string, { name?: string; at: number }>();
   private shop: string | null = null;
   private lastResync = 0;
   /** The last watcher list sent to the boards, so a board hears only about a change. */
@@ -320,11 +363,10 @@ export class ShopHub extends BaseDurableObject<Env> {
     }));
     if (!hashes.length) return [];
     const rows = await this.env.DB.prepare(
-      `SELECT m.id, t.id AS tokenId, t.last_used_at FROM api_tokens t
-       JOIN device_capabilities c ON c.shop_id=t.shop_id AND c.capability='bot'
-         AND json_extract(c.config_json,'$.tokenId')=t.id
-       JOIN machines m ON m.shop_id=c.shop_id AND m.id=c.device_id
-       WHERE t.shop_id=? AND t.role='integration' AND t.status='active' AND m.enabled=1
+      `SELECT b.id, t.id AS tokenId, t.last_used_at FROM api_tokens t
+       JOIN shop_bots b ON b.shop_id = t.shop_id AND b.token_id = t.id
+       WHERE t.shop_id=? AND t.role='integration' AND t.status='active' AND b.enabled=1
+         AND b.adapter = 'koishi'
          AND t.token_hash IN (SELECT value FROM json_each(?))`,
     ).bind(shopId, JSON.stringify(hashes)).all<{ id: string; tokenId: string; last_used_at: string | null }>();
     const now = new Date().toISOString();
@@ -457,20 +499,30 @@ export class ShopHub extends BaseDurableObject<Env> {
 
   /**
    * Something pages show changed. The hub computes nothing about them: it passes
-   * this on and each page reads itself. A player's change also reaches mahjong
-   * tables, whose seats live and die with sessions.
+   * this on and each page reads itself. A player's change also reaches tables,
+   * whose seats live and die with sessions.
    */
   async pagesChanged(scope: PageScope, reason: string): Promise<void> {
+    // What a resource or the shop shows is also what the boards list of it.
+    if (!("player" in scope)) this.toBoards({ type: "changed", what: reason, ...("device" in scope ? { deviceId: scope.device } : {}) });
     if ("shop" in scope) return this.tellChanged(this.drawnPages(() => true), reason);
     if ("device" in scope) return this.tellChanged(this.drawnPages((page) => page.deviceId === scope.device), reason);
     if (!this.drawnPages(() => true).length) return;
     const shopId = await this.shopId();
     if (!shopId) return;
-    const account = await this.env.DB.prepare("SELECT user_id FROM shop_player_accounts WHERE shop_id = ? AND player_id = ?")
-      .bind(shopId, scope.player).first<{ user_id: string }>();
-    const tables = new Set((await this.env.DB.prepare("SELECT device_id FROM device_capabilities WHERE shop_id = ? AND capability = 'mahjong'")
+    const accountId = await profileAccountId(this.env.DB, shopId, scope.player);
+    const tables = new Set((await this.env.DB.prepare("SELECT device_id FROM device_capabilities WHERE shop_id = ? AND capability = 'table'")
       .bind(shopId).all<{ device_id: string }>()).results.map((row) => row.device_id));
-    this.tellChanged(this.drawnPages((page) => page.userId === account?.user_id || tables.has(page.deviceId)), reason);
+    this.tellChanged(this.drawnPages((page) => page.userId === accountId || tables.has(page.deviceId)), reason);
+  }
+
+  /**
+   * Something the device boards list changed. As with pages, the hub computes
+   * nothing: it passes this on and each board reads its list again. `deviceId`
+   * says which resource it is about, for the parts of a page that show one.
+   */
+  async boardsChanged(what: string, deviceId?: string): Promise<void> {
+    this.toBoards({ type: "changed", what, ...(deviceId ? { deviceId } : {}) });
   }
 
   /** Only the page of the player waiting to add a card at this device. */
@@ -623,9 +675,11 @@ export class ShopHub extends BaseDurableObject<Env> {
   private async watchersFrame(watchers: Watchers): Promise<Record<string, unknown>> {
     const now = Date.now();
     const candidates = await this.load<Candidates>("candidates", {});
+    const tierOf = (machineId: string) =>
+      candidates[machineId]?.kind === "iot" ? 0 : isBot(machineId) ? 1 : 2;
     const list = Object.values(watchers)
       .filter((watcher) => watcher.leaseUntil > now)
-      .sort((a, b) => Number(!isBot(a.machineId)) - Number(!isBot(b.machineId)) || a.machineId.localeCompare(b.machineId))
+      .sort((a, b) => tierOf(a.machineId) - tierOf(b.machineId) || a.machineId.localeCompare(b.machineId))
       .map((watcher) => {
         const links = Object.values(watcher.links);
         const state = watcher.held !== undefined
@@ -637,6 +691,9 @@ export class ShopHub extends BaseDurableObject<Env> {
               : links.length
                 ? "unreachable"
                 : "starting";
+        if (candidates[watcher.machineId]?.kind === "iot") {
+          return { id: watcher.machineId, kind: "iot", name: watcher.label ?? candidates[watcher.machineId]?.label ?? "IoT", state };
+        }
         return isBot(watcher.machineId)
           ? { id: watcher.machineId, kind: "bot", name: watcher.label ?? DEFAULT_BOT_NAME, state }
           : { id: watcher.machineId, kind: "device", deviceId: watcher.machineId, state };
@@ -674,10 +731,18 @@ export class ShopHub extends BaseDurableObject<Env> {
       // command: one revoked or disabled since is disconnected now.
       const attachment = ws.deserializeAttachment() as BotAttachment | null;
       if (attachment?.commands) {
-        const found = await this.botOf(shopId, attachment.token).catch(() => null);
+        const found = await this.rawBotOf(shopId, attachment.token).catch(() => null);
         if (!found || !found.bot.enabled) {
           try {
             ws.close(4003, "credentials revoked");
+          } catch {
+            // Already closed.
+          }
+          continue;
+        }
+        if (found.bot.adapter !== "koishi") {
+          try {
+            ws.close(4004, "adapter switched");
           } catch {
             // Already closed.
           }
@@ -690,26 +755,40 @@ export class ShopHub extends BaseDurableObject<Env> {
         // A bot that left is reaped by the runtime.
       }
     }
+    if (shopId && (await this.ctx.storage.get("idle"))) {
+      await this.touch(shopId);
+    }
   }
 
   /**
    * Something happened at the shop that bots may announce (`Announcement`).
    * Each bot says it once per announcement group that hears it, in that group's
    * words at its destinations (`announcementDeliveries`),
-   * in its own words when it has any, and not at all when it came of the bot's
-   * own command: it answered that already.
+   * in its own words when it has any. When it came of this bot's own command,
+   * the chat where it already answered (`botChannel`) is skipped while other
+   * destinations still receive it; commands without `botChannel` skip the bot.
    */
   async shopEvent(event: Record<string, unknown>): Promise<void> {
     const announcement = event as unknown as Announcement;
     const shopId = (await this.shopId()) ?? "";
+    const privacyActive = await isPrivacyActiveForAnnouncement(this.env.DB, shopId, announcement);
     for (const ws of this.bots()) {
       const attachment = ws.deserializeAttachment() as BotAttachment | null;
       if (!attachment?.commands) continue;
       try {
         const found = await this.botOf(shopId, attachment.token);
-        if (!found || announcement.botId === found.bot.id) continue;
-        for (const { to, templates } of announcementDeliveries(found.bot.config.announceGroups, { key: announcement.key, via: announcement.via ?? null })) {
-          this.sayTo(ws, to, announcementMessage(announcement, templates));
+        if (!found) continue;
+        const sameBot = announcement.botId === found.bot.id;
+        if (sameBot && !announcement.botChannel) continue;
+        const skip = sameBot ? announcement.botChannel : undefined;
+        for (const { to, templates, ignorePrivacyMode } of resolveBotV2AnnouncementDeliveries(found.bot.config, { key: announcement.key, via: announcement.via ?? null })) {
+          const destinations = skip ? to.filter((one) => one !== skip) : to;
+          if (!destinations.length) continue;
+          const rawMessage = announcementMessage(announcement, templates);
+          const message = privacyActive && !ignorePrivacyMode
+            ? maskBotMessagePlayers(rawMessage, (player) => player.playerId === announcement.player!.playerId)
+            : rawMessage;
+          this.sayTo(ws, destinations, message);
         }
       } catch {
         // A bot that left misses it.
@@ -789,10 +868,23 @@ export class ShopHub extends BaseDurableObject<Env> {
       const id = attachment.id ?? crypto.randomUUID();
       const shopId = (await this.shopId()) ?? "";
       const commands = frame.commands === 1 ? await this.botOf(shopId, attachment.token) : null;
+      if (frame.schedules) {
+        const rules = commands?.bot.enabled
+          ? resolveBotV2ScheduledRules(commands.bot.config).map(({ profileId, schedule, to }) => ({
+              ...schedule,
+              groupId: profileId,
+              id: JSON.stringify([profileId, schedule.id]),
+              to,
+            }))
+          : [];
+        const zone = rules.length ? await this.env.DB.prepare("SELECT json_extract(value_json, '$.timeZone') AS time_zone FROM app_settings WHERE shop_id = ? AND key = 'store.profile'")
+          .bind(shopId).first<{ time_zone: string }>() : null;
+        ws.send(JSON.stringify({ type: "schedules", timeZone: zone?.time_zone || "Asia/Shanghai", rules }));
+      }
       // A reminder is planned only for a bot with somewhere to say it and a lead to say it by.
-      const reminded = commands && commands.bot.config.idleReminderMinutes > 0
-        && announcementDeliveries(commands.bot.config.announceGroups, { key: "idle.reminder", via: "system" }).length > 0;
-      const lead = reminded ? commands.bot.config.idleReminderMinutes * 60 : undefined;
+      const reminded = commands && commands.bot.config.broadcasts.idleReminderMinutes > 0
+        && resolveBotV2AnnouncementDeliveries(commands.bot.config, { key: "idle.reminder", via: "system" }).length > 0;
+      const lead = reminded ? commands.bot.config.broadcasts.idleReminderMinutes * 60 : undefined;
       const { commands: _was, ...rest } = attachment;
       ws.serializeAttachment({
         ...rest,
@@ -824,7 +916,11 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (frame.type === "names") {
       // Only a bot that runs commands for the shop speaks for its chat.
       const shopId = await this.shopId();
-      if (shopId && attachment.commands) await recordChatNames(this.env.DB, shopId, frame.names);
+      if (shopId && attachment.commands) {
+        // Heard from this bot, by the hub itself.
+        await fromOrigin({ via: attachment.id ? { channel: "bot", resourceId: attachment.id } : null, hub: this, defer: (work) => this.ctx.waitUntil(work) },
+          () => recordChatNames(this.env, shopId, frame.names));
+      }
       return;
     }
     const replayKey = `req:${frame.id}`;
@@ -872,8 +968,8 @@ export class ShopHub extends BaseDurableObject<Env> {
    */
   private async command(ws: WebSocket, attachment: BotAttachment, frame: BotCommandFrame) {
     const replayKey = `req:cmd:${frame.id}`;
-    const replay = await this.ctx.storage.get<{ frames: SayFrame[]; at: number }>(replayKey);
-    const send = (frames: SayFrame[]) => {
+    const replay = await this.ctx.storage.get<{ frames: Array<SayFrame | CommandDoneFrame>; at: number }>(replayKey);
+    const send = (frames: Array<SayFrame | CommandDoneFrame>) => {
       for (const said of frames) {
         try {
           ws.send(JSON.stringify(said));
@@ -885,68 +981,91 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (replay) return send(replay.frames);
     if (this.running.has(frame.id)) return;
     this.running.add(frame.id);
-    let frames: SayFrame[];
-    // What the bot's history keeps of this command, once it is known whose bot it is.
-    let record: { shopId: string; botId: string; outcome: BotCommandOutcome } | null = null;
-    // Known as soon as they are read, so a failure says whose command it was.
     let shopId = "";
-    let botId: string | null = null;
     try {
       shopId = (await this.shopId()) ?? "";
-      const found = await this.botOf(shopId, attachment.token);
-      botId = found?.bot.id ?? null;
-      const shopRow = found ? await readTenantShop(this.env.DB, shopId) : null;
-      if (!found || !shopRow) {
+      const found = await this.rawBotOf(shopId, attachment.token);
+      if (!found) {
         // Its credential no longer stands: the connection ends with this answer.
-        frames = [sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })];
-        send(frames);
+        send([sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })]);
         ws.close(4003, "credentials revoked");
         return;
       }
-      const shop = tenantShop(shopRow);
-      // What the command's services do is published as coming through this bot.
-      const origin: FactOrigin = {
-        via: { channel: "bot", resourceId: found.bot.id },
-        defer: (work) => this.ctx.waitUntil(work),
-      };
-      const { says, outcome } = found.bot.enabled
-        ? await judgeBotCommand({
+      if (found.bot.adapter !== "koishi") {
+        send([sayFrame(botMessage("当前已切换为 QQ 官方机器人模式，Koishi 连接已暂停"), { replyTo: frame.id, done: true })]);
+        ws.close(4004, "adapter switched");
+        return;
+      }
+      if (found.bot.enabled && frame.isDirect !== true) {
+        const parsedChannel = parseBotChatChannel(frame.channel);
+        if (parsedChannel?.kind === "group") {
+          const obsKey = `${found.bot.id}:${parsedChannel.channel}`;
+          const prev = this.observedBotChats.get(obsKey);
+          const nowMs = Date.now();
+          const nameChanged = !!frame.channelName && prev?.name !== frame.channelName;
+          if (!prev || nameChanged || nowMs - prev.at >= 60 * 60 * 1000) {
+            if (this.observedBotChats.size > 500) this.observedBotChats.clear();
+            this.observedBotChats.set(obsKey, {
+              name: frame.channelName ?? prev?.name,
+              at: nowMs,
+            });
+            this.later(
+              recordObservedBotChat(this.env.DB, shopId, found.bot.id, {
+                channel: parsedChannel.channel,
+                ...(frame.channelName ? { fetchedName: frame.channelName } : {}),
+              }),
+            );
+          }
+        }
+      }
+      if (
+        found.bot.enabled
+        && resolveBotV2ChatPolicy(found.bot.config, frame.channel, frame.from.provider).allowed
+        && !this.claimCrossBotCommand(frame, found.bot.config.commands.aliases)
+      ) {
+        // Another eligible bot already claimed the same group command fingerprint; acknowledge silently so the plugin does not time out.
+        const frames: Array<SayFrame | CommandDoneFrame> = [commandDoneFrame(frame.id)];
+        await this.remember(replayKey, { frames } as never);
+        send(frames);
+        return;
+      }
+      const dispatched = await dispatchBotCommand(
+        {
           env: this.env,
-          waitUntil: (promise) => this.ctx.waitUntil(promise),
-          shop,
-          deps: withOrigin(
-            getOrCreateShopDependencies(this.env.DB, shop, this.env.URL_ENCRYPTION_KEY, this.env),
-            { db: this.env.DB, env: this.env, shopId },
-            origin,
-          ),
+          shopId,
           bot: found.bot,
           view: found.view,
-          from: frame.from,
-          channel: frame.channel,
-          name: frame.name,
+          hub: this,
+          waitUntil: (promise) => this.ctx.waitUntil(promise),
+        },
+        {
+          command: frame.name,
           args: frame.args,
+          from: frame.from,
           ...(frame.target ? { target: frame.target } : {}),
-        })
-        : { says: [{ message: botMessage("Bot 已被店铺停用") }], outcome: { status: "refused" as const, code: "BOT_DISABLED" } };
-      record = { shopId, botId: found.bot.id, outcome };
-      frames = says.map((said, index) => sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }));
-    } catch (error) {
-      log.error(`bot command ${frame.name} failed`, { event: "bot_command_failed", shopId, botId, command: frame.name, error });
-      frames = [sayFrame(botMessage("操作失败，请稍后再试。"), { replyTo: frame.id, done: true })];
-      if (record) record.outcome = { status: "failed" };
+          channel: frame.channel,
+          ...(frame.isDirect !== undefined ? { isDirect: frame.isDirect } : {}),
+          ...(frame.channelName ? { channelName: frame.channelName } : {}),
+        },
+        {
+          deliver: async ({ says }) => {
+            const frames: Array<SayFrame | CommandDoneFrame> = says.length
+              ? says.map((said, index) =>
+                  sayFrame(said.message, { replyTo: frame.id, to: said.to, done: index === says.length - 1 }),
+                )
+              : [commandDoneFrame(frame.id)];
+            await this.remember(replayKey, { frames } as never);
+            send(frames);
+          },
+        },
+      );
+      if (dispatched.kind === "shop_not_found") {
+        send([sayFrame(botMessage("Bot 凭据已失效"), { replyTo: frame.id, done: true })]);
+        ws.close(4003, "credentials revoked");
+        return;
+      }
     } finally {
       this.running.delete(frame.id);
-    }
-    await this.remember(replayKey, { frames } as never);
-    send(frames);
-    // The command is an event of the bot's own, written after it is answered:
-    // losing the row must not cost the player their answer.
-    if (record) {
-      await createRuntimeBus({
-        db: this.env.DB, env: this.env, shopId: record.shopId, hub: this,
-        via: { channel: "bot", resourceId: record.botId },
-      }).signal({ device: { id: record.botId }, capability: "bot", name: "bot.command", payload: botCommandRecord(frame, record.outcome) })
-        .catch((error) => log.error(`could not record bot command ${frame.name}`, { event: "bot_command_record_failed", shopId: record.shopId, botId: record.botId, command: frame.name, error }));
     }
     // The command's own events have moved the timers; the alarm is set for them as they now stand.
     const hubShop = await this.shopId();
@@ -954,10 +1073,31 @@ export class ShopHub extends BaseDurableObject<Env> {
   }
 
   /**
+   * Claims a group command fingerprint once using `(channel, from, commandId, args, target, sentAtSec)`
+   * without relying on a fixed time window (also deduplicating same-second spam).
+   * Private chats and frames without `sentAt` are not deduplicated.
+   */
+  private claimCrossBotCommand(
+    frame: BotCommandFrame,
+    commandAliases?: BotCommandAliasMap | null,
+  ): boolean {
+    const fingerprint = crossBotCommandFingerprint(frame, commandAliases);
+    if (!fingerprint) return true;
+    if (this.claimedCommands.has(fingerprint)) return false;
+    this.claimedCommands.add(fingerprint);
+    while (this.claimedCommands.size > MAX_CLAIMED_COMMANDS) {
+      const oldest = this.claimedCommands.values().next().value;
+      if (oldest === undefined) break;
+      this.claimedCommands.delete(oldest);
+    }
+    return true;
+  }
+
+  /**
    * The bot a token belongs to and what it is told, while the token stands.
    * Kept until the shop's bots are told something changed.
    */
-  private async botOf(shopId: string, token: string): Promise<{ bot: BotResource; view: BotView } | null> {
+  private async rawBotOf(shopId: string, token: string): Promise<{ bot: BotResource; view: BotView } | null> {
     const cached = this.botViews.get(token);
     if (cached) return cached;
     const row = await this.env.DB.prepare("SELECT id FROM api_tokens WHERE shop_id = ? AND token_hash = ? AND status = 'active' AND role = 'integration'")
@@ -966,6 +1106,12 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (!bot) return null;
     const found = { bot, view: await botConfigView(this.env.DB, shopId, bot) };
     this.botViews.set(token, found);
+    return found;
+  }
+
+  private async botOf(shopId: string, token: string): Promise<{ bot: BotResource; view: BotView } | null> {
+    const found = await this.rawBotOf(shopId, token);
+    if (!found || found.bot.adapter !== "koishi") return null;
     return found;
   }
 
@@ -1021,10 +1167,46 @@ export class ShopHub extends BaseDurableObject<Env> {
     await this.ctx.storage.put("shop", shopId);
   }
 
-  /** An IO announcing it can watch Home Assistant has connected. */
-  async relayOnline(shopId: string, machineId: string, channel: string, options: { session?: string; restart?: boolean } = {}): Promise<void> {
+  /** A relay node (IoT controller or HINATA IO) announcing it can watch Home Assistant has connected. */
+  async relayOnline(
+    shopId: string,
+    machineId: string,
+    channel: string,
+    options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string } = {},
+  ): Promise<void> {
     await this.rememberShop(shopId);
-    await this.addCandidate({ machineId, channel, session: options.session, since: Date.now() }, options.restart);
+    await this.addCandidate(
+      {
+        machineId,
+        channel,
+        session: options.session,
+        ...(options.kind ? { kind: options.kind } : {}),
+        ...(options.label ? { label: options.label } : {}),
+        since: Date.now(),
+      },
+      options.restart,
+    );
+  }
+
+  /**
+   * A watching node's beat in one call instead of one per thing it says: that it
+   * is still here (`relayOnline`), then how each of its Home Assistant connections
+   * is doing (`haReport`), in that order. One failing does not keep the next from
+   * being heard, as when they were separate calls.
+   */
+  async relayBeat(
+    shopId: string,
+    machineId: string,
+    channel: string,
+    options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+    reports: readonly HaReport[],
+  ): Promise<void> {
+    await this.relayOnline(shopId, machineId, channel, options)
+      .catch((error) => log.error(`could not refresh watcher node ${machineId}`, { shopId, machineId, error }));
+    for (const report of reports) {
+      await this.haReport(shopId, machineId, report)
+        .catch((error) => log.error(`could not take node ${machineId}'s Home Assistant report`, { shopId, machineId, error }));
+    }
   }
 
   /** A bot that can watch Home Assistant has said hello. */
@@ -1039,7 +1221,12 @@ export class ShopHub extends BaseDurableObject<Env> {
     const key = candidate.machineId;
     const known = candidates[key];
     // Standby heartbeats must not reset their priority or failure cooldown.
-    if (known?.channel !== candidate.channel || known?.label !== candidate.label || known?.session !== candidate.session) {
+    if (
+      known?.channel !== candidate.channel ||
+      known?.label !== candidate.label ||
+      known?.session !== candidate.session ||
+      known?.kind !== candidate.kind
+    ) {
       candidates[key] = { ...candidate, since: known?.since ?? candidate.since };
       await this.ctx.storage.put("candidates", candidates);
     }
@@ -1347,6 +1534,11 @@ export class ShopHub extends BaseDurableObject<Env> {
         const entry = settled[machineId];
         if (entry && entry.term === term) {
           entry.leaseUntil = Date.now() + LEASE_MS;
+          // Held does not undo that the connection delivered its state: the IO will not send this
+          // snapshot again, so a later heartbeat that lifts the hold must find it already recorded.
+          const link = (entry.links[connection] ??= { connected: false, snapshot: false });
+          link.connected = true;
+          if (report.params.full) link.snapshot = true;
           await this.ctx.storage.put("watchers", settled);
         }
         return;
@@ -1496,7 +1688,7 @@ export class ShopHub extends BaseDurableObject<Env> {
    * for the next step.
    */
   private async idleSettle(shopId: string, timers: IdleTimers, settings: IdleSettings, now: number): Promise<void> {
-    const lead = await this.reminderLead();
+    const lead = await this.reminderLead(shopId);
     const due = dueIdle(timers, settings, now, lead);
     timers.wakeAt = nextIdleWake(timers, settings, now, lead);
     // Kept before anything is said or switched: a second run must not warn again.
@@ -1528,6 +1720,8 @@ export class ShopHub extends BaseDurableObject<Env> {
     timers.wakeAt = nextIdleWake(timers, settings, Date.now(), lead);
     await this.ctx.storage.put("idle", timers);
     await this.schedule();
+    // What moves a timer is what moves who is on a resource and when it switches off: the boards read both again.
+    this.toBoards({ type: "changed", what: "occupancy" });
   }
 
   async alarm(): Promise<void> {
@@ -1572,10 +1766,49 @@ export class ShopHub extends BaseDurableObject<Env> {
     for (const to of channels) ws.send(JSON.stringify(sayFrame(message, { to })));
   }
 
-  private async reminderLead(): Promise<number | null> {
+  private async qqOfficialReminderLead(shopId: string): Promise<number | null> {
+    if (!this.env.DB) return null;
+    try {
+      const rows = (
+        await this.env.DB.prepare(
+          "SELECT config_json, secret_json FROM shop_bots WHERE shop_id = ? AND enabled = 1 AND adapter = 'qq_official'",
+        )
+          .bind(shopId)
+          .all<{ config_json: string; secret_json: string }>()
+      ).results;
+      const leads: number[] = [];
+      for (const row of rows) {
+        let rawConfig: unknown;
+        let rawSecrets: Record<string, unknown>;
+        try {
+          rawConfig = JSON.parse(row.config_json || "{}");
+          rawSecrets = JSON.parse(row.secret_json || "{}") as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const config = parseBotConfigV2(rawConfig);
+        if (!config.connection.qqOfficial?.appId?.trim()) continue;
+        const secret = typeof rawSecrets.qqOfficialSecret === "string" ? rawSecrets.qqOfficialSecret.trim() : "";
+        if (!secret) continue;
+        if (config.broadcasts.idleReminderMinutes <= 0) continue;
+        if (resolveBotV2AnnouncementDeliveries(config, { key: "idle.reminder", via: "system" }).length === 0) continue;
+        leads.push(config.broadcasts.idleReminderMinutes * 60_000);
+      }
+      return leads.length ? Math.max(...leads) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async reminderLead(shopId?: string): Promise<number | null> {
     const leads = this.bots()
       .map((ws) => (ws.deserializeAttachment() as BotAttachment | null)?.reminderLeadMs)
       .filter((lead): lead is number => typeof lead === "number");
+    const resolvedShopId = shopId ?? (await this.shopId()) ?? "";
+    if (resolvedShopId && this.env.DB) {
+      const qqLead = await this.qqOfficialReminderLead(resolvedShopId);
+      if (typeof qqLead === "number") leads.push(qqLead);
+    }
     return leads.length ? Math.max(...leads) : null;
   }
 
@@ -1603,7 +1836,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         if (!done || done.told.includes(found.bot.id)) return found.bot.id;
         await this.ctx.storage.put("maintenanceDone", { ...done, told: [...done.told, found.bot.id] } satisfies MaintenanceDone);
       }
-      for (const { to, templates } of announcementDeliveries(found.bot.config.announceGroups, { key: "platform.maintenance", via: "system" })) {
+      for (const { to, templates } of resolveBotV2AnnouncementDeliveries(found.bot.config, { key: "platform.maintenance", via: "system" })) {
         this.sayTo(ws, to, maintenanceMessage(notice, templates));
       }
       return found.bot.id;
@@ -1623,13 +1856,22 @@ export class ShopHub extends BaseDurableObject<Env> {
         try {
           const found = await this.botOf(shopId, attachment.token);
           if (!found) continue;
-          for (const { to, templates } of announcementDeliveries(found.bot.config.announceGroups, { key: "idle.reminder", via: "system" })) {
+          for (const { to, templates } of resolveBotV2AnnouncementDeliveries(found.bot.config, { key: "idle.reminder", via: "system" })) {
             this.sayTo(ws, to, idleReminderMessage(notice, templates));
           }
         } catch {
           // A bot that left misses it; the power-off happens regardless.
         }
       }
+    }
+    if (shopId && notices.length) {
+      await deliverQqOfficialIdleReminders(this.env, shopId, notices).catch((error) =>
+        log.error("failed to deliver QQ Official idle reminders", {
+          event: "qq_bot_idle_reminder_failed",
+          shopId,
+          error,
+        }),
+      );
     }
   }
 
@@ -1641,24 +1883,28 @@ export class ShopHub extends BaseDurableObject<Env> {
   }
 
   /**
-   * Who may watch, best first. One that just failed goes last, unless it is watching fine right now
-   * (it need not be swapped out for a newcomer); then bots before IOs; then the longest online.
+   * Who may watch, best first:
+   * 1. Not benched (one that just failed goes last unless watching fine right now)
+   * 2. Dedicated always-on IoT hardware (`iot`)
+   * 3. Shop bots (`bot:*`)
+   * 4. Trusted HINATA IOs (proven to survive their own machine's power-off)
+   * 5. Other HINATA IOs / nodes, longest online first
    */
   private ranked(candidates: Candidates, watchers: Watchers, now: number, reliabilities: Reliabilities = {}): Candidate[] {
     const benched = (candidate: Candidate) =>
       (candidate.benchedUntil ?? 0) > now &&
       !Object.values(watchers[candidate.machineId]?.links ?? {}).some((link) => link.connected);
-    // An IO that has kept reporting through its own machine's power-offs is the
-    // safer pair of hands, so it goes ahead of an unknown one of the same kind.
-    // It never outranks a machine that is actually failed right now: `benched`
-    // is checked first and is about the present, not about history.
-    const trusted = (candidate: Candidate) => !isBot(candidate.machineId) && !!reliabilities[candidate.machineId]?.trusted;
+    const tier = (candidate: Candidate): number => {
+      if (candidate.kind === "iot") return 0;
+      if (isBot(candidate.machineId)) return 1;
+      if (reliabilities[candidate.machineId]?.trusted) return 2;
+      return 3;
+    };
     return Object.values(candidates)
       .sort(
         (a, b) =>
           Number(benched(a)) - Number(benched(b)) ||
-          Number(!isBot(a.machineId)) - Number(!isBot(b.machineId)) ||
-          Number(!trusted(a)) - Number(!trusted(b)) ||
+          tier(a) - tier(b) ||
           a.since - b.since,
       );
   }

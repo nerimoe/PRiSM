@@ -9,10 +9,12 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
     "@prism/adapter-d1": "workspace:*",
     "@prism/adapter-sqlite": "workspace:*",
     "@prism/application": "workspace:*",
     "@prism/core": "workspace:*",
+    "@prism/page-protocol": "workspace:*",
     "@prism/storage-sql": "workspace:*",
     "@simplewebauthn/server": "^14.0.0",
     "hono": "^4.10.7",

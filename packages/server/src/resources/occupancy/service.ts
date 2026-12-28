@@ -3,17 +3,24 @@
  *
  * Event-driven capabilities (a cabinet's IO) report observations through
  * `observe`; the rules in `rules.ts` turn them into stays. Capabilities that
- * hold their occupants themselves (a mahjong table's seats) are read as they
+ * hold their occupants themselves (a table's seats) are read as they
  * are, and their stays are mirrored into the same history by `syncHeld`.
  *
  * Every stay is a row of `resource_occupancies`; an open row whose
- * `expires_at` has passed ended then, by timeout, and is closed lazily.
+ * `expires_at` has passed ended then, by timeout, and is closed lazily. A stay
+ * starting or ending is an event, whose `occupancy` effect writes the row.
+ * Keeping a stay alive is read off the signals that see the player and is not
+ * recorded.
  */
 import type { D1DatabaseLike } from "@prism/adapter-d1";
+import type { EventEffect, ShopEvent } from "@prism/core";
+import type { Env } from "../../bindings.js";
+import { shopRepositories } from "../../events/shop-repositories.js";
 import type { CapabilityId } from "../capabilities/catalog.js";
 import { heldProviders, occupancyProviderFor, type HeldOccupant } from "./providers.js";
 import { planObservation, type OpenOccupancy } from "./rules.js";
 import { resolveResourcePlanId, resourceGroupIdOf } from "../billing.js";
+import { resolveShopPlayerDisplayNames } from "../player-names.js";
 import { findBillableResource, findResourceGroup } from "../repository.js";
 
 export type Occupant = {
@@ -75,9 +82,29 @@ const toOpen = (row: Row): OpenOccupancy => ({
   expiresAt: row.expires_at ? new Date(row.expires_at) : null,
 });
 
-export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?: () => Date }) {
+export function createOccupancy(deps: { db: D1DatabaseLike; env: Env; shopId: string; now?: () => Date }) {
   const { db, shopId } = deps;
   const now = deps.now ?? (() => new Date());
+
+  /**
+   * One stay starting or ending. Reads settle stays as they go, so two may find
+   * the same one over: the event's id names the change, and the second is not
+   * written.
+   */
+  async function record(event: Pick<ShopEvent, "id" | "name" | "playerId" | "resourceId" | "occurredAt" | "payload">,
+    effect: Extract<EventEffect, { kind: "occupancy" }>) {
+    const store = shopRepositories({ db, env: deps.env, shopId }).events;
+    try {
+      await store.commit({ ...event, capability: "occupancy" }, [effect]);
+    } catch (error) {
+      if (!await db.prepare("SELECT 1 FROM shop_events WHERE shop_id = ? AND id = ?").bind(shopId, event.id).first()) throw error;
+    }
+  }
+
+  type EndReason = NonNullable<OccupancyHistoryEntry["endReason"]>;
+  const ended = (stay: { id: string; resourceId: string; playerId: string; source: string }, reason: EndReason, at: Date) =>
+    record({ id: `occupancy.ended:${stay.id}`, name: "occupancy.ended", playerId: stay.playerId, resourceId: stay.resourceId, occurredAt: at, payload: { reason } },
+      { kind: "occupancy", resourceId: stay.resourceId, source: stay.source, at, close: [{ id: stay.id, reason: reason as never }] });
 
   /** Each resource's capacity, occupancy time and deciding capability. */
   async function settings(resourceId?: string) {
@@ -103,11 +130,14 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
   }
 
   /** Close stays whose time ran out, at the moment it did. */
-  const closeTimedOut = (at: Date, resourceId?: string) =>
-    db.prepare(
-      `UPDATE resource_occupancies SET ended_at = expires_at, end_reason = 'timeout'
+  async function closeTimedOut(at: Date, resourceId?: string) {
+    const over = (await db.prepare(
+      `SELECT * FROM resource_occupancies
        WHERE shop_id = ? ${resourceId ? "AND resource_id = ?" : ""} AND ended_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
-    ).bind(...(resourceId ? [shopId, resourceId, at.toISOString()] : [shopId, at.toISOString()])).run();
+    ).bind(...(resourceId ? [shopId, resourceId, at.toISOString()] : [shopId, at.toISOString()])).all<Row>()).results;
+    for (const row of over)
+      await ended({ id: row.id, resourceId: row.resource_id, playerId: row.player_id, source: row.source }, "timeout", new Date(row.expires_at!));
+  }
 
   /**
    * Mirror held occupants (seats) into the stays: a new seat opens a stay; a
@@ -127,29 +157,37 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
     const key = (resourceId: string, playerId: string) => `${resourceId}\u0000${playerId}`;
     const heldKeys = new Set(held.map((occupant) => key(occupant.resourceId, occupant.playerId)));
     const openKeys = new Set(open.map((row) => key(row.resource_id, row.player_id)));
-    const statements = [
-      ...open.filter((row) => !heldKeys.has(key(row.resource_id, row.player_id))).map((row) =>
-        db.prepare(
-          `UPDATE resource_occupancies SET end_reason = 'billing_ended',
-             ended_at = COALESCE((SELECT MAX(ended_at) FROM sessions WHERE shop_id = ? AND status = 'closed'
-               AND id IN (SELECT value FROM json_each(?))), ?)
-           WHERE shop_id = ? AND id = ? AND ended_at IS NULL`,
-        ).bind(shopId, row.session_ids_json, at.toISOString(), shopId, row.id)),
-      ...held.filter((occupant) => !openKeys.has(key(occupant.resourceId, occupant.playerId))).map((occupant) =>
-        db.prepare(
-          `INSERT INTO resource_occupancies(shop_id, id, resource_id, player_id, source, started_at, last_seen_at, expires_at, session_ids_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-        ).bind(shopId, crypto.randomUUID(), occupant.resourceId, occupant.playerId, occupant.source,
-          occupant.since.toISOString(), occupant.since.toISOString(), JSON.stringify(occupant.sessionIds))),
-    ];
-    if (statements.length) await db.batch(statements);
+    for (const row of open.filter((row) => !heldKeys.has(key(row.resource_id, row.player_id)))) {
+      // Over when the bill it hung on ended, or now if that is still running.
+      const billed = await db.prepare(`SELECT MAX(ended_at) AS at FROM sessions WHERE shop_id = ? AND status = 'closed'
+        AND id IN (SELECT value FROM json_each(?))`).bind(shopId, row.session_ids_json).first<{ at: string | null }>();
+      await ended({ id: row.id, resourceId: row.resource_id, playerId: row.player_id, source: row.source },
+        "billing_ended", billed?.at ? new Date(billed.at) : at);
+    }
+    for (const occupant of held.filter((occupant) => !openKeys.has(key(occupant.resourceId, occupant.playerId)))) {
+      await record(
+        // Sitting down is told by the seat's own event; this one is the stay it begins.
+        { id: `occupancy.held:${occupant.resourceId}:${occupant.playerId}:${occupant.since.toISOString()}`, name: "occupancy.held",
+          playerId: occupant.playerId, resourceId: occupant.resourceId, occurredAt: occupant.since, payload: {} },
+        { kind: "occupancy", resourceId: occupant.resourceId, source: occupant.source, at: occupant.since,
+          start: { id: crypto.randomUUID(), playerId: occupant.playerId, expiresAt: null, sessionIds: occupant.sessionIds } });
+    }
   }
 
   return {
     /** What an action or a device signal says about who is on a resource. */
     /** Record what an action or signal says about who is on a resource; `started` is whoever it put on newly. */
-    async observe(input: { resourceId: string; event: OccupancyEvent; at?: Date }): Promise<{ started: { playerId: string } | null; counted: boolean }> {
-      const none = { started: null, counted: false };
+    async observe(input: {
+      resourceId: string;
+      event: OccupancyEvent;
+      at?: Date;
+      deferStartCommit?: boolean;
+    }): Promise<{
+      started: { playerId: string } | null;
+      counted: boolean;
+      effect: Extract<EventEffect, { kind: "occupancy" }> | null;
+    }> {
+      const none = { started: null, counted: false, effect: null };
       const at = input.at ?? now();
       const [resource] = await settings(input.resourceId);
       if (!resource || resource.provider.held) return none;
@@ -179,32 +217,47 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
         "SELECT * FROM resource_occupancies WHERE shop_id = ? AND resource_id = ? AND source = ? AND ended_at IS NULL",
       ).bind(shopId, resource.id, provider.capability).all<Row>()).results.map(toOpen);
       const plan = planObservation({ open, capacity: resource.capacity, observation });
-      const expires = new Date(at.getTime() + resource.minutes * 60_000).toISOString();
-      const statements = [
-        ...plan.end.map((end) =>
-          db.prepare("UPDATE resource_occupancies SET ended_at = ?, end_reason = ? WHERE shop_id = ? AND id = ? AND ended_at IS NULL")
-            .bind(at.toISOString(), end.reason, shopId, end.id)),
-        ...plan.refresh.map((id) =>
+      const expires = new Date(at.getTime() + resource.minutes * 60_000);
+      const expiresIso = expires.toISOString();
+      const effect: Extract<EventEffect, { kind: "occupancy" }> | null = plan.start
+        ? {
+            kind: "occupancy",
+            resourceId: resource.id,
+            source: provider.capability,
+            at,
+            ...(plan.end.length ? { close: plan.end } : {}),
+            ...(plan.refresh.length ? { refresh: plan.refresh.map((id) => ({ id, expiresAt: expires })) } : {}),
+            start: { id: crypto.randomUUID(), playerId: plan.start.playerId, expiresAt: expires },
+          }
+        : null;
+      // A subscriber commits a start itself, as what came of the event it is hearing.
+      if (input.deferStartCommit && effect) {
+        return { started: { playerId: plan.start!.playerId }, counted: true, effect };
+      }
+      if (effect) {
+        await record({ id: `occupancy.started:${effect.start!.id}`, name: "occupancy.started", playerId: effect.start!.playerId,
+          resourceId: resource.id, occurredAt: at, payload: {} }, effect);
+      } else {
+        for (const end of plan.end) {
+          const stay = open.find((candidate) => candidate.id === end.id)!;
+          await ended({ id: end.id, resourceId: resource.id, playerId: stay.playerId, source: provider.capability }, end.reason as EndReason, at);
+        }
+        // Seeing someone already there only keeps their stay alive.
+        const renewals = plan.refresh.map((id) =>
           db.prepare("UPDATE resource_occupancies SET last_seen_at = ?, expires_at = ? WHERE shop_id = ? AND id = ? AND ended_at IS NULL")
-            .bind(at.toISOString(), expires, shopId, id)),
-        ...(plan.start
-          ? [db.prepare(
-              `INSERT INTO resource_occupancies(shop_id, id, resource_id, player_id, source, started_at, last_seen_at, expires_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            ).bind(shopId, crypto.randomUUID(), resource.id, plan.start.playerId, provider.capability,
-              at.toISOString(), at.toISOString(), expires)]
-          : []),
-      ];
-      if (statements.length) await db.batch(statements);
-      return { started: plan.start ? { playerId: plan.start.playerId } : null, counted: true };
+            .bind(at.toISOString(), expiresIso, shopId, id));
+        if (renewals.length) await db.batch(renewals);
+      }
+      return { started: plan.start ? { playerId: plan.start.playerId } : null, counted: true, effect };
     },
 
     /** A held occupant left on their own (got up from a seat). */
     async left(input: { resourceId: string; playerId: string; at?: Date }): Promise<void> {
-      await db.prepare(
-        `UPDATE resource_occupancies SET ended_at = ?, end_reason = 'left'
-         WHERE shop_id = ? AND resource_id = ? AND player_id = ? AND ended_at IS NULL`,
-      ).bind((input.at ?? now()).toISOString(), shopId, input.resourceId, input.playerId).run();
+      const stays = (await db.prepare(
+        "SELECT * FROM resource_occupancies WHERE shop_id = ? AND resource_id = ? AND player_id = ? AND ended_at IS NULL",
+      ).bind(shopId, input.resourceId, input.playerId).all<Row>()).results;
+      for (const row of stays)
+        await ended({ id: row.id, resourceId: row.resource_id, playerId: row.player_id, source: row.source }, "left", input.at ?? now());
     },
 
     syncHeld,
@@ -229,13 +282,13 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
       await syncHeld(at);
       const resources = await settings();
       const rows = (await db.prepare(
-        `SELECT o.*, p.display_name,
+        `SELECT o.*,
            EXISTS (SELECT 1 FROM sessions s WHERE s.shop_id = o.shop_id AND s.player_id = o.player_id AND s.status = 'active') AS billing
          FROM resource_occupancies o
-         LEFT JOIN players p ON p.shop_id = o.shop_id AND p.id = o.player_id
          WHERE o.shop_id = ? AND o.ended_at IS NULL AND (o.expires_at IS NULL OR o.expires_at > ?)
          ORDER BY o.started_at, o.rowid`,
       ).bind(shopId, at.toISOString()).all<Row>()).results;
+      const names = await resolveShopPlayerDisplayNames(db, shopId, rows.map((r) => r.player_id));
       return resources.map((resource) => ({
         resourceId: resource.id,
         name: resource.name,
@@ -245,7 +298,7 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
           .filter((row) => row.resource_id === resource.id && row.source === resource.provider.capability)
           .map((row) => ({
             playerId: row.player_id,
-            displayName: row.display_name ?? null,
+            displayName: names.get(row.player_id) ?? row.player_id,
             since: new Date(row.started_at),
             lastSeenAt: new Date(row.last_seen_at),
             expiresAt: row.expires_at ? new Date(row.expires_at) : null,
@@ -260,15 +313,15 @@ export function createOccupancy(deps: { db: D1DatabaseLike; shopId: string; now?
       await syncHeld(at);
       await closeTimedOut(at, resourceId);
       const rows = (await db.prepare(
-        `SELECT o.*, p.display_name FROM resource_occupancies o
-         LEFT JOIN players p ON p.shop_id = o.shop_id AND p.id = o.player_id
+        `SELECT o.* FROM resource_occupancies o
          WHERE o.shop_id = ? AND o.resource_id = ? AND o.started_at < ?
          ORDER BY o.started_at DESC, o.rowid DESC LIMIT ?`,
       ).bind(shopId, resourceId, options.before?.toISOString() ?? "9999-12-31T23:59:59.999Z", Math.min(options.limit ?? 50, 200)).all<Row>()).results;
+      const names = await resolveShopPlayerDisplayNames(db, shopId, rows.map((r) => r.player_id));
       return rows.map((row) => ({
         id: row.id,
         playerId: row.player_id,
-        displayName: row.display_name ?? null,
+        displayName: names.get(row.player_id) ?? row.player_id,
         source: row.source,
         startedAt: new Date(row.started_at),
         lastSeenAt: new Date(row.last_seen_at),

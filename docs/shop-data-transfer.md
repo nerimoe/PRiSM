@@ -1,26 +1,22 @@
 # 店铺 JSON 数据备份与迁移
 
-店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
+店主在「店铺设置 → 数据管理」下载或导入 JSON。默认导出业务备份，用于店铺备份及 beta／正式环境迁移；也可以只复制配置。两个环境都需要新版 Worker、既有 UTC 迁移和新增的 **0031_shop_data_transfer.sql** 和 **0032_read_only_shop_export.sql**，v8 格式还需要 **0072_shop_backup_v8_tables.sql**，v9 还需要 **20261130041402_asset_changes_into_events.sql** 和 **20261130044745_orders_from_events.sql**，v10 还需要 **20261130064102_present_claims.sql**，v11 还需要 **20261130075500_rename_device_events_to_shop_events.sql**，v12 还需要 **20261130083000_drop_redundant_tables.sql**（新纳入备份或改名的表在导出时加写锁、改动时让已检查的导入失效）。0031 新增导入暂存及账号关联表。0032 新增锁、进度和额度元数据及店铺写入保护触发器；只清理旧版遗留导出快照，不修改或删除营业数据。
 
 ## 备份范围
 
 | 模式 | 包含的数据 |
 | --- | --- |
-| 业务备份 | 所有玩家（包括没有平台身份的纯前台玩家）、前台卡片档案、平台身份、余额与流水、兑换码与兑换记录、会话、历史账单及保存的时间轴、商品订单、前台收款、完整历史计费规则／发布版本／会话版本绑定；店铺员工资料、账号关联、设备操作记录、设备事件日志、设备状态及麻将座位 |
-| 仅配置 | 计费效果、资产定义、计费方案、礼物和商品；生成新的计费发布版本，不包含玩家、财务历史及员工账号关联 |
-| 两者共同包含 | 店铺名称、位置、半径与封面；所有店铺 `app_settings`、入场／收银／身份绑定设置；Bot/API Token 的验证记录；设备定义、别名及设备能力（电源、HINATA IO、门锁、麻将配置与可跨密钥恢复的连接信息） |
+| 业务备份 | 所有玩家（包括没有平台身份的纯前台玩家）、前台卡片档案、平台身份、余额与流水、兑换码与礼物领取记录、自助礼物订单、会话、历史账单及保存的时间轴、前台收款、完整历史计费规则／发布版本／会话版本绑定、调价记录（含待生效的调价计划）；店铺员工资料、账号关联、设备操作记录、设备事件日志、设备状态及桌游座位（含座位是否随座开启了入场计费） |
+| 仅配置 | 计费效果、资产定义、计费方案、礼物和商品；生成新的计费发布版本，不包含玩家、财务历史、调价记录及员工账号关联 |
+| 两者共同包含 | 店铺名称、位置、半径与封面；所有店铺 `app_settings`、入场／收银／身份绑定设置；Bot/API Token 的验证记录；设备定义、别名及设备能力（电源、HINATA IO、门锁、桌游配置、启动器游戏列表与可跨密钥恢复的连接信息）；直连节点（HINATA IO、启动器、IoT 的通道、设备令牌哈希与节点设置）；身份组；自助礼物的上架配置 |
 
-v2／v3 业务备份支持**覆盖已有店铺**，无需创建空店铺。原有玩家、余额、账单、计费历史、归档状态、设置、员工和设备由备份整体替换；没有出现在备份中的这些记录也会移除。保留目标店铺的编号、所属店铺 ID、当前管理员和原店主。其他原有员工权限撤销，按备份重新关联。导入前请保留原店铺备份，覆盖操作不能单独撤销。
+v2 及以上的业务备份支持**覆盖已有店铺**，无需创建空店铺。原有玩家、余额、账单、计费历史、归档状态、设置、员工和设备由备份整体替换；没有出现在备份中的这些记录也会移除。v8 起身份组、直连节点、自助礼物上架与订单同样整体替换；v7 及更早的文件表达不了这四类内容，目标店铺原有的保持不变。保留目标店铺的编号、所属店铺 ID、当前管理员和原店主。其他原有员工权限撤销，按备份重新关联。导入前请保留原店铺备份，覆盖操作不能单独撤销。
 
 仅配置导入按同编号覆盖配置、设置、API Token 和设备，并补充新记录；保留玩家、余额、账单、旧会话绑定的历史计费版本，以及文件未包含的配置和设备。同编号设备保留二维码，不重复创建。v1 业务备份仅替换它能表达的业务数据，保留目标店铺资料、设备定义和其他旧格式不支持的设置；旧的座位和玩家短期绑定等关系会清理。
 
 覆盖导入需要 **0036_overwrite_shop_import.sql**。迁移只新增索引和导入确认前失效触发器，不修改任何玩家、余额或账单，也不自动执行覆盖。触发器仅将已通过文件检查、待确认的本店导入标记为 `stale`；正常业务没有待确认任务时不写入版本记录。触发器通过 `(shop_id,kind,status)` 索引查找任务，支持同数量的记录内容修改，并保护转移记录时的原店和目标店。
 
-v2／v3 恢复来源店铺的资料及设置，保留目标店铺的编号、所属店铺 ID 和当前管理员。导入完成后后台刷新店铺资料、运营开关和设置。店铺时区继续跟随恢复后的位置。若在**同一数据库**复制店铺，设备 ID／公开链接与来源冲突时生成新编号，并更新座位、会话、设备能力、操作、事件和状态中的对应引用；跨库无冲突时保留设备编号。直连机台的中继通道与设备令牌是全平台唯一的：已被其他店铺使用时，导入的副本会获得新通道且令牌作废，需在设备看板重新签发；恢复到原店铺时保持不变。恢复后直连链路状态一律记为断开，机台重连后更新。
-
-后台导入区还可选择 **prism-neo** 来源：选择旧系统的 `pg_dump` 备份（`.sql`）或 `@prism/migration` CLI 导出的 JSON 快照后，浏览器先在本地转换成 v3 业务备份（转换规则与 `@prism/migration` 的映射一致，见 [从 prism-neo 数据迁移指引](migration-from-prism-neo.md)），再走同一条分片上传与覆盖导入流程。快照带有旧计费规则时，旧规则按当前店铺时区换算为 UTC 后以启用状态导入并设为默认资源组的方案，`paid` / `free` 余额货币缺失时自动补齐；没有计费规则时不设方案，资源免费使用。
-
-prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：它只有玩家、身份、余额、计费方案、礼物与兑换码、会话与账单、出币记录，没有店铺资料、资源、Bot 和设置。导入这种**部分备份**时，只替换上述业务数据和随玩家一起清除的平台数据（玩家账号关联、平台身份绑定、设备操作记录等），保留目标店铺的名称、封面、位置与时区、`app_settings`、`shop_billing_settings`、资源、资源组、设备能力、Bot 凭据和店员。目标店铺原有的计费方案被替换，资源组和资源上指向已不存在方案的设置清空（变为免费），文件里的方案成为默认资源组的方案。
+v2／v3 恢复来源店铺的资料及设置，保留目标店铺的编号、所属店铺 ID 和当前管理员。导入完成后后台刷新店铺资料、运营开关和设置。备份中的店铺档案启用手动时区时，恢复所选时区。自动模式下按恢复后的位置重新识别。若在**同一数据库**复制店铺，设备 ID／公开链接与来源冲突时生成新编号，并更新座位、会话、设备能力、操作、事件和状态中的对应引用；跨库无冲突时保留设备编号。直连节点的中继通道与设备令牌是全平台唯一的：跨数据库恢复或恢复到原店铺时保持不变，已部署的机台无需重新配置；通道或令牌已被本库其他店铺使用时，导入的副本会获得新通道且令牌作废，需重新签发，直连 IO 能力上记录的通道随节点一起改写。节点编号只在店铺内唯一，复制时不变。同库复制让设备换了编号时，调价记录里按设备编号保存的计费绑定一并改写。仅配置导入按编号合并身份组；目标店铺已有同名但编号不同的身份组时，文件检查不通过并列出名称。恢复后直连链路状态一律记为断开，机台重连后更新。
 
 不复制平台全局的用户登录凭据、Passkey、OAuth 密钥、玩家个人卡片库、登录会话、设备扫码 Ticket、短期绑定码、请求去重与操作锁、实时活动推送 Token，也不复制全局封禁及登录审计。它们属于平台账号或短期运行状态，不属于店铺的业务备份。店铺范围中的禁用玩家、归档配置、已结账单和未结会话均包含在内。
 
@@ -28,7 +24,7 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 
 ## 账号和设备恢复
 
-业务备份记录店铺账号与玩家／员工的关系，以及已验证登录身份的 `provider:subject`。导入不创建全局用户，也不安装登录密钥。账号访问店铺时按同一账号 ID 或已验证登录身份重新关联，平台绑定与原玩家必须一致；无法匹配的关系继续保存，并随下一次备份导出，可通过原外部平台身份重新绑定。跨库新建的纯 Passkey 账号没有可匹配的外部登录身份时，需要重新建立关联，不能凭昵称猜测。
+业务备份记录店铺账号与玩家／员工的关系，以及已验证登录身份的 `provider:subject`。导入不创建全局用户，也不安装登录密钥。账号访问店铺时按同一账号 ID 或已验证登录身份重新关联，平台身份随玩家档案的 `player_identities` 一起恢复（旧备份中的 `platform_bindings_json` 只用于一致性校验）；无法匹配的关系继续保存，并随下一次备份导出，可通过原外部平台身份重新绑定。跨库新建的纯 Passkey 账号没有可匹配的外部登录身份时，需要重新建立关联，不能凭昵称猜测。
 
 设备能力的密钥（`device_capabilities.secret_json` 中的每个值）以及店铺 Home Assistant 连接（`app_settings` 中 `devices.ha_connection:*` 的 `token`、`readToken`）在下载时使用来源环境密钥解密，导入暂存时使用目标环境密钥重新加密，所以不同 `URL_ENCRYPTION_KEY` 不会破坏连接。文件中的连接信息可包含明文密码和控制 Token；应当像保存数据库备份一样保管。Bot/API Token 的哈希验证记录保留，原 Token 值无法从哈希还原，接入时仍需持有原值并更新环境／店铺地址。
 
@@ -41,7 +37,7 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 ```json
 {
   "format": "prism-shop-data",
-  "version": 6,
+  "version": 12,
   "scope": "business",
   "exportedAt": "2026-10-06T00:00:00.000Z",
   "source": {
@@ -61,9 +57,27 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 }
 ```
 
-上述是结构示意，不能直接导入。每行省略 `shop_id`，其余字段是数据库原始列和值；`device_capabilities.secret_json` 中的密钥以明文导出。
+上述是结构示意，不能直接导入。每行省略 `shop_id`，其余字段是数据库原始列和值；`device_capabilities.secret_json` 与 `shop_bots.secret_json` 中的密钥以明文导出。
 
-当前导出 **v6**，与 v5 只差一处：`device_events` 多了 `via` 与 `via_resource_id`，记录事件从哪里进入平台、经过店铺的哪个资源（如 Bot，见迁移 0050 和 [集成与设备](integrations-and-machines.md)）。导入 v3–v5 文件时这两列留空；导入 v6 文件时 `via_resource_id` 与 `device_id` 一样按导入后的设备编号改写。v5 与 v4 也只差一处：`device_operations` 不再有 `confirmed_at`（请求不再记录被设备确认的时间，见迁移 0047）。导入 v3、v4 文件时这一列被丢弃，其余照常；导入只写入当前表结构里还有的列。设备身份在 `machines`（含所属资源组 `resource_group_id`、专属计费方案 `pricing_config_override_id`、容量 `capacity` 与占用时长 `occupancy_minutes`；早先的 v4 文件没有后两列时取默认值 0 与 15；麻将能力配置里还带人数 `capacity` 的旧文件，导入时把它搬到麻将桌的容量上），资源组在 `resource_groups`，能力在 `device_capabilities`，历史在 `device_operations`、`device_events`、`device_state`。设备引用了文件中不存在的资源组时导入检查拒绝。导入仍接受 v1–v5 文件；v3 文件没有资源组，其中的设备都属于默认资源组，见[资源与资源组](resources.md)。v2 文件的 `machines` 带连接列（`hinata_url`、`hinata_password`、`ha_binding_json`、`ttlock_lock_id`、`coin_key`、`coin_after_swipe`、`mahjong_config_json`），并带 `device_commands`、`device_states`、`machine_connections` 三张表；导入时按迁移 0037 的同一规则转换：连接列变成能力，命令变成操作及其请求／结果事件（未完成的保持未完成，计费结果不变），电源状态变成观测值，`machine_connections` 丢弃。`account_links` 表包含账号关联资料。玩家在店铺的卡片（`player_cards`，用平台密钥加密）和占用记录不导出，`aime` 类型的旧卡片身份也不再导出；恢复后玩家再次刷卡时卡片重新绑定，见 [卡片、占用与查人](occupancy.md)。导入归属当前经鉴权的目标店铺，不接受文件指定任意店铺、表或列。
+旧文件里的 `business_items`、`business_item_orders`（已删除的接口商品功能，见迁移 `20261130034803_drop_business_items.sql`）和 `self_service_gift_orders`（订单就是购买事件，见迁移 `20261130044745_orders_from_events.sql`）照常可以导入，其中的数据不再写入：创建导入任务时服务端在 `ignoredTables` 里列出这些表，客户端不上传它们；
+
+当前导出 **v14**。与 v13 相比，业务与配置备份均新增了独立机器人表 `shop_bots`（恢复到空数据库或目标无冲突店铺时保留 `public_id`，同库复制到另一家店若 `public_id` 冲突则自动重新生成，并随 `secret_json` 重新加密）；导入 v13 及更早的文件时不动目标店铺现有的 `shop_bots`。v14 需要迁移 **20261207174418_standalone_shop_bots.sql**。
+
+与更早版本对比：v13 相比 v12 业务备份多了小卖铺库存表 `resource_shop_stock`（导入到另一家店时资源编号随资源一起换）；导入 v12 及更早的文件时不动目标店铺现有的库存。v13 需要迁移 **20261201072658_kiosk_product_stock.sql**。
+
+**v12**：与 v11 相比去掉 `cashier_payments` 和 `checkout_report_states` 两张表：前台收款信息并入 `player_checkouts` 的 `cashier_staff_id` / `cashier_method` / `cashier_collected_at` 列，结账归档状态改为 `shop_events` 中的 `checkout.archived` / `checkout.restored` 事件（并删除旧表 `machine_login_events`、`device_commands`、`device_states`、`machine_connections`）。导入 v1–v11 文件时，`cashier_payments` 自动回填到 `player_checkouts`，`checkout_report_states` 自动转为 `shop_events` 事件。
+
+**v11**：与 v10 相比把事件日志表 `device_events` 改名为 `shop_events`，列结构不变。导入 v1–v10 文件时，`device_events` 的行按原样写入 `shop_events`。
+
+**v10**：与 v9 相比只改了礼物领取记录：表 `redeem_records` 换成 `present_claims`，`redeemed_at` 改名 `claimed_at`，`code_id` 可以为空。导入 v1–v9 文件时，`redeem_records` 的行按原样写入 `present_claims`。
+
+**v9**：与 v8 相比去掉 `asset_transactions`、`asset_ledger_entries` 两张表，`device_events` 增加 `effects_json` 列：资产历史随事件日志一起备份。导入 v1–v8 的业务备份时，这两张表照常上传和校验，应用时按与迁移 `20261130041402_asset_changes_into_events.sql` 相同的语句转成 `assets.recorded` 事件（`assetHistoryEventStatements`），不再存成表。v8 的内容与格式见下一段。
+
+**v8**：与 v7 相比新增 `identity_groups`、`shop_nodes`、`self_service_gift_offers`、`self_service_gift_orders`、`self_service_gift_order_proofs`、`pricing_changes`（订单、订单凭证与调价记录只在业务备份里），`table_seats` 增加 `entry_owned` 列。导入 v1–v7 文件时座位的 `entry_owned` 记为 0；业务备份导入照旧清空目标店铺的调价记录（见[计费计划](pricing-changes.md#8-店铺数据导入)）。不进备份的店铺数据只有：登录会话与授权凭据（`admin_sessions`、`player_sessions`、`mcp_*`、实时活动 Token、绑定码）、请求去重与操作锁、当前占用与正在监听的 Home Assistant 连接、扫码页网络诊断（`page_reports`）、用平台密钥加密的玩家卡片、已退役的旧设备表，以及导入导出自身的记录；店员与账号关系经 `account_links` 携带。`shop-data-transfer.test.ts` 逐一核对数据库里带 `shop_id` 的表：新增的表必须进备份，或在测试里写明不进的原因。
+
+不进备份的店铺表另有理由，由测试逐一列明。其中自助商店的转账凭证查重表 `verified_payment_receipts` 不导出：凭证只在支付后 30 分钟内有效，旧凭证本就无法再用；小卖铺保留 10 分钟的兑换结果 `resource_shop_receipts` 属于玩家临时状态，也不导出。
+
+v7 与 v6 相比把座位表从 `mahjong_seats` 改为 `table_seats`，并把能力 `mahjong`、操作／事件前缀 `mahjong.*` 与会话元数据 `mahjongDeviceId` 分别统一为 `table`、`table.*` 与 `tableDeviceId`（见迁移 0061 和 [占用](occupancy.md#3-桌游等位table-能力)）。导入 v1–v6 文件时自动把 `mahjong_seats`、能力 `mahjong`、`mahjong.*`、`mahjongDeviceId` 与 v2 的 `mahjong_config_json` 转为新名字。v6 与 v5 只差一处：`device_events` 多了 `via` 与 `via_resource_id`，记录事件从哪里进入平台、经过店铺的哪个资源（如 Bot，见迁移 0050 和 [集成与设备](integrations-and-machines.md)）。导入 v3–v5 文件时这两列留空；导入 v6 及以上文件时 `via_resource_id` 与 `device_id` 一样按导入后的设备编号改写。v5 与 v4 也只差一处：`device_operations` 不再有 `confirmed_at`（请求不再记录被设备确认的时间，见迁移 0047）。导入 v3、v4 文件时这一列被丢弃，其余照常；导入只写入当前表结构里还有的列。设备身份在 `machines`（含所属资源组 `resource_group_id`、专属计费方案 `pricing_config_override_id`、容量 `capacity` 与占用时长 `occupancy_minutes`；早先的 v4 文件没有后两列时取默认值 0 与 15；桌游能力配置里还带人数 `capacity` 的旧文件，导入时把它搬到桌游桌的容量上），资源组在 `resource_groups`，能力在 `device_capabilities`，历史在 `device_operations`、`device_events`、`device_state`。设备引用了文件中不存在的资源组时导入检查拒绝。导入仍接受 v1–v7 文件；v3 文件没有资源组，其中的设备都属于默认资源组，见[资源与资源组](resources.md)。v2 文件的 `machines` 带连接列（`hinata_url`、`hinata_password`、`ha_binding_json`、`ttlock_lock_id`、`coin_key`、`coin_after_swipe`、`mahjong_config_json`），并带 `device_commands`、`device_states`、`machine_connections` 三张表；导入时按迁移 0037 的同一规则转换：连接列变成能力，命令变成操作及其请求／结果事件（未完成的保持未完成，计费结果不变），电源状态变成观测值，`machine_connections` 丢弃。`account_links` 表包含账号关联资料。玩家在店铺的卡片（`player_cards`，用平台密钥加密）和占用记录不导出，`aime` 类型的旧卡片身份也不再导出；恢复后玩家再次刷卡时卡片重新绑定，见 [卡片、占用与查人](occupancy.md)。导入归属当前经鉴权的目标店铺，不接受文件指定任意店铺、表或列。
 
 事件时间、UTC 规则、JSON 时间轴和金额保持存储原值。货币使用整数分；数量和百分比保持原值。历史计费版本与发布时区不再次转换。下载附件及分页中的 `payload_json`／`headerJson` 不进行展示时区转换。
 
@@ -110,9 +124,9 @@ prism-neo 转换出的文件头带 `"partial": true`、不带 `shopProfile`：�
 - `DELETE .../data/imports/:jobId`：删除未完成的暂存任务，不能撤销已完成导入。
 - `GET .../data/export?scope=business|configuration`：v2 原始 JSON 附件，适合常规直接下载；超大导出请使用分页任务，以避免单请求的 Worker 子请求预算。
 
-旧版 `GET .../data/export?version=1`、`POST .../data/import/preview` 与 `POST .../data/import/apply` 保留兼容，仍有旧的 10 MiB／128 KiB 限制；旧整文件导入仍只允许空店铺；新版后台不使用这些整文件接口，v1 文件也走支持覆盖的分片任务。
+旧版单文件接口（`GET .../data/export?version=1`、`POST .../data/import/preview`、`POST .../data/import/apply`）已删除：v1 格式装不下事件日志，网页后台也不使用它们。v1 格式的文件仍通过分片任务导入。
 
-验证覆盖纯前台注册／入场／收款后的备份、独立 D1 与不同密钥恢复、设备 ID 冲突和关联更新、超过 10 MiB 的文件与大于 128 KiB 的单行、锁店只读分页一致性及月度额度、账号关联、完整分片校验、幂等重试、失败回滚、非空店铺覆盖、同数量并发变更、跨店隔离、仅配置保护历史、权限和 v1 兼容。
+验证覆盖纯前台注册／入场／收款后的备份、独立 D1 与不同密钥恢复、设备 ID 冲突和关联更新、超过 10 MiB 的文件与大于 128 KiB 的单行、锁店只读分页一致性及月度额度、账号关联、完整分片校验、幂等重试、失败回滚、非空店铺覆盖、同数量并发变更、跨店隔离、仅配置保护历史、权限和旧版本文件兼容。
 
 ## 月度额度与管理员授权
 

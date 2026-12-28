@@ -14,19 +14,15 @@ import type {
   StaffAssetService,
   StaffRedeemService,
   StaffPricingService,
-  StaffBusinessItemService,
-  BusinessItemOrderService,
   createSettingsService,
   createSetupService,
-  StaffApiTokenService,
-  StaffUserService,
   DeviceActionService,
   PlayerAuthService,
   StaffReportService,
   SettlePlayerCheckoutResult,
   PricingSessionOrchestrator,
 } from "@prism/application";
-import type { LiveBillingSnapshot } from "@prism/core";
+import type { LiveBillingSnapshot, ShopPermission } from "@prism/core";
 import type { SqlRepositories } from "@prism/storage-sql";
 
 export type SettingsService = ReturnType<typeof createSettingsService>;
@@ -43,7 +39,9 @@ export type AuthUser = {
 export type StaffPrincipal = {
   role: "staff";
   staffId: string;
-  staffRole: "owner" | "manager" | "viewer";
+  staffRole: "owner" | "manager" | "viewer" | "none";
+  isOwner: boolean;
+  permissions: ReadonlySet<ShopPermission>;
 };
 
 export type TenantShop = {
@@ -62,6 +60,8 @@ export type TenantShop = {
   bot_contact: string;
   time_zone: string;
   hero_url: string | null;
+  privacy_mode_enabled?: number;
+  binding_policy_json?: string | null;
 };
 
 export type PrismAppDependencies = {
@@ -94,11 +94,7 @@ export type PrismAppDependencies = {
   staffRedeemCommands: StaffRedeemService;
   staffRedeemQueries?: StaffRedeemQueries;
   staffPricingCommands: StaffPricingService;
-  staffBusinessItemCommands: StaffBusinessItemService;
-  businessItemOrderCommands: BusinessItemOrderService;
   staffSettingsCommands: SettingsService;
-  staffApiTokenCommands: StaffApiTokenService;
-  staffUserCommands: StaffUserService;
   deviceActions: DeviceActionService;
   setupCommands: SetupService;
   playerAuthCommands: PlayerAuthService;
@@ -115,8 +111,6 @@ export type Env = {
 
   APP_ORIGIN: string;
   SESSION_SECRET?: string;
-  // SHA-256 hex of the one-time installation secret; required by setup/install.
-  PRISM_BOOTSTRAP_TOKEN_HASH?: string;
   URL_ENCRYPTION_KEY?: string;
   MUNET_CLIENT_ID?: string;
   MUNET_CLIENT_SECRET?: string;
@@ -136,6 +130,8 @@ export type Env = {
   PRISM_WORKER_NAME?: string;
   ASSETS?: Fetcher;
   PRISM_SQLITE_PATH?: string;
+  LAUNCHER_UPDATE_REPO?: string;
+  LAUNCHER_UPDATE_MIRROR_PREFIX?: string;
 };
 
 export type Variables = {

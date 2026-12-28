@@ -17,10 +17,10 @@
       "path": "./packages/adapter-d1"
     },
     {
-      "path": "./packages/server"
+      "path": "./packages/page-protocol"
     },
     {
-      "path": "./packages/migration"
+      "path": "./packages/server"
     },
     {
       "path": "./packages/prism-web"

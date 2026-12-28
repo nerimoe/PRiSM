@@ -150,18 +150,16 @@ export async function startShopExport(
 async function getExport(c: C, cancel = false) {
   const user = requireUser(c),
     code = c.req.param("shopCode")!;
-  // Match staffPrincipal's owner rules without fetching billing/settings or doing three serial permission reads.
+  // Check shop ownership directly against shop_members (plus platform admin).
   const [permission, jobs] = await (c.env.DB as LegacyD1Database).batch<
     ExportJob & { allowed: number }
   >([
     (c.env.DB as LegacyD1Database).prepare(
       `SELECT s.id,
-      (m.user_id IS NOT NULL OR ?='admin') AND
-      CASE WHEN f.status='active' THEN f.role='owner' ELSE (m.role='owner' OR ?='admin') END AS allowed
+      (m.role='owner' OR ?='admin') AS allowed
       FROM shops s LEFT JOIN shop_members m ON m.shop_id=s.id AND m.user_id=?
-      LEFT JOIN shop_staff_accounts a ON a.shop_id=s.id AND a.user_id=?
-      LEFT JOIN staff_users f ON f.shop_id=a.shop_id AND f.id=a.staff_id WHERE s.public_id=?`,
-    ).bind(user.role, user.role, user.id, user.id, code),
+      WHERE s.public_id=?`,
+    ).bind(user.role, user.id, code),
     (c.env.DB as LegacyD1Database).prepare(
       `SELECT * FROM shop_data_exports WHERE id=?
       AND shop_id=(SELECT id FROM shops WHERE public_id=?)${cancel ? "" : " AND user_id=?"}`,
@@ -178,12 +176,11 @@ async function getExport(c: C, cancel = false) {
 }
 // Each UNION branch uses its existing (shop_id, account ID) index. Page only the selected IDs before constructing JSON.
 const accountIdsSql = `WITH related AS (
- SELECT user_id FROM shop_player_accounts WHERE shop_id=? UNION SELECT user_id FROM shop_staff_accounts WHERE shop_id=?
+ SELECT user_id FROM shop_staff_accounts WHERE shop_id=?
  UNION SELECT user_id FROM shop_members WHERE shop_id=? UNION SELECT subject FROM player_identities WHERE shop_id=? AND provider='web-account'
  UNION SELECT source_user_id FROM shop_imported_accounts WHERE shop_id=? AND matched_user_id IS NULL
 )`;
 const accountSources = [
-  ["shop_player_accounts", "user_id", ""],
   ["shop_staff_accounts", "user_id", ""],
   ["shop_members", "user_id", ""],
   ["player_identities", "subject", " AND provider='web-account'"],
@@ -197,27 +194,28 @@ const accountSql = `WITH related AS (${accountSources
   .join(" UNION ")}), selected AS (
  SELECT user_id FROM related ORDER BY user_id LIMIT ?
 ), links AS (
- SELECT r.user_id AS source_user_id,COALESCE(a.player_id,h.player_id,w.player_id) AS player_id,
+ SELECT r.user_id AS source_user_id,COALESCE(w.player_id,h.player_id) AS player_id,
  COALESCE(f.staff_id,h.staff_id) AS staff_id,COALESCE(m.role,h.member_role) AS member_role,
- COALESCE(a.verified_at,h.verified_at,w.created_at) AS verified_at,
- CASE WHEN u.id IS NOT NULL AND (a.user_id IS NOT NULL OR f.user_id IS NOT NULL OR m.user_id IS NOT NULL OR w.subject IS NOT NULL)
+ COALESCE(w.created_at,h.verified_at) AS verified_at,
+ CASE WHEN u.id IS NOT NULL AND (f.user_id IS NOT NULL OR m.user_id IS NOT NULL OR w.subject IS NOT NULL)
  THEN (SELECT json_group_array(json_object('provider',i.provider,'subject',i.provider_subject)) FROM auth_identities i WHERE i.user_id=u.id)||''
  ELSE COALESCE(h.identities_json,'[]') END AS identities_json,
- COALESCE(NULLIF((SELECT json_group_array(json_object('provider',b.provider,'subject',b.subject,'verified_at',b.verified_at))
- FROM shop_platform_bindings b WHERE b.shop_id=? AND b.user_id=u.id)||'','[]'),h.platform_bindings_json,'[]') AS platform_bindings_json
+ COALESCE(NULLIF((SELECT json_group_array(json_object('provider',pi.provider,'subject',pi.subject,'verified_at',pi.created_at))
+ FROM player_identities pi WHERE pi.shop_id=? AND u.id IS NOT NULL AND pi.player_id=w.player_id
+ AND pi.provider NOT IN ('web-account','aime'))||'','[]'),h.platform_bindings_json,'[]') AS platform_bindings_json
  FROM selected r LEFT JOIN users u ON u.id=r.user_id
- LEFT JOIN shop_player_accounts a ON a.user_id=r.user_id AND a.shop_id=? LEFT JOIN shop_staff_accounts f ON f.user_id=r.user_id AND f.shop_id=?
+ LEFT JOIN shop_staff_accounts f ON f.user_id=r.user_id AND f.shop_id=?
  LEFT JOIN shop_members m ON m.user_id=r.user_id AND m.shop_id=? LEFT JOIN player_identities w ON w.subject=r.user_id AND w.provider='web-account' AND w.shop_id=?
  LEFT JOIN shop_imported_accounts h ON h.source_user_id=r.user_id AND h.shop_id=? AND h.matched_user_id IS NULL
 )`;
-const accountBindings = (shopId: string) => Array(5).fill(shopId) as string[];
+const accountBindings = (shopId: string) => Array(4).fill(shopId) as string[];
 const validJobSql =
   "SELECT 1 AS valid FROM shop_data_exports WHERE id=? AND status='active' AND expires_at>? AND cursor=?";
 async function metadata(c: C, shop: BillingShop, job: ExportJob) {
   const tables = currentTablesFor(job.scope);
   const result = await (c.env.DB as LegacyD1Database).batch<Record<string, string | number>>([
     (c.env.DB as LegacyD1Database).prepare(
-      `SELECT json_object('format','prism-shop-data','version',6,'scope',?,'exportedAt',?,
+      `SELECT json_object('format','prism-shop-data','version',14,'scope',?,'exportedAt',?,
       'source',json_object('publicId',s.public_id,'name',s.name,'timeZone',?,'origin',?,'location',json_object('latitude',s.latitude,'longitude',s.longitude,'radiusMeters',s.radius_meters)),
       'storage',json_object('timeZone','UTC','money','minor-units'),
       'shopProfile',json_object('name',s.name,'latitude',s.latitude,'longitude',s.longitude,'radiusMeters',s.radius_meters,'heroData',s.hero_data),
@@ -229,7 +227,8 @@ async function metadata(c: C, shop: BillingShop, job: ExportJob) {
       'botContact',COALESCE(b.bot_contact,''),
       'cashierEnabled',json(CASE WHEN COALESCE((SELECT json_extract(value_json,'$.enabled') FROM app_settings WHERE shop_id=s.id AND key='cashier.settings'),0) THEN 'true' ELSE 'false' END),
       'coinCooldownMs',COALESCE((SELECT json_extract(value_json,'$.coinCooldownMs') FROM app_settings WHERE shop_id=s.id AND key='venue.operations'),60000),
-      'defaultPresentId',(SELECT json_extract(value_json,'$.defaultPresentId') FROM app_settings WHERE shop_id=s.id AND key='player.registration'))) AS header_json
+      'defaultPresentId',(SELECT json_extract(value_json,'$.defaultPresentId') FROM app_settings WHERE shop_id=s.id AND key='player.registration'),
+      'privacyModeEnabled',json(CASE WHEN COALESCE((SELECT json_extract(value_json,'$.enabled') FROM app_settings WHERE shop_id=s.id AND key='player.privacy'),0) THEN 'true' ELSE 'false' END))) AS header_json
       FROM shops s LEFT JOIN shop_billing_settings b ON b.shop_id=s.id WHERE s.id=?`,
     ).bind(
       job.scope,
@@ -387,7 +386,7 @@ async function readPage(c: C, job: ExportJob, after: number) {
               limit,
             ]),
             limit,
-            ...Array(6).fill(job.shop_id),
+            ...Array(5).fill(job.shop_id),
             remainingBytes,
           )
         : (c.env.DB as LegacyD1Database).prepare(sql).bind(
@@ -418,7 +417,7 @@ async function readPage(c: C, job: ExportJob, after: number) {
       let payload = String(raw.payload_json);
       // Secrets travel in the clear inside the file and are re-encrypted with
       // the destination's key on import.
-      if (table === "device_capabilities") {
+      if (table === "device_capabilities" || table === "shop_bots") {
         const value = JSON.parse(payload) as Record<string, unknown>;
         const secrets = JSON.parse(String(value.secret_json)) as Record<string, unknown>;
         for (const [name, sealed] of Object.entries(secrets))
@@ -573,8 +572,7 @@ export function registerShopExportRoutes(app: Hono<AppBindings>) {
   }
   app.delete(base + "/exports/:jobId", cancelExport);
   app.post(base + "/exports/:jobId/cancel", cancelExport);
-  app.get(base + "/export", async (c, next) => {
-    if (c.req.query("version") === "1") return next();
+  app.get(base + "/export", async (c) => {
     const shop = await owner(c),
       parsed = z
         .enum(["business", "configuration"])

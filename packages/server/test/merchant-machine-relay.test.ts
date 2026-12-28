@@ -35,7 +35,9 @@ class SqliteD1 implements D1DatabaseLike {
   }
 }
 
-function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" } = {}) {
+function fixture(options: { relay?: "online" } = {}) {
+  /** How often a relay was asked how its node is doing. */
+  const relayAsks = { count: 0 };
   const sqlite = new Database(":memory:");
   sqlite.exec(`
     CREATE TABLE shops(
@@ -53,9 +55,9 @@ function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" }
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       resource_group_id TEXT,pricing_config_override_id TEXT,capacity INTEGER NOT NULL DEFAULT 0,occupancy_minutes INTEGER NOT NULL DEFAULT 15,PRIMARY KEY(shop_id, id)
     );
-    CREATE TABLE shop_members(shop_id TEXT, user_id TEXT, role TEXT);
-    CREATE TABLE shop_staff_accounts(shop_id TEXT, staff_id TEXT, user_id TEXT);
-    CREATE TABLE staff_users(shop_id TEXT, id TEXT, role TEXT, status TEXT);
+    CREATE TABLE shop_members(shop_id TEXT, user_id TEXT, role TEXT, permissions_json TEXT NOT NULL DEFAULT '[]');
+    CREATE TABLE shop_staff_accounts(shop_id TEXT, staff_id TEXT, user_id TEXT, PRIMARY KEY(shop_id, user_id));
+    CREATE TABLE staff_users(shop_id TEXT, id TEXT, username TEXT, display_name TEXT, password_hash TEXT, password_salt TEXT, role TEXT, status TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(shop_id, id));
     CREATE TABLE app_settings(shop_id TEXT, key TEXT, value_json TEXT, updated_at TEXT, PRIMARY KEY(shop_id,key));
     CREATE TABLE shop_billing_settings(
       shop_id TEXT PRIMARY KEY, billing_enabled INTEGER, auto_register INTEGER,
@@ -76,14 +78,18 @@ function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" }
     ...(options.relay
       ? {
           MACHINE_RELAY: {
+            // The listing reads what relays stored (`node_presence`); it asks none of them.
             getByName: () => ({
               async getCapabilities() {
-                if (options.relay === "throwing") throw new Error("durable object unreachable");
-                return {
-                  online: options.relay !== "offline",
-                  e2ee: options.relay === "e2ee",
-                  agents: [],
-                };
+                relayAsks.count++;
+                throw new Error("the listing must not ask a relay");
+              },
+              async nodeStatus() {
+                relayAsks.count++;
+                throw new Error("the listing must not ask a relay");
+              },
+              async pushConfig() {
+                return { delivered: false };
               },
             }),
           },
@@ -96,7 +102,17 @@ function fixture(options: { relay?: "online" | "offline" | "e2ee" | "throwing" }
     await next();
   });
   app.route("/api/v1/merchant", merchantResourceRouter);
-  return { app, env, sqlite };
+  return { app, env, sqlite, relayAsks };
+}
+
+/** What the IO's relay stored of its connection, as `MachineRelay` writes it. */
+function storePresence(sqlite: Database, presence: { online: boolean; e2ee?: boolean }) {
+  const node = sqlite.query<{ channel: string }, []>("SELECT channel FROM shop_nodes WHERE shop_id='shop-1' AND kind='hinata_io'").get();
+  if (!node) throw new Error("the machine has no IO node");
+  sqlite.run(
+    "INSERT OR REPLACE INTO node_presence(channel,shop_id,online,e2ee,updated_at) VALUES (?,'shop-1',?,?,'2026-01-01T00:00:00.000Z')",
+    [node.channel, presence.online ? 1 : 0, presence.e2ee ? 1 : 0],
+  );
 }
 
 async function create(app: Hono<AppBindings>, env: Env, body: Record<string, unknown>) {
@@ -113,7 +129,12 @@ async function create(app: Hono<AppBindings>, env: Env, body: Record<string, unk
 
 function io(sqlite: Database) {
   return sqlite.query<{ credential_hash: string | null; channel: string | null; config_json: string; secret_json: string }, []>(
-    "SELECT credential_hash, json_extract(config_json,'$.channel') AS channel, config_json, secret_json FROM device_capabilities WHERE capability='hinata_io'",
+    `SELECT COALESCE(n.credential_hash, c.credential_hash) AS credential_hash,
+            COALESCE(n.channel, json_extract(c.config_json,'$.channel')) AS channel,
+            c.config_json, c.secret_json
+     FROM device_capabilities c
+     LEFT JOIN shop_nodes n ON n.shop_id = c.shop_id AND n.id = json_extract(c.config_json,'$.nodeId')
+     WHERE c.capability='hinata_io'`,
   ).get()!;
 }
 
@@ -250,46 +271,56 @@ describe("embedded relay machine configuration", () => {
       }),
       env,
     );
-    // With no relay URL either, the machine no longer has a HINATA IO at all.
+    // With no relay URL either, the machine no longer has a HINATA IO or shop_nodes credential.
     expect(sqlite.query("SELECT 1 FROM device_capabilities WHERE capability='hinata_io'").get()).toBeNull();
+    expect(sqlite.query("SELECT 1 FROM shop_nodes WHERE kind='hinata_io'").get()).toBeNull();
   });
 });
 
 describe("embedded relay connection status", () => {
-  async function listStatus(fixtureOptions: Parameters<typeof fixture>[0]) {
-    const { app, env } = fixture(fixtureOptions);
+  async function listStatus(
+    fixtureOptions: Parameters<typeof fixture>[0],
+    presence?: { online: boolean; e2ee?: boolean },
+  ) {
+    const { app, env, sqlite, relayAsks } = fixture(fixtureOptions);
     await create(app, env, { relayConnection: "embedded" });
+    if (presence) storePresence(sqlite, presence);
+    relayAsks.count = 0;
     const listed = await app.fetch(
       new Request("https://prism.test/api/v1/merchant/machines?shopId=shop-1"),
       env,
     );
-    return ((await listed.json()) as any).machines[0];
+    return { machine: ((await listed.json()) as any).machines[0], relayAsks: relayAsks.count };
   }
 
   it("reports a connected IO as online", async () => {
-    expect((await listStatus({ relay: "online" })).relayOnline).toBe(true);
+    expect((await listStatus({ relay: "online" }, { online: true })).machine.relayOnline).toBe(true);
   });
 
   it("reports a disconnected IO as offline", async () => {
-    // A machine with a valid token whose IO is not connected is genuinely
-    // offline, which is different from "we could not ask".
-    expect((await listStatus({ relay: "offline" })).relayOnline).toBe(false);
+    expect((await listStatus({ relay: "online" }, { online: false })).machine.relayOnline).toBe(false);
   });
 
-  it("reports unknown, not offline, when the relay cannot be reached", async () => {
-    // Blanking the board or claiming offline would both mislead the store.
-    const machine = await listStatus({ relay: "throwing" });
-    expect(machine.relayOnline).toBeNull();
+  it("reports an IO that never connected as offline", async () => {
+    // No relay has written about it: nothing ever connected.
+    expect((await listStatus({ relay: "online" })).machine.relayOnline).toBe(false);
+  });
+
+  it("lists the shop without asking any relay", async () => {
+    // A board that lists the shop must not wake one object per node.
+    const listed = await listStatus({ relay: "online" }, { online: true });
+    expect(listed.machine.relayOnline).toBe(true);
+    expect(listed.relayAsks).toBe(0);
   });
 
   it("reports unknown when no relay binding is configured", async () => {
-    expect((await listStatus({})).relayOnline).toBeNull();
+    expect((await listStatus({})).machine.relayOnline).toBeNull();
   });
 
   it("surfaces that the IO is still encrypting", async () => {
     // Embedded mode cannot read E2EE payloads, so the editor must be able to
     // tell the store to clear remotePassword.
-    expect((await listStatus({ relay: "e2ee" })).relayE2ee).toBe(true);
+    expect((await listStatus({ relay: "online" }, { online: true, e2ee: true })).machine.relayE2ee).toBe(true);
   });
 
   it("leaves an external machine without a direct connection status", async () => {
@@ -297,5 +328,50 @@ describe("embedded relay connection status", () => {
     const created = await create(app, env, {});
     expect(created.body.machine.relayOnline).toBeNull();
     expect(created.body.machine.relayE2ee).toBeNull();
+  });
+});
+
+describe("a launcher's maintenance in the shop's list", () => {
+  /** A machine with a launcher, and what its relay stored of it. */
+  async function listed(maintenance?: boolean) {
+    const { app, env, sqlite, relayAsks } = fixture({ relay: "online" });
+    const id = (await create(app, env, {})).body.machine.id as string;
+    sqlite.run(
+      `INSERT INTO shop_nodes(shop_id,id,kind,name,enabled,channel,credential_hash,config_json,created_at,updated_at)
+       VALUES ('shop-1','ln-1','launcher','Launcher',1,'ln_chan',NULL,'{}','2026-01-01','2026-01-01')`,
+    );
+    sqlite.run(
+      `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,credential_hash,created_at,updated_at)
+       VALUES ('shop-1',?,'host',?,'{}',NULL,'2026-01-01','2026-01-01')`,
+      [id, JSON.stringify({ nodeId: "ln-1", defaultProgram: null, programs: [] })],
+    );
+    sqlite.run("INSERT INTO node_presence(channel,shop_id,online,e2ee,program,updated_at) VALUES ('ln_chan','shop-1',1,0,'music','2026-01-01')");
+    if (maintenance !== undefined) sqlite.run(
+      `INSERT INTO device_state(shop_id,device_id,capability,key,value_json,authority,changed_at)
+       VALUES ('shop-1',?,'host','maintenance',?,'observed','2026-01-01')`,
+      [id, JSON.stringify(maintenance)],
+    );
+    // Another machine of the shop, with no launcher.
+    await create(app, env, { name: "Plain" });
+    relayAsks.count = 0;
+    const response = await app.fetch(new Request("https://prism.test/api/v1/merchant/machines?shopId=shop-1"), env);
+    const machines = ((await response.json()) as any).machines as any[];
+    return { machine: machines.find((one) => one.id === id), plain: machines.find((one) => one.id !== id), relayAsks: relayAsks.count };
+  }
+
+  it("says a launcher in maintenance is, without asking it", async () => {
+    // The page shows its banner from this: it used to ask the machine for its task list to learn it.
+    const now = await listed(true);
+    expect(now.machine).toMatchObject({ hostOnline: true, hostProgram: "music", hostMaintenance: true });
+    expect(now.relayAsks).toBe(0);
+  });
+
+  it("says a launcher that left maintenance, or never said, is not in it", async () => {
+    expect((await listed(false)).machine.hostMaintenance).toBe(false);
+    expect((await listed()).machine.hostMaintenance).toBe(false);
+  });
+
+  it("says nothing of a machine with no launcher", async () => {
+    expect((await listed(true)).plain.hostMaintenance).toBeNull();
   });
 });

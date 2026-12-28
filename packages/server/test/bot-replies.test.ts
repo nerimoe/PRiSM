@@ -4,8 +4,10 @@ import {
   deviceActionMessage,
   deviceStatesMessage,
   errorReply,
+  receiptMarkdown,
   receiptMessage,
   settledAsPreview,
+  walletAdjustedMessage,
   walletMessage,
 } from "../src/resources/bot-replies.js";
 
@@ -47,6 +49,35 @@ describe("what a bot says for a bill", () => {
       .toBe("✅ 退场成功 · 结算账单\n玩家：Tester（onebot:123456）\n⏰ 游玩时间：15:28–20:42（UTC+08:00）\n\n🎵 音乐游戏\n游玩时段：15:28-20:42\n游玩时长：5小时14分钟｜计价：66猫粮\n\n🀄️ 麻将\n游玩时段：19:25-20:19\n游玩时长：54分钟｜计价：3猫粮\n\n封顶：\n- 07-10 日间：81 → 42猫粮（上限69，已计27）\n- 07-11 夜间：30 → 25猫粮（上限79，已计54）\n\n计费总价：67猫粮\n扣款后余额：185猫粮");
   });
 
+  it("lays a bill out as Markdown without a heading, for a card that titles itself", () => {
+    const bill = {
+      settlementPreview: { playerId: "player-1", subtotal: 64, total: 48 },
+      sessionPreviews: [{ label: "标准区间", startedAt: "2026-12-26T07:21:00.000Z", endedAt: "2026-12-26T14:57:00.000Z", status: "closed", total: 64, adjustments: [] }],
+      checkoutAdjustments: [],
+      pricingCapAdjustments: [{ id: "time-cap:day", amount: -16 }],
+      globalCapWindows: [{ ruleLabel: "日间", windowStartedAt: "2026-12-26T02:00:00.000Z", currentAmount: 56, amountApplied: 40, priceCap: 40, paidBefore: 0 }],
+      wallet: { balanceBefore: 50, balanceAfter: 2 },
+    };
+    const options = { preview: false, currency: "月饼", who: { player: who.player }, timeZone: "Asia/Shanghai" };
+    const body = [
+      "玩家：Tester",
+      // What was paid leads, beside the price before the cap; one session's hours are said once, in its own line.
+      "本次实付：**`48 月饼`**（原价 `64 月饼`）",
+      "",
+      "**计费明细**",
+      "- **标准区间** · `15:21–22:57`（7小时36分钟）· **`64 月饼`**",
+      "",
+      "**封顶优惠**",
+      "- 12-26 日间：`56` → **`40 月饼`**（上限 40）",
+      "",
+      "**余额变动**",
+      "- 扣款前余额：`50 月饼`",
+      "- 扣款后余额：**`2 月饼`**",
+    ].join("\n");
+    expect(text(receiptMarkdown(bill, options))).toBe(body);
+    expect(text(receiptMarkdown(bill, { ...options, title: "退场成功" }))).toBe(`### ✅ 退场成功\n${body}`);
+  });
+
   it("says when nothing was charged", () => {
     const view = { settlementPreview: { subtotal: 0, total: 0 }, sessionPreviews: [], checkoutAdjustments: [], wallet: { balanceBefore: 10, balanceAfter: 10 } };
     expect(text(receiptMessage(view, { title: "【结算账单】", preview: true, currency: "猫粮", who, timeZone: "UTC" })))
@@ -58,6 +89,13 @@ describe("what a bot says for the rest", () => {
   it("sums a wallet", () => {
     expect(text(walletMessage([{ assetCode: "paid", quantity: 3 }, { assetCode: "free", quantity: 2 }], "猫粮")))
       .toBe("💰 --- 钱包余额 ---\n可用: 5 猫粮 (共 5)\n  - 付费: 3\n  - 免费: 2");
+  });
+
+  it("words wallet adjustments for free, paid, both, and deduction", () => {
+    expect(text(walletAdjustedMessage(who, { free: 10 }, "猫粮"))).toBe("✅ 已为用户 Tester（onebot:123456）增加 免费 10 猫粮");
+    expect(text(walletAdjustedMessage(who, { paid: 20 }, "猫粮"))).toBe("✅ 已为用户 Tester（onebot:123456）增加 付费 20 猫粮");
+    expect(text(walletAdjustedMessage(who, { free: 10, paid: 20 }, "猫粮"))).toBe("✅ 已为用户 Tester（onebot:123456）增加 免费 10 猫粮、付费 20 猫粮");
+    expect(text(walletAdjustedMessage(who, -5, "猫粮"))).toBe("✅ 已为用户 Tester（onebot:123456）扣除 5 猫粮");
   });
 
   it("says a device action was done, or why not", () => {
@@ -88,10 +126,18 @@ describe("what a bot says for the rest", () => {
       text(errorReply(command, args, { code, message, status: 409 }, "https://prism.test/t/shop"));
     expect(refused("scan", ["mai"], "SCAN_IDENTITY_NOT_BOUND_TO_PLAYER")).toBe("刷卡失败，玩家未绑定 Aime 卡");
     expect(refused("off", ["mai"], "DEVICE_NOT_FOUND")).toBe("关闭失败，没有这个设备");
-    expect(refused("上桌", ["a"], "MAHJONG_TABLE_FULL")).toBe("「a」已满桌，请等待本局结束后再上桌。");
-    expect(refused("logout", [], "INSUFFICIENT_BALANCE")).toBe("余额不足，暂时不能结账。请先充值，或由店员在后台改价后再结账。");
+    expect(refused("上桌", ["a"], "TABLE_FULL")).toBe("「a」已满桌，请等待本局结束后再上桌。");
+    expect(refused("logout", [], "INSUFFICIENT_BALANCE")).toBe("余额不足，暂时不能结账。请先充值或联系店员。");
     expect(refused("wallet", [], "SOMETHING_INTERNAL", "stack trace")).toBe("操作失败，请稍后再试。");
     expect(refused("bind", ["X"], "BINDING_CODE_EXPIRED", "验证码已失效，请重新生成")).toBe("验证码已失效，请重新生成");
     expect(refused("login", [], "LOCATION_REQUIRED")).toBe("请在网页完成到店校验：https://prism.test/t/shop");
+    expect(refused("login", [], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("未找到您的玩家身份，请先注册或绑定账号。");
+    expect(refused("上桌", ["a"], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("未找到您的玩家身份，请先注册或绑定账号。");
+    expect(refused("lock", [], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("🔑 开门失败，账号尚未绑定，请先前往店铺网页绑定");
+    expect(refused("on", ["m"], "PLAYER_IDENTITY_NOT_FOUND", "Player identity was not found."))
+      .toBe("启动失败，账号尚未绑定，请先前往店铺网页绑定");
   });
 });

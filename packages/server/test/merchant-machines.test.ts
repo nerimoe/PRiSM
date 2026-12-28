@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { Hono } from "hono";
 import type { D1BoundStatementLike, D1DatabaseLike, SqlValue } from "@prism/adapter-d1";
 import type { AppBindings, Env } from "../src/bindings.js";
-import { deviceEventSchema } from "@prism/storage-sql";
+import { deviceEventSchema, pricingChangeSchema } from "@prism/storage-sql";
 import { merchantResourceRouter } from "../src/routes/platform/merchant-resources.js";
 import { responseTimeMiddleware } from "../src/middleware/response-time.js";
 
@@ -53,9 +53,19 @@ function fixture() {
     CREATE TABLE machine_login_events(id TEXT,machine_id TEXT);
     CREATE TABLE player_operations(id TEXT,device_id TEXT);
     CREATE TABLE machine_tickets(machine_id TEXT,token_hash TEXT);
-    CREATE TABLE mahjong_seats(shop_id TEXT,machine_id TEXT,player_id TEXT,session_id TEXT,entry_session_id TEXT);
+    CREATE TABLE resource_shop_stock(shop_id TEXT,resource_id TEXT,product_id TEXT,quantity INTEGER);
+    CREATE TABLE resource_shop_receipts(shop_id TEXT,resource_id TEXT,user_id TEXT,receipt_json TEXT,expires_at TEXT);
+    CREATE TABLE table_seats(shop_id TEXT,machine_id TEXT,player_id TEXT,session_id TEXT,entry_session_id TEXT);
     CREATE TABLE sessions(shop_id TEXT,id TEXT,status TEXT);
+    CREATE TABLE pricing_configs(shop_id TEXT,id TEXT,kind TEXT,name TEXT,enabled INTEGER,status TEXT,provider_json TEXT,created_at TEXT,updated_at TEXT);
+    CREATE TABLE resource_groups(shop_id TEXT,id TEXT,name TEXT,default_pricing_config_id TEXT);
+    CREATE TABLE pricing_releases(shop_id TEXT,id TEXT,created_at TEXT);
+    CREATE TABLE pricing_release_heads(shop_id TEXT PRIMARY KEY,release_id TEXT);
+    CREATE TABLE shop_members(shop_id TEXT,user_id TEXT,role TEXT,permissions_json TEXT NOT NULL DEFAULT '[]');
+    CREATE TABLE staff_users(shop_id TEXT, id TEXT, username TEXT, display_name TEXT, password_hash TEXT, password_salt TEXT, role TEXT, status TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(shop_id, id));
+    CREATE TABLE shop_staff_accounts(shop_id TEXT,user_id TEXT,staff_id TEXT, PRIMARY KEY(shop_id, user_id));
   `);
+  for(const statement of pricingChangeSchema)sqlite.run(statement);
   sqlite.run("CREATE TABLE players(shop_id TEXT NOT NULL,id TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',PRIMARY KEY(shop_id,id))");
   for(const statement of deviceEventSchema)sqlite.run(statement);
   sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters) VALUES ('shop-1','shop-code','Test Shop',0,0,80)");
@@ -76,7 +86,7 @@ describe("pre-fork merchant machine lifecycle",()=>{
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name) VALUES ('shop-1','cab','cab','Cabinet')");
     const payload = { coins: 2, previousCredit: 4, credit: 6 };
     for (const id of ["a", "b", "c"]) {
-      sqlite.run(`INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at)
+      sqlite.run(`INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at)
         VALUES ('shop-1',?,'cab','hinata_io','signal','cabinet.coin','device',?,'2026-10-29T16:08:00.000Z')`, [id, JSON.stringify(payload)]);
     }
     const get = async (query: string) => (await (await app.fetch(new Request(
@@ -97,7 +107,7 @@ describe("pre-fork merchant machine lifecycle",()=>{
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name) VALUES ('shop-1','cab','cab','Cabinet'),('shop-1','bot','bot','前台 Bot')");
     const insert = (id: string, device: string, kind: string, name: string, via: string | null, viaResource: string | null, at: string) =>
       sqlite.run(
-        `INSERT INTO device_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at,via,via_resource_id)
+        `INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,operation_id,origin,payload_json,occurred_at,via,via_resource_id)
          VALUES ('shop-1',?,?,'hinata_io',?,?,?,'platform','{}',?,?,?)`,
         [id, device, kind, name, kind === "signal" ? null : "op-1", at, via, viaResource],
       );
@@ -144,13 +154,13 @@ describe("pre-fork merchant machine lifecycle",()=>{
       ["UTC", "2026-10-29T16:08:00.000Z", "2026-10-29T16:08:00.000Z"],
     ] as const) {
       sqlite.run("INSERT OR REPLACE INTO app_settings(shop_id,key,value_json) VALUES ('shop-1','store.profile',?)", [JSON.stringify({ timeZone: zone })]);
-      sqlite.run(`INSERT OR REPLACE INTO device_events(shop_id,id,device_id,capability,kind,name,origin,occurred_at)
+      sqlite.run(`INSERT OR REPLACE INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,occurred_at)
         VALUES ('shop-1','event','cab','power','request','power.off','platform',?)`, [at]);
       const response = await api.fetch(new Request("https://prism.test/api/v1/merchant/machines/cab/events"), env);
       expect(response.status).toBe(200);
       const body = await response.json() as { data: { events: { at: string }[] } };
       expect(body.data.events[0]!.at).toBe(expected);
-      expect(sqlite.query("SELECT occurred_at FROM device_events WHERE id='event'").get()).toEqual({ occurred_at: at });
+      expect(sqlite.query("SELECT occurred_at FROM shop_events WHERE id='event'").get()).toEqual({ occurred_at: at });
     }
     sqlite.close();
   });
@@ -175,9 +185,15 @@ describe("pre-fork merchant machine lifecycle",()=>{
     const updated=await patched.json() as {machine:{name:string;aliases:string[]}};
     expect(updated.machine.name).toBe("Renamed Cabinet");
     expect(updated.machine.aliases).toEqual(["arcade","cabinet"]);
+    // A visit started there changed something and outlives it; a report of the device does not.
+    sqlite.run(`INSERT INTO shop_events(shop_id,id,device_id,capability,kind,name,origin,payload_json,occurred_at,effects_json)
+      VALUES ('shop-1','visit',?,'shop','signal','session.started','platform','{"sessionId":"s1"}','2026-01-01','[{"kind":"visit"}]'),
+             ('shop-1','report',?,'power','signal','power.report','device','{}','2026-01-01',NULL)`,[first.machine.id,first.machine.id]);
     const removed=await app.fetch(new Request(`https://prism.test/api/v1/merchant/machines/${first.machine.id}`,{method:"DELETE"}),env);
     expect(removed.status).toBe(200);
     expect(sqlite.query("SELECT id FROM machines WHERE id=?").get(first.machine.id)).toBeNull();
+    expect(sqlite.query("SELECT id,device_id,json_extract(payload_json,'$.resourceName') AS name FROM shop_events WHERE id IN ('visit','report')").all())
+      .toEqual([{id:"visit",device_id:null,name:"Renamed Cabinet"}]);
   });
   it("binds capabilities and keeps them through an edit that does not mention them",async()=>{
     const {app,env,sqlite}=fixture();
@@ -198,7 +214,7 @@ describe("pre-fork merchant machine lifecycle",()=>{
       homeAssistant:{url:"https://ha.example",entityId:"switch.cabinet"},ttlockLockId:77,relayConnection:"external",
     });
     const rows=()=>sqlite.query("SELECT capability,config_json,secret_json FROM device_capabilities ORDER BY capability").all() as {capability:string;config_json:string;secret_json:string}[];
-    expect(rows().map(r=>r.capability)).toEqual(["coin","door","hinata_io","power"]);
+    expect(rows().map(r=>r.capability)).toEqual(["coin","door","hinata_io","keys","power"]);
     // Secrets are stored encrypted, never in the clear.
     expect(JSON.stringify(rows())).not.toContain("secret-pass");
     expect(JSON.stringify(rows())).not.toContain("ha-token");
@@ -213,7 +229,7 @@ describe("pre-fork merchant machine lifecycle",()=>{
     const listed=await (await app.fetch(new Request("https://prism.test/api/v1/merchant/machines?shopId=shop-1"),env)).json() as {machines:Record<string,unknown>[]};
     expect(listed.machines[0]).toMatchObject({homeAssistant:{entityId:"switch.other"},coinKey:40});
 
-    const unbound=await send("PATCH",`/machines/${machine.id}`,{homeAssistant:null,ttlockLockId:null,hinataUrl:null,hinataPassword:null});
+    const unbound=await send("PATCH",`/machines/${machine.id}`,{homeAssistant:null,ttlockLockId:null,hinataUrl:null,hinataPassword:null,coin:null,keys:null});
     expect(unbound.status).toBe(200);
     expect(rows()).toEqual([]);
   });
@@ -243,25 +259,25 @@ describe("pre-fork merchant machine lifecycle",()=>{
     expect(unreadable.status).toBe(400);
   });
 
-  it("lets a mahjong table be set while nobody sits at it, even with a seat left behind by someone who checked out", async () => {
+  it("lets a table be set while nobody sits at it, even with a seat left behind by someone who checked out", async () => {
     const {app,env,sqlite}=fixture();
     const send=(method:string,path:string,body:unknown)=>app.fetch(new Request(`https://prism.test/api/v1/merchant${path}`,{
       method,headers:{"content-type":"application/json"},body:JSON.stringify(body),
     }),env);
-    const created=await send("POST","/machines",{shopId:"shop-1",name:"麻将 A 桌",capacity:4,mahjong:{pricingConfigIds:[]}});
+    const created=await send("POST","/machines",{shopId:"shop-1",name:"桌游 A 桌",capacity:4,table:{pricingConfigIds:[]}});
     const {machine}=await created.json() as {machine:{id:string}};
     sqlite.run("INSERT INTO players(shop_id,id) VALUES ('shop-1','p1')");
     // Checked out without getting up: the row stays, but nobody is at the table.
     sqlite.run("INSERT INTO sessions VALUES ('shop-1','s-old','closed')");
-    sqlite.run("INSERT INTO mahjong_seats VALUES ('shop-1',?,'p1','s-old',NULL)",[machine.id]);
-    const changed=await send("PATCH",`/machines/${machine.id}`,{mahjong:{pricingConfigIds:[],startWhen:"seated"}});
+    sqlite.run("INSERT INTO table_seats VALUES ('shop-1',?,'p1','s-old',NULL)",[machine.id]);
+    const changed=await send("PATCH",`/machines/${machine.id}`,{table:{pricingConfigIds:[],startWhen:"seated"}});
     expect(changed.status).toBe(200);
     // Someone still playing holds the table.
     sqlite.run("INSERT INTO sessions VALUES ('shop-1','s-live','active')");
-    sqlite.run("UPDATE mahjong_seats SET session_id='s-live'");
-    const held=await send("PATCH",`/machines/${machine.id}`,{mahjong:{pricingConfigIds:[],startWhen:"full"}});
+    sqlite.run("UPDATE table_seats SET session_id='s-live'");
+    const held=await send("PATCH",`/machines/${machine.id}`,{table:{pricingConfigIds:[],startWhen:"full"}});
     expect(held.status).toBe(409);
-    expect((await held.json() as {error:{code:string}}).error.code).toBe("MAHJONG_IN_USE");
+    expect((await held.json() as {error:{code:string}}).error.code).toBe("TABLE_IN_USE");
   });
 
   it("binds an air conditioner as its own capability and reuses the power token for the same Home Assistant",async()=>{
@@ -300,5 +316,68 @@ describe("pre-fork merchant machine lifecycle",()=>{
     const res=await app.fetch(new Request("https://prism.test/api/v1/merchant/machines/machine-old",{method:"DELETE"}),env);
     expect(res.status).toBe(409);
     expect(sqlite.query("SELECT id FROM machines WHERE id='machine-old'").get()).not.toBeNull();
+  });
+
+  it("manages inline IoT & Launcher tokens, enforces capability conflicts/dependencies, guards IoT references, and saves locationOverride",async()=>{
+    const {app,env}=fixture();
+    const send=(method:string,path:string,body?:unknown)=>app.fetch(new Request(`https://prism.test/api/v1/merchant${path}`,{
+      method,
+      headers:{"content-type":"application/json"},
+      ...(body!==undefined?{body:JSON.stringify(body)}:{}),
+    }),env);
+
+    // Conflict: iot + door is refused with 409.
+    const badConflict=await send("POST","/machines",{shopId:"shop-1",name:"冲突",iot:{haWatch:true},ttlockLockId:99});
+    expect(badConflict.status).toBe(409);
+
+    // Dependency: coin without keys is refused with 422.
+    const badDep=await send("POST","/machines",{shopId:"shop-1",name:"无按键投币",coin:{keyId:"coin"}});
+    expect(badDep.status).toBe(422);
+
+    // Pure IoT resource: issues one-time token, auto-allocates beaconId, hasLink = false.
+    const iotRes=await send("POST","/machines",{
+      shopId:"shop-1",
+      name:"大厅控制器",
+      iot:{haWatch:true,ble:{enabled:true,txPower:-59,rssiThreshold:-72}},
+      rotateIotToken:true,
+    });
+    expect(iotRes.status).toBe(201);
+    const iotPayload=await iotRes.json() as {machine:{id:string;hasLink:boolean;hasIotToken:boolean;iot:{nodeId:string;ble:{beaconId:number}}};iotToken?:string;iotWsUrl?:string};
+    expect(iotPayload.iotToken).toMatch(/^prism_iot_/);
+    expect(iotPayload.iotWsUrl).toContain("/node/ws");
+    expect(iotPayload.machine.hasLink).toBe(false);
+    expect(iotPayload.machine.hasIotToken).toBe(true);
+    expect(iotPayload.machine.iot.ble.beaconId).toBe(1);
+
+    // Arcade cabinet referencing the IoT controller via GPIO keys + BLE locationOverride + inline Launcher token.
+    const cabRes=await send("POST","/machines",{
+      shopId:"shop-1",
+      name:"拳皇97",
+      host:{programs:[{name:"kof",path:"D:\\kof.exe"}],defaultProgram:"kof"},
+      rotateHostToken:true,
+      keys:[{id:"coin",name:"投币",mode:"gpio",nodeId:iotPayload.machine.iot.nodeId,pin:12,pulseMs:80,activeLow:true}],
+      coin:{keyId:"coin",feedbackNodeId:iotPayload.machine.iot.nodeId,feedbackPin:13},
+      locationOverride:{mode:"ble",beaconNodeId:iotPayload.machine.iot.nodeId,rssiThreshold:-68},
+    });
+    expect(cabRes.status).toBe(201);
+    const cabPayload=await cabRes.json() as {machine:{id:string;hasLink:boolean;hasHostToken:boolean;locationOverride:{mode:string;beaconNodeId:string|null;rssiThreshold:number|null}};hostToken?:string};
+    expect(cabPayload.hostToken).toMatch(/^prism_ln_/);
+    expect(cabPayload.machine.hasLink).toBe(true);
+    expect(cabPayload.machine.hasHostToken).toBe(true);
+    expect(cabPayload.machine.locationOverride).toEqual({
+      mode:"require",
+      beaconNodeId:iotPayload.machine.iot.nodeId,
+      rssiThreshold:-68,
+    });
+
+    // Cannot remove `iot` capability or delete the IoT resource while referenced by 拳皇97.
+    const rmIot=await send("PATCH",`/machines/${iotPayload.machine.id}`,{iot:null});
+    expect(rmIot.status).toBe(409);
+    const delIot=await send("DELETE",`/machines/${iotPayload.machine.id}`);
+    expect(delIot.status).toBe(409);
+
+    // Once 拳皇97 is deleted, the IoT resource can be deleted cleanly.
+    expect((await send("DELETE",`/machines/${cabPayload.machine.id}`)).status).toBe(200);
+    expect((await send("DELETE",`/machines/${iotPayload.machine.id}`)).status).toBe(200);
   });
 });

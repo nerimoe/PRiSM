@@ -11,15 +11,15 @@ and a real-device Live Activity check.
 - `/api/v1/shops/:shopCode/player/live-activity/register` (`POST`)
 - `/api/v1/shops/:shopCode/player/live-activity/unregister` (`POST`)
 - `/api/v1/shops/:shopCode/staff/settings` (`GET`, `PUT`)
-- `/api/v1/shops/:shopCode/staff/api-tokens` (`GET`, `POST`)
-- `/api/v1/shops/:shopCode/staff/api-tokens/:tokenId/revoke` (`POST`)
-- `/api/v1/shops/:shopCode/staff/users` (`GET`, `POST`)
-- `/api/v1/shops/:shopCode/staff/users/:staffUserId` (`PATCH`)
-- `/api/v1/shops/:shopCode/staff/users/:staffUserId/password` (`POST`)
 - `/api/v1/shops/:shopCode/integration/players/by-identity/checkout/override` (`POST`)
 - `/api/v1/shops/:shopCode/integration/players/by-identity/device-actions` (`POST`)
 - `/api/*` aliases rewrite to `/api/v1/*` and expose the unwrapped legacy
   success and string error shapes.
+
+The `staff/api-tokens` and `staff/users` paths were removed on purpose with
+other unused compatibility APIs (#78). The services behind them, which nothing
+else called, are gone too. Who may work at a shop is its members and their
+billing access (`merchant/shop-members`, `billing-members`).
 
 The production `createApp().routes` inventory is asserted in
 `packages/server/test/shop-billing-routes.test.ts`. The true contract requires
@@ -55,7 +55,7 @@ and is removed when the account is next started an activity.
   take the one player billing lease (`PLAYER_BILLING_LOCK_SCOPE`, stored as
   `player.assets`), so a start can never interleave with a checkout. The lease
   is re-entrant within one call chain: a route already holding it (cashier
-  entry, mahjong seating) may call a service that takes it again.
+  entry, table seating) may call a service that takes it again.
 - Player checkout requires the checkout location outside the configured
   geofence; arbitrary player device commands are forbidden in favour of the
   QR-scoped machine-session actions.
@@ -77,11 +77,15 @@ ActivityKit/APNs testing.
 ## Staff identity and public DTO boundaries
 
 `GET /api/v1/shops/:shopCode/staff/me` and its historical standalone alias
-return exactly `{ staff: { id, displayName, role, canWrite } }` (inside the
+return `{ staff: { id, displayName, role, isOwner, canWrite, permissions } }` (inside the
 canonical API's `data` envelope). The public `staff.role` is one of
-`owner | manager | viewer` and never the internal authentication principal
-discriminator `"staff"`. `canWrite` is false for viewers, true for owners
-and managers. Display names come from the selected shop's staff record.
+`owner | manager | viewer | none` and never the internal authentication principal
+discriminator `"staff"`. `isOwner` is true for shop owners and platform admins;
+`permissions` lists the member's normalized fine-grained `ShopPermission` keys
+(owners receive all 18 staff permissions, zero-permission staff receive `[]` with
+`role: "none"` and `canWrite: false` instead of 403). `canWrite` is true for owners
+and staff holding any write permission, false for read-only viewers and zero-permission
+staff. Display names come from the selected shop's staff record or platform account.
 
 The interface `StaffMeView` is shared by the browser and server through
 `@prism/core`. Never serialize a `StaffPrincipal` directly, and do not add
@@ -118,6 +122,11 @@ The original 31 public response serializer bodies in
 `node scripts/check-api-view-compat.cjs` parses both original and current
 TypeScript ASTs and rejects deletion or alteration of their function bodies.
 In particular `toPlayerManagementView` must always output `createdAt`.
+
+Retired on purpose: `toBusinessItemManagementView` and `toBusinessItemOrderView`
+went with the business item and business order endpoints, which had no client
+(removed 2026-11-30, migration `20261130034803_drop_business_items.sql`). The
+check names them; `view-contracts.test.ts` asserts no such route is left.
 
 Intentional changes since the freeze, each additive and covered by
 `packages/server/test/view-contracts.test.ts` (every earlier field still

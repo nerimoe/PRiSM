@@ -14,6 +14,7 @@ import {
   button,
   cell,
   date,
+  formatIdentityDisplayName,
   input,
   money,
   primary,
@@ -29,6 +30,7 @@ import {
 
 import { LivePlayers } from "./LivePlayers";
 import { Cashier } from "./Cashier";
+import { ledgerWhy, type LedgerWhy } from "./ledger-reason";
 
 type Holdings = {
   holdings: {
@@ -43,6 +45,7 @@ type Holdings = {
     delta: number;
     reason: string;
     createdAt: string;
+    event: LedgerWhy["event"];
   }[];
 };
 type History = {
@@ -55,11 +58,20 @@ type History = {
 };
 export function Players({ live = false }: { live?: boolean }) {
   const { t } = useI18n();
-  const { canWrite, shopCode, cashierEnabled } = useMerchant();
-  const identityText = (identity: NonNullable<Player["identities"]>[number]) =>
-    identity.provider === "web-account"
-      ? `${t("PRiSM 账号")}: ${identity.displayName ? `${identity.displayName} · ` : ""}${identity.subject}`
-      : `${identity.provider}:${identity.subject}`;
+  const { can, shopCode, cashierEnabled } = useMerchant();
+  const canReadPlayers = can("players.read");
+  const canManagePlayers = can("players.manage");
+  const canOperateSessions = can("sessions.operate");
+  const identityText = (identity: NonNullable<Player["identities"]>[number]) => {
+    const label = formatIdentityDisplayName(identity, t);
+    const providerLabel =
+      identity.provider === "web-account"
+        ? t("PRiSM 账号")
+        : identity.provider === "cashier"
+          ? t("前台档案")
+          : identity.provider;
+    return `${providerLabel}: ${label ? `${label} · ` : ""}${identity.subject}`;
+  };
   const request = useStaffApi();
   const list = useResource<{ players: Player[] }>(live ? null : "players");
   const onSite = useResource<{ players: LivePlayer[]; billingSnapshot?: unknown }>(live ? "live-players" : null);
@@ -68,11 +80,12 @@ export function Players({ live = false }: { live?: boolean }) {
   const [bind, setBind] = useState(false);
   const [params, setParams] = useSearchParams();
   const players: Player[] | undefined = live ? onSite.data?.players.map(p => ({
-    id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, status: p.status, walletTotal: p.walletTotal,
+    id: p.playerId, paymentMode: p.paymentMode, displayName: p.displayName, defaultName: p.defaultName, status: p.status, walletTotal: p.walletTotal,
     identities: p.identities, activeSessionId: p.sessions.find(s => !s.endedAt)?.id ?? null,
   })) : list.data?.players;
+  const playerParam = params.get("player");
   const selected = players?.find(
-    (p) => p.id === params.get("player"),
+    (p) => p.id === playerParam || (!!playerParam && (p.displayName === playerParam || p.defaultName === playerParam)),
   );
   const refresh = () => {
     list.reload();
@@ -80,7 +93,7 @@ export function Players({ live = false }: { live?: boolean }) {
   };
   const rows = players?.filter(
     (player) =>
-      `${player.displayName} ${player.identities?.map(identityText).join(" ")}`
+      `${player.id} ${player.defaultName ?? ""} ${player.displayName} ${player.identities?.map((i) => `${identityText(i)} ${i.provider}:${i.subject}`).join(" ")}`
         .toLowerCase()
         .includes(search.toLowerCase()),
   );
@@ -99,19 +112,19 @@ export function Players({ live = false }: { live?: boolean }) {
         <button className={button} onClick={refresh} aria-label={t("刷新")}>
           <RefreshCw size={16} />
         </button>
-        {canWrite && (
+        {canManagePlayers && (
           <button className={button} onClick={() => setBind(true)}>
             {t("绑定账号")}
           </button>
         )}
-        {canWrite && (
+        {canManagePlayers && (
           <button className={primary} onClick={() => setCreate(true)}>
             <Plus size={16} />
             {t("添加玩家")}
           </button>
         )}
       </div>
-      {live && cashierEnabled && <Cashier onChanged={refresh} />}
+      {live && cashierEnabled && canOperateSessions && <Cashier onChanged={refresh} />}
       <input
         className={`${input} max-w-md`}
         type="search"
@@ -205,7 +218,7 @@ export function Players({ live = false }: { live?: boolean }) {
           </div>
         </>
       )}
-      {live && (
+      {live && canReadPlayers && (
         <Link
           to={`/merchant/${shopCode}/players`}
           className="w-fit text-sm underline underline-offset-4"
@@ -277,13 +290,21 @@ function PlayerDetail({
   refresh: () => void;
 }) {
   const { t } = useI18n();
-  const { canWrite, shopCode, cashierEnabled, timeZone } = useMerchant();
+  const { can, shopCode, cashierEnabled, timeZone, privacyModeEnabled } = useMerchant();
+  const canManagePlayers = can("players.manage");
+  const canAdjustBalance = can("players.balance");
+  const canOperateSessions = can("sessions.operate");
   const request = useStaffApi();
   const base = `players/${segment(player.id)}`;
+  const playerOptions = useResource<{
+    options: { excludeFromReports: boolean; privacyMode: boolean };
+    meta: { isStaff: boolean; privacyModeEnabled: boolean };
+  }>(`${base}/options`);
+  const [optionSaving, setOptionSaving] = useState(false);
   const assets = useResource<Holdings>(`${base}/assets`);
   const history = useResource<History>(`${base}/sessions/history`);
   const definitions = useResource<{ assetDefinitions: Asset[] }>(
-    "asset-definitions",
+    canAdjustBalance ? "asset-definitions" : null,
   );
   const [action, setAction] = useState<
     "wallet" | "entry" | "checkout" | "identity" | "status" | "grant" | null
@@ -296,10 +317,23 @@ function PlayerDetail({
   const done = () => {
     setAction(null);
     setPreview(null);
+    playerOptions.reload();
     assets.reload();
     history.reload();
     refresh();
   };
+  async function updatePlayerOption(patch: { excludeFromReports?: boolean; privacyMode?: boolean }) {
+    setOptionSaving(true);
+    setError("");
+    try {
+      await request(`${base}/options`, "PUT", patch);
+      playerOptions.reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setOptionSaving(false);
+    }
+  }
   async function checkout() {
     if (busy) return;
     setBusy(true);
@@ -330,22 +364,28 @@ function PlayerDetail({
           {error}
         </p>
       )}
-      {canWrite && cashierEnabled && player.paymentMode === "cashier" && <Link className={`${primary} mb-5`} to={`/merchant/${segment(shopCode)}/live?cashierPlayer=${segment(player.id)}`}>{t("前台收银")}</Link>}
-      {canWrite && player.paymentMode !== "cashier" && (
+      {canOperateSessions && cashierEnabled && player.paymentMode === "cashier" && <Link className={`${primary} mb-5`} to={`/merchant/${segment(shopCode)}/dashboard?cashierPlayer=${segment(player.id)}`}>{t("前台收银")}</Link>}
+      {(canAdjustBalance || canOperateSessions) && player.paymentMode !== "cashier" && (
         <div className="mb-5 flex flex-wrap gap-2">
-          <button className={primary} onClick={() => setAction("wallet")}>
-            {t("充值 / 扣款")}
-          </button>
-          <button
-            className={button}
-            disabled={busy || player.status !== "active"}
-            onClick={() => (active ? checkout() : setAction("entry"))}
-          >
-            {t(active ? "结账" : "入场")}
-          </button>
-          <button className={button} onClick={() => setAction("grant")}>
-            {t("发放资产")}
-          </button>
+          {canAdjustBalance && (
+            <button className={primary} onClick={() => setAction("wallet")}>
+              {t("充值 / 扣款")}
+            </button>
+          )}
+          {canOperateSessions && (
+            <button
+              className={button}
+              disabled={busy || player.status !== "active"}
+              onClick={() => (active ? checkout() : setAction("entry"))}
+            >
+              {t(active ? "结账" : "入场")}
+            </button>
+          )}
+          {canAdjustBalance && (
+            <button className={button} onClick={() => setAction("grant")}>
+              {t("发放资产")}
+            </button>
+          )}
         </div>
       )}
       {action === "wallet" && (
@@ -545,7 +585,7 @@ function PlayerDetail({
               className="grid grid-cols-[1fr_auto] gap-1 border-b border-ink/10 py-3 text-sm"
             >
               <span>
-                {e.assetName} · {e.reason}
+                {e.assetName} · {ledgerWhy(e, t).join(" · ")}
               </span>
               <span>
                 {e.delta > 0 ? "+" : ""}
@@ -555,17 +595,54 @@ function PlayerDetail({
             </div>
           ))}
         </details>
+        <details open>
+          <summary className="cursor-pointer py-2 font-medium">
+            {t("选项")}
+          </summary>
+          {playerOptions.data && (
+            <div className="my-2 grid gap-2.5">
+              <label className="flex items-center justify-between gap-3 text-sm">
+                <span>{t(playerOptions.data.meta.isStaff ? "店员自动排除统计" : "排除经营统计")}</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="admin-switch"
+                  checked={playerOptions.data.options.excludeFromReports}
+                  disabled={!canManagePlayers || optionSaving || playerOptions.data.meta.isStaff}
+                  onChange={(e) => void updatePlayerOption({ excludeFromReports: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-3 text-sm">
+                <span>
+                  {t("隐私模式")}
+                  {!(playerOptions.data.meta.privacyModeEnabled ?? privacyModeEnabled) && (
+                    <span className="ml-1.5 text-xs text-ink/50">{t("（店铺未开启隐私模式，暂不生效）")}</span>
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  className="admin-switch"
+                  checked={playerOptions.data.options.privacyMode}
+                  disabled={!canManagePlayers || optionSaving}
+                  onChange={(e) => void updatePlayerOption({ privacyMode: e.target.checked })}
+                />
+              </label>
+            </div>
+          )}
+          {playerOptions.error && <button className={button} onClick={playerOptions.reload}>{t("重试")}</button>}
+        </details>
         <details>
           <summary className="cursor-pointer py-2 font-medium">
             {t("身份与状态")}
           </summary>
           {player.identities?.map((i) => (
             <p className="my-2 text-sm" key={`${i.provider}:${i.subject}`}>
-              {i.provider === "web-account" ? t("PRiSM 账号") : i.provider}:
-              {i.displayName && <span> {i.displayName} · </span>}{i.subject}
+              {i.provider === "web-account" ? t("PRiSM 账号") : i.provider}:{" "}
+              {i.displayName && <span>{i.displayName} · </span>}{i.subject}
             </p>
           ))}
-          {canWrite && (
+          {canManagePlayers && (
             <div className="mt-4 grid gap-5">
               <p className="text-sm text-ink/50">{t("PRiSM 账号通过绑定码关联")}</p>
               <ActionForm

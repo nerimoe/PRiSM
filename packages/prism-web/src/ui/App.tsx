@@ -58,14 +58,19 @@ function Shell() {
   const { user } = useAuth();
   const { pathname } = useLocation();
   const machineSession = pathname === "/m" || pathname.startsWith("/m/") || /^\/t\/[^/]+\/?$/.test(pathname);
+  const adminShell =
+    Boolean(user) &&
+    (pathname === "/merchant" ||
+      pathname.startsWith("/merchant/") ||
+      (user?.role === "admin" && (pathname === "/admin" || pathname.startsWith("/admin/"))));
   return (
     <div className="min-h-screen bg-canvas text-ink">
-      {!machineSession && (
+      {!machineSession && !adminShell && (
         <header className="site-header">
           <div className="site-header-inner">
             <Link to="/" className="site-brand focus-ring">
-              <span className="grid size-10 place-items-center rounded-2xl bg-mint text-white">
-                <Gamepad2 size={20} />
+              <span className="grid size-8 place-items-center rounded-xl bg-mint text-white">
+                <Gamepad2 size={17} />
               </span>
               PRiSM
             </Link>
@@ -115,7 +120,15 @@ function Shell() {
           <PlayerAccountMenu />
         </div>
       )}
-      <main className={machineSession ? "session-main" : "site-main"}>
+      <main
+        className={
+          machineSession
+            ? "session-main"
+            : adminShell
+              ? "merchant-shell-main"
+              : "site-main"
+        }
+      >
         {/* Keyed by area, not by full path: switching a merchant tab must not
             remount the page, or it drops its data and flashes a loading state. */}
         <PageErrorBoundary key={routeArea(pathname)}>
@@ -140,6 +153,10 @@ function Shell() {
             <Route
               path="/merchant/:shopCode/billing/:section?"
               element={<MerchantBillingPage />}
+            />
+            <Route
+              path="/merchant/:shopCode/resources/:resourceId"
+              element={<MerchantPage />}
             />
             <Route
               path="/merchant/:shopCode/:section?"

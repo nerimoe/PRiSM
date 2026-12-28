@@ -1,7 +1,7 @@
+import { shopReads } from "../../events/shop-repositories.js";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { runPlayerOperation } from "../shops/player-operation.js";
-import { createD1Repositories } from "@prism/adapter-d1";
 import { withOperationLease } from "@prism/application";
 import type { Session } from "@prism/core";
 import type { AppBindings, TenantShop } from "../../bindings.js";
@@ -12,13 +12,15 @@ import { readPower } from "../../resources/capabilities/device-state.js";
 import { createCardStore } from "../../resources/cards.js";
 import { clientIp, jsonError, nowIso } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
-import { checkShopLocation } from "../../middleware/geo.js";
+import { beaconSightingSchema, checkResourceLocation } from "../../middleware/geo.js";
 import { enforceRateLimits, loginRateLimitRules } from "../../middleware/rate-limit.js";
 import { getOrCreateShopDependencies } from "../../middleware/tenant.js";
 import { reconnectImportedAccount } from "../shops/data/shop-data-accounts.js";
-import { findLegacyShopByCode } from "../../legacy/tenant-resolver.js";
+import { findShopByCode } from "../../resources/shop-lookup.js";
 import { resolveResourceTicket } from "./resource-ticket.js";
+import { accountHasPlatformIdentity, shopBindingPolicy } from "../../resources/platform-identities.js";
 import { logger } from "../../log.js";
+import { ACCOUNT_PROFILES_SQL, accountPlayerId } from "../../resources/account-profiles.js";
 
 const log = logger("machine-login");
 
@@ -36,6 +38,7 @@ const machineLoginSchema = z.object({
   lat: z.number().gte(-90).lte(90).optional(),
   lng: z.number().gte(-180).lte(180).optional(),
   accuracy: z.number().min(0).max(10_000).optional(),
+  beacons: z.array(beaconSightingSchema).max(64).optional(),
   ticket: z.string().min(1, "缺少会话凭证"),
   clientTimestamp: z.string().optional(),
   /** Sent again after a lost answer, this swipes once and gets the first answer back. */
@@ -52,7 +55,7 @@ export async function assertNotBanned(c: Pick<C, "env">, entries: Array<[string,
 }
 
 export async function getShopForMachine(c:C, shopCode:string): Promise<TenantShop> {
-  const shop = await findLegacyShopByCode(c.env.DB,shopCode);
+  const shop = await findShopByCode(c.env.DB,shopCode);
   if (!shop) jsonError(404,"没有找到这个店铺","SHOP_NOT_FOUND");
   c.set("responseTimeZone",shop.time_zone);
   await reconnectImportedAccount(c,shop.id);
@@ -62,20 +65,18 @@ export async function getShopForMachine(c:C, shopCode:string): Promise<TenantSho
 export async function requireShopPlayer(c:C,shop:TenantShop):Promise<{id:string,status:string}> {
   const user=requireUser(c);
   const find=()=>c.env.DB.prepare(
-    `SELECT p.id,p.status FROM shop_player_accounts a
+    `SELECT p.id,p.status FROM ${ACCOUNT_PROFILES_SQL} a
       JOIN players p ON p.shop_id=a.shop_id AND p.id=a.player_id
       WHERE a.shop_id=? AND a.user_id=?`,
   ).bind(shop.id,user.id).first<{id:string;status:string}>();
   let player=await find();
   if(shop.identity_binding_required) {
-    const bound=await c.env.DB.prepare(
-      "SELECT 1 FROM shop_platform_bindings WHERE shop_id=? AND user_id=? LIMIT 1",
-    ).bind(shop.id,user.id).first();
+    const bound=await accountHasPlatformIdentity(c.env.DB,shop.id,user.id,shopBindingPolicy(shop));
     if(!bound)jsonError(403,"请先绑定平台身份","PLATFORM_BINDING_REQUIRED");
   }
   if(!player) {
-    const deps=getOrCreateShopDependencies(c.env.DB,shop);
-    const repos=createD1Repositories({db:c.env.DB,shopId:shop.id,id:()=>crypto.randomUUID(),now:()=>new Date()});
+    const deps=getOrCreateShopDependencies(c.env.DB,shop,c.env.URL_ENCRYPTION_KEY,c.env);
+    const repos=shopReads({db:c.env.DB,shopId:shop.id,id:()=>crypto.randomUUID(),now:()=>new Date()});
     player=await withOperationLease(
       {repository:repos.operationLocks,scope:"platform.membership",resourceId:user.id,now:()=>new Date()},
       async()=>{
@@ -85,9 +86,7 @@ export async function requireShopPlayer(c:C,shop:TenantShop):Promise<{id:string,
           identity:{provider:"web-account",subject:user.id},autoRegister:true,
           displayName:user.displayName || user.username || "玩家",
         });
-        await c.env.DB.prepare(
-          "INSERT INTO shop_player_accounts(shop_id,user_id,player_id,verified_at) VALUES (?,?,?,?)",
-        ).bind(shop.id,user.id,created.id,nowIso()).run();
+        // Registering by the `web-account` identity is what links the account.
         return {id:created.id,status:created.status};
       },
     );
@@ -111,18 +110,35 @@ export async function requireResourcePlan(c:C,shop:TenantShop,resourceId:string)
 }
 
 async function recordLoginEvent(c:C,event:{
+  shopId:string;operationId:string;playerId:string|null;
   userId:string;cardId:string;machineId:string;ip:string;
   lat:number|null;lng:number|null;accuracy:number|null;result:string;
-  responseCode:number|null;errorMessage:string|null;
+  responseCode:number|null;errorMessage:string|null;occurredAt:string;
 }){
   await c.env.DB.prepare(
-    `INSERT INTO machine_login_events
-      (id,user_id,card_id,machine_id,ip,latitude,longitude,accuracy,distance_meters,
-       risk_result,result,response_code,error_message)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO shop_events
+      (shop_id,id,device_id,capability,kind,name,operation_id,parent_operation_id,origin,player_id,staff_id,payload_json,occurred_at,via)
+      VALUES (?,?,?,'aime','signal','machine.login',?,NULL,'player',?,NULL,?,?,'page')`,
   ).bind(
-    crypto.randomUUID(),event.userId,event.cardId,event.machineId,event.ip,
-    event.lat,event.lng,event.accuracy,null,"ok",event.result,event.responseCode,event.errorMessage,
+    event.shopId,
+    crypto.randomUUID(),
+    event.machineId,
+    event.operationId,
+    event.playerId,
+    JSON.stringify({
+      userId: event.userId,
+      cardId: event.cardId,
+      ip: event.ip,
+      lat: event.lat,
+      lng: event.lng,
+      accuracy: event.accuracy,
+      distanceMeters: null,
+      riskResult: "ok",
+      result: event.result,
+      responseCode: event.responseCode,
+      errorMessage: event.errorMessage,
+    }),
+    event.occurredAt,
   ).run();
 }
 
@@ -143,7 +159,7 @@ async function handleLogin(c:C,routePublicId?:string) {
   await enforceRateLimits(c,loginRateLimitRules(c,{userId:user.id,machineId:machine.id}));
 
   const shop=await getShopForMachine(c,machine.shop_public_id);
-  checkShopLocation(shop,"machine",body);
+  await checkResourceLocation({ db: c.env.DB, shop, action: "machine", deviceId: machine.id, location: body });
   const billed=await requireResourcePlan(c,shop,machine.id);
   const playerId=billed?.playerId??null;
   const device=await loadResource(c.env.DB,shop.id,machine.id);
@@ -160,24 +176,21 @@ async function handleLogin(c:C,routePublicId?:string) {
     "INSERT INTO player_operations (shop_id,user_id,id,kind,status,created_at,device_id) VALUES (?,?,?,'aime.scan','pending',?,?)",
   ).bind(shop.id,user.id,operationId,now,machine.id).run();
   const bus=createRuntimeBus({...runtime,via:{channel:"page",resourceId:null}});
-  const actor=playerId?{type:"player" as const,playerId}:{type:"staff" as const,staffId:`user:${user.id}`};
   // Swiping a card through a shop's page binds it to the player there, so the
   // shop's readers know whose card it is. A shop without billing knows the
   // player only once they have one here.
-  const cardPlayerId=playerId??(await c.env.DB.prepare(
-    "SELECT player_id FROM shop_player_accounts WHERE shop_id=? AND user_id=?",
-  ).bind(shop.id,user.id).first<{player_id:string}>())?.player_id??null;
+  const cardPlayerId=playerId??await accountPlayerId(c.env.DB,shop.id,user.id);
+  const actor=cardPlayerId?{type:"player" as const,playerId:cardPlayerId}:{type:"system" as const};
   // The card number reaches the machine only; the log keeps the card id. A
   // direct-connect machine reports when the game took the card, which this
   // waits for; through a relay all we learn is that it was sent.
   const scan=await bus.perform({
     device,action:"aime.scan",actor,operationId,wait:true,
     payload:{cardId:card.id},transient:{accessCode:card.access_code},
-    ...(!playerId&&cardPlayerId?{forPlayerId:cardPlayerId}:{}),
   });
   if(scan.operation.status==="succeeded"&&cardPlayerId&&c.env.URL_ENCRYPTION_KEY) {
-    // The shop learning whose card this is, not the player adding one: no event.
-    await createCardStore(c.env.DB,shop.id,c.env.URL_ENCRYPTION_KEY)
+    // The shop learning whose card this is, not the player adding one: recorded, not announced.
+    await createCardStore(c.env,shop.id)
       .bind({playerId:cardPlayerId,card:{type:card.card_type,accessCode:card.access_code},source:"scan"})
       .catch(error=>log.error(`could not bind the scanned ${card.card_type} card to player ${cardPlayerId}`, { shopId: shop.id, playerId: cardPlayerId, cardType: card.card_type, error }));
   }
@@ -185,9 +198,11 @@ async function handleLogin(c:C,routePublicId?:string) {
   const status=sent?"completed":scan.operation.status==="pending"?"unknown":"failed";
   const cardResult:CardOutcome|undefined=!sent?undefined:scan.awaited===undefined?"sent":scan.awaited?"read":"not_read";
   await recordLoginEvent(c,{
+    shopId:shop.id,operationId,playerId:cardPlayerId,
     userId:user.id,cardId:card.id,machineId:machine.id,ip,
     lat:body.lat??null,lng:body.lng??null,accuracy:body.accuracy??null,
     result:sent?"sent":"failed",responseCode:scan.httpStatus,errorMessage:scan.operation.failure,
+    occurredAt:nowIso(),
   });
   const response:{operationId:string;status:string;card?:CardOutcome}={operationId,status,...(cardResult?{card:cardResult}:{})};
   await c.env.DB.prepare(

@@ -9,15 +9,14 @@ The default operating model is one deployment per store. A store can deploy the 
 The current implementation covers the planned replacement scope:
 
 - Player identity, multiple flat active billing sessions per player, player-level checkout preview/confirm, explicit session stop, and staff checkout override.
-- Asset catalog, holdings, transactions, immutable ledger entries, paid/free currency priority, active/expiry windows, grants, adjustments, revocation, hidden player assets, and archive semantics for referenced definitions.
+- Asset catalog and holdings, changed only as the effects of events in an append-only log, paid/free currency priority, active/expiry windows, grants, adjustments, revocation, hidden player assets, and archive semantics for referenced definitions.
 - CDK/present redemption with active/expiry windows, max use count, and once-per-player behavior.
 - Priority time pricing with weekdays, specific dates, absolute ranges, cross-day ranges matched by rule start day, rounding grace, caps, paid-history cap behavior, and a Staff Web visual day timeline plus rule-impact summary.
-- Persisted fixed-charge pricing and store-managed business items for non-time products such as entry tickets, event fees, reservations, room packages, and service charges, plus runtime plugin registration that can read active Staff Web business items for more complex pricing and asset-effect products.
+- Persisted fixed-charge pricing, plus runtime plugin registration for more complex pricing and asset-effect products.
 - Door, power, coin, and scan command authorization, coin cooldown, command queue, ACK/expiry, device state reporting, and audit views.
 - React admin and player UI in `packages/prism-web`, including store creation, devices, player-first live operations, front desk cashier, checkout, pricing, assets, permissions, settings and reports.
 - Shared RPC contract for Player, Staff, Integration, and Machine clients.
 - Koishi Bot package, bot-client helpers, and Machine WebSocket delivery.
-- Tested migration plan and SQL importer from `prism-neo` export-shaped data.
 
 Player Web supports device QR/NFC flows and the shop page for bills, redemption, history and wallets.
 
@@ -27,14 +26,17 @@ Player Web supports device QR/NFC flows and the shop page for bills, redemption,
 packages/core            Pure domain rules.
 packages/application     Use-case services and adapter-neutral query contracts.
 packages/storage-sql     SQLite/D1 schema, write repositories, and SQL read models.
+packages/page-protocol   Scanned-page block types and form rules shared by server and web.
 packages/adapter-sqlite  Bun SQLite adapter.
 packages/adapter-d1      Cloudflare D1 adapter.
 packages/server          Unified server API, multi-tenant & legacy routes, hardware drivers, Worker & Bun entrypoints.
 packages/prism-web       React admin and player UI, built with Vite.
 packages/koishi-plugin   Koishi plugin (git submodule, standalone repo koishi-plugin-prism)
-packages/migration       prism-neo conversion plan and importer.
+clients/hinata_go        HINATA Go mobile & iOS App Clip client (git submodule, standalone repo Project-HINATA/hinata_go).
+clients/hinata-io        HINATA IO machine client (git submodule, standalone repo nerimoe/hinata-io).
+clients/prism-launcher   Desktop/machine launcher client.
 migrations               D1 migration SQL.
-docs                     Architecture, deployment, API, integration, and migration docs.
+docs                     Architecture, deployment, API, integration docs.
 ```
 
 ## Quick Start: Local Platform
@@ -65,11 +67,11 @@ Create a D1 database with `bun run db:create:d1`, then configure `.env` from `.e
 bun run deploy:beta
 ```
 
-This builds `packages/prism-web/dist`, generates the platform configuration, applies remote D1 migrations, and deploys the Worker with React assets and backend version metadata. Migration failures stop the deployment. Open `/merchant` on the deployed origin, sign in and create or choose a shop; its display zone follows its location.
+This builds `packages/prism-web/dist`, generates the platform configuration, uploads the Worker versions with React assets and backend version metadata, then switches to maintenance, applies pending D1 migrations and moves traffic to the new release. Migration failures stop the deployment and keep maintenance active. Open `/merchant` on the deployed origin, sign in and create or choose a shop; its display zone follows its location.
 
 For Cloudflare Workers Builds:
 
-- Build command: `bun run build:web && bun run scripts/generate-wrangler-config.ts --platform`
+- Build command: leave empty for the production branch (`deploy:beta` builds the web app itself)
 - Deploy command: `bun run deploy:beta`
 - Non-production branch deploy command: `bunx wrangler versions upload`
 
@@ -94,7 +96,6 @@ bun run dev:worker
 bun run deploy:worker
 bun run db:migrate:local
 bun run db:migrate:remote
-bun run migration:import-json --input ./exports/prism-neo-export.json --sqlite ./data/prism-next-staging.sqlite
 bun run typecheck
 bun test
 bun run dev:all
@@ -118,6 +119,7 @@ The root `package.json` owns the release SemVer. `bun run version:bump patch|min
 - [截图中的入场失败与时区](docs/pricing-timezone-analysis.md)
 - [UTC 业务时间与 UI 展示时间](docs/utc-time-contract.md)
 - [Architecture](docs/architecture.md)
+- [订单与否决](docs/orders.md)
 - [API Reference](docs/api.md)
 - [商户工作台的开店指引](docs/merchant-setup-guide.md)
 - [快速创建计费](docs/billing-setup.md)
@@ -131,7 +133,6 @@ The root `package.json` owns the release SemVer. `bun run version:bump patch|min
 - [Integrations And Machines](docs/integrations-and-machines.md)
 - [Extension Guide](docs/extensions.md)
 - [Money Precision](docs/money.md)
-- [Migration From prism-neo](docs/migration-from-prism-neo.md)
 - [Roadmap](docs/roadmap.md)
 
 ## Production Notes

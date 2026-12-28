@@ -6,8 +6,6 @@ import type {
   MachineConnection,
   AssetDefinition,
   ApiToken,
-  BusinessItem,
-  BusinessItemOrder,
   GrantAssetsResult,
   Player,
   PlayerIdentity,
@@ -19,7 +17,7 @@ import type {
   SettlementAdjustment,
   TimeCapPricingWindow,
 } from "@prism/core";
-import { assetQuantityToNatural, yuanOf } from "@prism/core";
+import { ANONYMOUS_PLAYER_LABEL, assetQuantityToNatural, yuanOf } from "@prism/core";
 import type {
   PlayerAssets,
   RedeemCodeResult,
@@ -31,6 +29,7 @@ import type {
   StaffReportPlayerListItem,
   StaffReportSettlementListItem,
   StaffPricingExtension,
+  StaffReportsAnalytics,
   StaffReportsSummary,
   StaffRedeemCodeRedemptionListItem,
   PlayerRedeemRecordListItem,
@@ -518,6 +517,8 @@ export function toStaffPlayerListView(player: StaffPlayerListItem) {
     identities: (player.identities ?? []).map((identity) => ({
       provider: identity.provider,
       subject: identity.subject,
+      ...(identity.displayName ? { displayName: identity.displayName } : {}),
+      ...(identity.names && Object.keys(identity.names).length ? { names: identity.names } : {}),
       createdAt: identity.createdAt.toISOString(),
     })),
   };
@@ -616,47 +617,6 @@ export function toPricingConfigManagementView(
   };
 }
 
-export function toBusinessItemManagementView(
-  item: BusinessItem,
-): Record<string, unknown> {
-  return {
-    id: item.id,
-    kind: item.kind,
-    name: item.name,
-    status: item.status,
-    price: yuanOf(item.price),
-    assetType: item.assetType,
-    assetCode: item.assetCode,
-    activeAt: item.activeAt?.toISOString() ?? null,
-    expiresAt: item.expiresAt?.toISOString() ?? null,
-    metadata: item.metadata,
-    createdAt: item.createdAt.toISOString(),
-    updatedAt: item.updatedAt.toISOString(),
-  };
-}
-
-export function toBusinessItemOrderView(
-  order: BusinessItemOrder,
-): Record<string, unknown> {
-  return {
-    id: order.id,
-    businessItemId: order.businessItemId,
-    businessItemKind: order.businessItemKind,
-    businessItemName: order.businessItemName,
-    playerId: order.playerId,
-    sessionId: order.sessionId,
-    status: order.status,
-    price: yuanOf(order.price),
-    assetType: order.assetType,
-    assetCode: order.assetCode,
-    metadata: order.metadata,
-    createdAt: order.createdAt.toISOString(),
-    updatedAt: order.updatedAt.toISOString(),
-    fulfilledAt: order.fulfilledAt?.toISOString() ?? null,
-    cancelledAt: order.cancelledAt?.toISOString() ?? null,
-  };
-}
-
 export function toStaffPricingExtensionView(
   extension: StaffPricingExtension,
 ): Record<string, unknown> {
@@ -729,7 +689,19 @@ export function toBillingChangeView(result: {
   };
 }
 
-function toRosterMemberView(member: import("../../resources/roster.js").RosterMember): Record<string, unknown> {
+function toRosterMemberView(
+  member: import("../../resources/roster.js").RosterMember,
+  options: { hidePrivate?: boolean } = {},
+): Record<string, unknown> {
+  if (options.hidePrivate && member.privacyMode) {
+    return {
+      playerId: null,
+      displayName: ANONYMOUS_PLAYER_LABEL,
+      identities: [],
+      startedAt: member.since.toISOString(),
+      anonymous: true,
+    };
+  }
   return {
     playerId: member.playerId,
     displayName: member.displayName,
@@ -739,7 +711,10 @@ function toRosterMemberView(member: import("../../resources/roster.js").RosterMe
 }
 
 /** `total` counts everyone listed: each person is in exactly one group. */
-export function toRosterView(roster: import("../../resources/roster.js").Roster): Record<string, unknown> {
+export function toRosterView(
+  roster: import("../../resources/roster.js").Roster,
+  options: { hidePrivate?: boolean } = {},
+): Record<string, unknown> {
   return {
     total: roster.total,
     groups: roster.groups.map((group) => ({
@@ -747,7 +722,47 @@ export function toRosterView(roster: import("../../resources/roster.js").Roster)
       id: group.id,
       name: group.name,
       ...(group.kind === "resource" ? { capacity: group.capacity } : {}),
-      members: group.members.map(toRosterMemberView),
+      members: group.members.map((member) => toRosterMemberView(member, options)),
     })),
+  };
+}
+
+export function toStaffReportsAnalyticsView(
+  analytics: StaffReportsAnalytics,
+): Record<string, unknown> {
+  return {
+    analytics: {
+      range: {
+        days: analytics.range.days,
+        timeZone: analytics.range.timeZone,
+        from: analytics.range.from.toISOString(),
+        to: analytics.range.to.toISOString(),
+        startDate: analytics.range.startDate,
+        endDate: analytics.range.endDate,
+      },
+      today: {
+        ...analytics.today,
+        revenueTotal: yuanOf(analytics.today.revenueTotal),
+        yesterdayRevenueTotal: yuanOf(analytics.today.yesterdayRevenueTotal),
+      },
+      period: {
+        ...analytics.period,
+        revenueTotal: yuanOf(analytics.period.revenueTotal),
+        previousRevenueTotal: yuanOf(analytics.period.previousRevenueTotal),
+        avgTicket: yuanOf(analytics.period.avgTicket),
+        medianTicket: yuanOf(analytics.period.medianTicket),
+      },
+      daily: analytics.daily.map((point) => ({
+        ...point,
+        revenue: yuanOf(point.revenue),
+      })),
+      hourlyVisits: [...analytics.hourlyVisits],
+      paymentMethods: analytics.paymentMethods.map((entry) => ({
+        ...entry,
+        revenue: yuanOf(entry.revenue),
+      })),
+      topDevices: analytics.topDevices.map((entry) => ({ ...entry })),
+      topDevicesByHeat: analytics.topDevicesByHeat.map((entry) => ({ ...entry })),
+    },
   };
 }

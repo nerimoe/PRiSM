@@ -6,10 +6,12 @@ import type {
   AssetRepository,
   OperationLockRepository,
   GrantAssetsResult,
+  ShopEventStore,
 } from "@prism/core";
 import {
   adjustAssets,
   addCents,
+  assetEffect,
   centsOf,
   deductCurrency,
   diffAssetHoldings,
@@ -18,6 +20,7 @@ import {
   isPositiveCents,
   isZeroCents,
   negCents,
+  yuanOf,
   type Cents,
   PrismDomainError,
 } from "@prism/core";
@@ -41,6 +44,7 @@ export type StaffAssetGrantInput = {
 
 export type StaffAssetServiceDependencies = {
   assets: AssetRepository;
+  events: ShopEventStore;
   availableAssets: AvailableAssetReader;
   assetDefinitions?: AssetDefinitionRepository;
   operationLocks?: OperationLockRepository;
@@ -66,6 +70,9 @@ export type StaffWalletAdjustmentInput = {
   staffId: string;
   playerId: string;
   amount: number;
+  /** Optional currency breakdown when adding; positive `amount` without it defaults to `free`. */
+  freeAmount?: number;
+  paidAmount?: number;
   reason: string;
 };
 
@@ -108,21 +115,14 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         dependencies.id(),
       );
 
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: transactionId,
-          playerId: input.playerId,
-          kind: "staff.asset.grant",
-          refId: input.staffId,
-          createdAt: now,
-          metadata: {
-            staffId: input.staffId,
-            grantCount: input.grants.length,
-          },
-        },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
+      await dependencies.events.commit({
+        id: transactionId,
+        name: "assets.adjusted",
+        playerId: input.playerId,
+        staffId: input.staffId,
+        occurredAt: now,
+        payload: { kind: "grant", ...(input.reason ? { reason: input.reason } : {}) },
+      }, [assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries)]);
 
       return result;
       });
@@ -149,21 +149,14 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         dependencies.id(),
       );
 
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: transactionId,
-          playerId: input.playerId,
-          kind: "staff.asset.adjust",
-          refId: input.staffId,
-          createdAt: now,
-          metadata: {
-            staffId: input.staffId,
-            adjustmentCount: input.adjustments.length,
-          },
-        },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
+      await dependencies.events.commit({
+        id: transactionId,
+        name: "assets.adjusted",
+        playerId: input.playerId,
+        staffId: input.staffId,
+        occurredAt: now,
+        payload: { kind: "adjust" },
+      }, [assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries)]);
 
       return result;
       });
@@ -178,6 +171,7 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
       if (isZeroCents(amount)) {
         throw new PrismDomainError("Wallet adjustment amount must be non-zero.", "INVALID_WALLET_ADJUSTMENT_AMOUNT");
       }
+      const explicitGrants = currencyGrantsForAdjustment(input, amount);
       const now = dependencies.now();
       const existingHoldings = await dependencies.assets.listAssetHoldings(input.playerId);
       const currentHoldings = existingHoldings.map((holding) => ({ ...holding }));
@@ -188,23 +182,21 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
       const balanceBefore = sumAvailableWalletBalance(availableHoldings);
       let result: GrantAssetsResult;
       if (isPositiveCents(amount)) {
-        await assertGrantAssetDefinitionsActive(dependencies, [{
+        const grantsToApply = (explicitGrants ?? [{ assetCode: "free" as const, amount: input.amount }]).map((grant) => ({
           assetType: "currency",
-          assetCode: "free",
-        }], now);
+          assetCode: grant.assetCode,
+          amount: grant.amount,
+          mergeStrategy: "stack" as const,
+          activeAt: null,
+          expiresAt: null,
+          reason: input.reason,
+          refId: input.staffId,
+        }));
+        await assertGrantAssetDefinitionsActive(dependencies, grantsToApply, now);
         result = grantAssets({
           playerId: input.playerId,
           existingHoldings,
-          grants: [{
-            assetType: "currency",
-            assetCode: "free",
-            amount: input.amount,
-            mergeStrategy: "stack",
-            activeAt: null,
-            expiresAt: null,
-            reason: input.reason,
-            refId: input.staffId,
-          }],
+          grants: grantsToApply,
           idFactory: dependencies.id,
           now,
         });
@@ -224,22 +216,47 @@ export function createStaffAssetService(dependencies: StaffAssetServiceDependenc
         now,
         dependencies.id(),
       );
-      await dependencies.assets.commitAssetTransaction({
-        transaction: {
-          id: transactionId,
-          playerId: input.playerId,
-          kind: "staff.wallet.adjust",
-          refId: input.staffId,
-          createdAt: now,
-          metadata: { staffId: input.staffId, amount, reason: input.reason },
+      const balanceAfter = addCents(balanceBefore, amount);
+      await dependencies.events.commit({
+        id: transactionId,
+        name: "wallet.adjusted",
+        playerId: input.playerId,
+        staffId: input.staffId,
+        occurredAt: now,
+        payload: {
+          amount: input.amount,
+          reason: input.reason,
+          balanceBefore,
+          balanceAfter,
+          ...(explicitGrants ? { breakdown: Object.fromEntries(explicitGrants.map((grant) => [grant.assetCode, centsOf(grant.amount)])) } : {}),
         },
-        holdingChanges: diffAssetHoldings(existingHoldings, result.holdings),
-        assetLedgerEntries: result.assetLedgerEntries,
-      });
-      return { ...result, balanceBefore, balanceAfter: addCents(balanceBefore, amount) };
+      }, [assetEffect(diffAssetHoldings(existingHoldings, result.holdings), result.assetLedgerEntries)]);
+      return { ...result, balanceBefore, balanceAfter };
       });
     },
   };
+}
+
+function currencyGrantsForAdjustment(
+  input: StaffWalletAdjustmentInput,
+  amountCents: Cents,
+): Array<{ assetCode: "free" | "paid"; amount: number }> | null {
+  if (input.freeAmount === undefined && input.paidAmount === undefined) return null;
+  const freeRaw = input.freeAmount ?? 0;
+  const paidRaw = input.paidAmount ?? 0;
+  if (!Number.isFinite(freeRaw) || !Number.isFinite(paidRaw) || freeRaw < 0 || paidRaw < 0) {
+    throw new PrismDomainError("Wallet adjustment amount must be non-negative.", "INVALID_WALLET_ADJUSTMENT_AMOUNT");
+  }
+  const freeCents = centsOf(freeRaw);
+  const paidCents = centsOf(paidRaw);
+  const totalCents = addCents(freeCents, paidCents);
+  if (!isPositiveCents(totalCents) || amountCents !== totalCents) {
+    throw new PrismDomainError("Wallet adjustment amount must match free and paid totals.", "INVALID_WALLET_ADJUSTMENT_AMOUNT");
+  }
+  const grants: Array<{ assetCode: "free" | "paid"; amount: number }> = [];
+  if (isPositiveCents(freeCents)) grants.push({ assetCode: "free", amount: yuanOf(freeCents) });
+  if (isPositiveCents(paidCents)) grants.push({ assetCode: "paid", amount: yuanOf(paidCents) });
+  return grants;
 }
 
 function withPlayerAssetLease<T>(dependencies: StaffAssetServiceDependencies, playerId: string, action: () => Promise<T>): Promise<T> {

@@ -139,6 +139,7 @@ function createTestEnvironment(): {
       shop_id TEXT NOT NULL REFERENCES shops(id),
       user_id TEXT NOT NULL REFERENCES users(id),
       role TEXT NOT NULL DEFAULT 'owner',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(shop_id, user_id)
     );
@@ -257,26 +258,11 @@ function createTestEnvironment(): {
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
-    CREATE TABLE IF NOT EXISTS shop_player_accounts (
-      shop_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      player_id TEXT NOT NULL,
-      verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (shop_id, user_id)
-    );
     CREATE TABLE IF NOT EXISTS shop_staff_accounts (
       shop_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       staff_id TEXT NOT NULL,
       PRIMARY KEY (shop_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS shop_platform_bindings (
-      shop_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      provider TEXT NOT NULL,
-      subject TEXT NOT NULL,
-      verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (shop_id, user_id, provider)
     );
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
@@ -475,7 +461,7 @@ describe("Worker Entrypoint & Root Application Suite", () => {
         dailyCap: 10000,
         botContact: "@wonder_bot",
         autoRegister: true,
-      });
+      }, "UTC");
       await db.batch(statements);
 
       // Access tenant overview
@@ -502,58 +488,6 @@ describe("Worker Entrypoint & Root Application Suite", () => {
         data: { pricingConfigs: Array<{ name: string }> };
       };
       expect(pricingData.data.pricingConfigs.length).toBeGreaterThan(0);
-    });
-
-    it("falls through to legacy router for un-prefixed player routes with deprecation headers", async () => {
-      const { env, sqlite, db } = createTestEnvironment();
-      const testApp = createApp();
-
-      const shopId = "legacy_shop_id";
-      const publicId = "default-store";
-      const userId = "bob_user_id";
-
-      sqlite.run("INSERT INTO users (id, role) VALUES (?, 'user')", [userId]);
-      sqlite.run(
-        "INSERT INTO shops (id, public_id, name, latitude, longitude, radius_meters, created_by) VALUES (?, ?, 'Default Store', 31.2, 121.4, 80, ?)",
-        [shopId, publicId, userId],
-      );
-      sqlite.run(
-        "INSERT INTO shop_billing_settings (shop_id, billing_enabled, identity_binding_required) VALUES (?, 1, 0)",
-        [shopId],
-      );
-
-      const playerId = "p_bob";
-      sqlite.run(
-        "INSERT INTO players (shop_id, id, display_name, status, created_at) VALUES (?, ?, 'Bob', 'active', CURRENT_TIMESTAMP)",
-        [shopId, playerId],
-      );
-      sqlite.run(
-        "INSERT INTO shop_player_accounts (shop_id, user_id, player_id) VALUES (?, ?, ?)",
-        [shopId, userId, playerId],
-      );
-
-      const tokenHash = await sha256("bob_token_raw");
-      sqlite.run(
-        "INSERT INTO auth_sessions (id, user_id, token_hash, expires_at) VALUES ('sess_bob', ?, ?, datetime('now', '+7 days'))",
-        [userId, tokenHash],
-      );
-
-      // Legacy player endpoint
-      const legacyRes = await testApp.request(
-        "https://prism.test/api/v1/player/me",
-        {
-          headers: {
-            authorization: "Bearer bob_token_raw",
-            "x-prism-shop-code": publicId,
-          },
-        },
-        env,
-      );
-
-      expect(legacyRes.status).toBe(200);
-      expect(legacyRes.headers.get("deprecation")).toBe("true");
-      expect(legacyRes.headers.get("sunset")).toBeDefined();
-      expect(legacyRes.headers.get("link")).toContain("successor-version");
     });
 
     it("returns centralized 404 for unknown routes", async () => {
@@ -657,6 +591,42 @@ describe("Worker Entrypoint & Root Application Suite", () => {
       expect(res.status).toBe(200);
       expect(fetchedAssetUrl).toBe("https://prism.test/assets/bundle.js");
       expect(await res.text()).toBe("console.log('prism')");
+    });
+
+    it("returns 404 no-store for missing /assets/* files and SPA-falls back only HTML routes", async () => {
+      const { env } = createTestEnvironment();
+      const assetFetcher = {
+        async fetch(req: Request) {
+          const url = new URL(req.url);
+          if (url.pathname === "/") {
+            return new Response("<!doctype html><div id='root'></div>", {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+          }
+          return new Response("Not Found", { status: 404 });
+        },
+      };
+      const workerEnv: Env = { ...env, ASSETS: assetFetcher as any };
+
+      const missingAsset = await worker.fetch(
+        new Request("https://prism.test/assets/index-stale.js", {
+          headers: { accept: "*/*" },
+        }),
+        workerEnv,
+      );
+      expect(missingAsset.status).toBe(404);
+      expect(missingAsset.headers.get("content-type")).toContain("text/plain");
+      expect(missingAsset.headers.get("cache-control")).toBe("no-store");
+
+      const spaRoute = await worker.fetch(
+        new Request("https://prism.test/merchant/DEMO01/settings", {
+          headers: { accept: "text/html,application/xhtml+xml" },
+        }),
+        workerEnv,
+      );
+      expect(spaRoute.status).toBe(200);
+      expect(spaRoute.headers.get("content-type")).toContain("text/html");
     });
 
     it("injects x-prism-revision header on health responses when PRISM_DEPLOY_REVISION is set", async () => {
@@ -782,10 +752,17 @@ describe("Worker Entrypoint & Root Application Suite", () => {
         "INSERT INTO shops (id, public_id, name, latitude, longitude, radius_meters, created_by) VALUES ('ny_shop', 'ny', 'New York Arcade', 40.7128, -74.0060, 80, 'u1')",
       );
 
+      sqlite.run(
+        "INSERT INTO shops (id, public_id, name, latitude, longitude, radius_meters, created_by) VALUES ('manual_shop', 'manual', 'Manual', 35.6812, 139.7671, 80, 'u1')",
+      );
+      sqlite.run("INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('manual_shop','store.profile',?,?)",
+        [JSON.stringify({ manualTimeZone: true, timeZone: "UTC" }), new Date().toISOString()]);
+
       // Run migration
       const res1 = await migrateShopLocationTimeZones(db);
       expect(res1.applied).toBe(true);
-      expect(res1.shops).toBe(2);
+      expect(res1.shops).toBe(3);
+      expect(sqlite.query("SELECT json_extract(value_json,'$.timeZone') AS zone FROM app_settings WHERE shop_id='manual_shop' AND key='store.profile'").get()).toEqual({ zone: "UTC" });
 
       // Verify profile app_settings
       const tokyoProfile = sqlite
@@ -949,7 +926,7 @@ describe("Worker Entrypoint & Root Application Suite", () => {
       expect(versionRes.status).toBe(200);
       expect(assetsFetched).toBe(false);
 
-      // 3. /rpc/* must reach legacyRouter, not ASSETS
+      // Removed API paths must still be kept out of the SPA asset handler.
       assetsFetched = false;
       await worker.fetch(
         new Request("https://prism.test/rpc/player/assets"),

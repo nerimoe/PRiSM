@@ -1,5 +1,4 @@
-import type { AssetDefinition, AssetHolding, AssetHoldingChanges, AssetLedgerEntry, AssetTransaction, PricingEffect } from "./assets";
-import type { BusinessItem, BusinessItemOrder } from "./business-items";
+import type { AssetDefinition, AssetHolding, PricingEffect } from "./assets";
 import type {
   DeviceEvent,
   DeviceOperation,
@@ -8,19 +7,10 @@ import type {
   DeviceStateValue,
 } from "./device-events";
 import type { PricingConfig } from "./pricing-config";
-import type { Present, RedeemCode, RedeemRecord } from "./redeem";
+import type { Present, PresentClaim, RedeemCode } from "./redeem";
 import type { Session } from "./session";
-import type { PastAppliedAdjustment, PlayerCheckout, SettlementRecord } from "./settlement";
+import type { PastAppliedAdjustment, SettlementRecord } from "./settlement";
 import type { Cents } from "./money";
-
-export type CheckoutCommit = {
-  assets: Parameters<AssetRepository["commitAssetTransaction"]>[0] | null;
-  checkout: PlayerCheckout;
-  settlements: readonly SettlementRecord[];
-  sessions: readonly Session[];
-  pricingHistory: readonly PricingHistoryEntry[];
-  pricingCapHistory: readonly PricingCapHistoryEntry[];
-};
 
 export type PricingHistoryLookupKey = {
   pricingConfigId: string;
@@ -128,10 +118,6 @@ export type SystemRepository = {
   saveApiTokens?(tokens: readonly ApiToken[]): Promise<void>;
   listApiTokens(): Promise<ApiToken[]>;
   findActiveApiTokenByHash(tokenHash: string): Promise<ApiToken | null>;
-  updateApiTokenLastUsed(tokenId: string, usedAt: Date): Promise<void>;
-  revokeApiToken(tokenId: string, revokedAt: Date): Promise<void>;
-  setAppSetting(key: string, value: unknown): Promise<void>;
-  setAppSettings?(settings: readonly { key: string; value: unknown }[]): Promise<void>;
   getAppSetting<T = unknown>(key: string): Promise<T | null>;
   listAppSettings(): Promise<Array<{ key: string; value: unknown; updatedAt: Date }>>;
 };
@@ -150,24 +136,29 @@ export type PlayerIdentity = {
   provider: string;
   subject: string;
   createdAt: Date;
-  /** What this identity's platform calls the player, as it last said. */
-  displayName?: string | null;
+  /** Flat scoped names map (e.g. `{ default: "...", "group:<id>": "..." }`). */
+  names?: Record<string, string>;
+};
+
+export type PlayerDeleteBlockers = {
+  sessions: number;
+  checkouts: number;
+  tableSeats: number;
+  pricingHistory: number;
+  presentClaims: number;
+  deviceOperations: number;
+  activeOccupancies: number;
 };
 
 export type PlayerRepository = {
   findById(playerId: string): Promise<Player | null>;
   listPlayers(): Promise<Player[]>;
-  save(player: Player): Promise<void>;
-  updateStatus(playerId: string, status: PlayerStatus): Promise<void>;
+  findDeleteBlockers?(playerId: string): Promise<PlayerDeleteBlockers>;
 };
 
 export type PlayerIdentityRepository = {
-  save(identity: PlayerIdentity): Promise<void>;
-  delete(playerId: string, provider: string, subject: string): Promise<void>;
   findPlayerByIdentity(provider: string, subject: string): Promise<Player | null>;
   listByPlayerId(playerId: string): Promise<PlayerIdentity[]>;
-  /** Keep what a platform calls the player on this identity. */
-  setName?(provider: string, subject: string, name: string): Promise<void>;
 };
 
 export type PlayerSessionRepository = {
@@ -177,27 +168,20 @@ export type PlayerSessionRepository = {
 };
 
 /**
- * One lifecycle transition: the sessions it closes and opens, written in a
- * single batch so neither half of a plan switch is committed alone. Sessions
- * closed and opened at the same instant are the record of a switch.
+ * One lifecycle transition: the sessions it closes and opens, committed as one
+ * effect so neither half of a plan switch happens alone. Sessions closed and
+ * opened at the same instant are the record of a switch.
  */
 export type SessionTransitionWrite = {
   close: readonly Session[];
   create: readonly Session[];
 };
 
+/** The visits of a shop's players. They change only as the effect of an event (`ShopEventStore`). */
 export type SessionRepository = {
   findActiveByPlayerId(playerId: string): Promise<Session[]>;
   findById(sessionId: string): Promise<Session | null>;
   findUnpaidClosedByPlayerId(playerId: string): Promise<Session[]>;
-  save(session: Session): Promise<void>;
-  saveMany?(sessions: readonly Session[]): Promise<void>;
-  /**
-   * Closes and creates sessions atomically. A close only applies to a session
-   * that is still active, and the unique active-plan index refuses a second
-   * session for one plan, so a transition planned from stale state fails whole.
-   */
-  applyTransition?(input: SessionTransitionWrite): Promise<void>;
 };
 
 export type OperationLockRepository = {
@@ -205,44 +189,35 @@ export type OperationLockRepository = {
   release(scope: string, resourceId: string, lockId: string): Promise<void>;
 };
 
+/** What players hold now. It moves only as the effect of an event (`ShopEventStore`). */
 export type AssetRepository = {
   listAssetHoldings(playerId: string): Promise<AssetHolding[]>;
-  commitAssetTransaction(input: {
-    transaction: AssetTransaction;
-    holdingChanges: AssetHoldingChanges;
-    assetLedgerEntries: readonly AssetLedgerEntry[];
-  }): Promise<void>;
-  listLedgerEntriesByPlayerId(playerId: string): Promise<AssetLedgerEntry[]>;
-  listTransactionsByPlayerId(playerId: string): Promise<AssetTransaction[]>;
 };
 
+/** Read only: an asset definition is written by the event that edits it. */
 export type AssetDefinitionRepository = {
-  save(definition: AssetDefinition): Promise<void>;
-  saveMany?(definitions: readonly AssetDefinition[]): Promise<void>;
   findByCode(type: string, code: string): Promise<AssetDefinition | null>;
   listAll(): Promise<AssetDefinition[]>;
 };
 
+/** Read only: a billing effect is written by the event that edits it. */
 export type PricingEffectRepository = {
-  save(effect: PricingEffect): Promise<void>;
   findById(effectId: string): Promise<PricingEffect | null>;
   listAll(): Promise<PricingEffect[]>;
 };
 
+/** Read only: presents and redeem codes are written by the events that add or edit them. */
 export type RedeemRepository = {
   findRedeemCodeByCode(code: string): Promise<RedeemCode | null>;
   findRedeemCodeById(codeId: string): Promise<RedeemCode | null>;
   findPresentById(presentId: string): Promise<Present | null>;
-  savePresent(present: Present): Promise<void>;
   listPresents(): Promise<Present[]>;
-  saveRedeemCode(code: RedeemCode): Promise<void>;
-  saveRedeemCodes?(codes: readonly RedeemCode[]): Promise<void>;
   listRedeemCodes(): Promise<RedeemCode[]>;
-  listRedeemRecords(): Promise<RedeemRecord[]>;
+  listPresentClaims(): Promise<PresentClaim[]>;
   getRedemptionCounts(codeId: string, playerId: string, presentId: string): Promise<{ codeUses: number; playerPresentUses: number }>;
   countRedeemCodeUses(codeId: string): Promise<number>;
-  hasPlayerRedeemedPresent(playerId: string, presentId: string): Promise<boolean>;
-  saveRedeemRecord(record: RedeemRecord): Promise<void>;
+  /** How often the player has had a present, by whatever way. */
+  countPresentClaims(playerId: string, presentId: string): Promise<number>;
 };
 
 /** A state value to write only if it differs from what is stored. */
@@ -278,6 +253,30 @@ export type DeviceRecord = {
   states?: readonly { write: DeviceStateWrite; event?: DeviceEvent }[];
 };
 
+export type DeviceEventScope = "all" | "non_resource" | "resource";
+
+export type ListShopEventsInput = {
+  scope?: DeviceEventScope;
+  deviceId?: string;
+  capability?: string;
+  excludeCapabilities?: readonly string[];
+  names?: readonly string[];
+  excludeNames?: readonly string[];
+  /** Return only events that recorded state-changing effects (`effects_json IS NOT NULL`). */
+  onlyEffects?: boolean;
+  /** Orders that staff have voided and not restored, or all the others. */
+  orderStatus?: "valid" | "voided";
+  /** The marks put on these orders. */
+  marksOf?: readonly string[];
+  playerId?: string;
+  /** Inclusive lower bound on `occurred_at`. */
+  from?: Date;
+  /** Inclusive upper bound on `occurred_at`. */
+  to?: Date;
+  limit: number;
+  before?: string;
+};
+
 export type DeviceEventRepository = {
   /**
    * Returns the events that were written, in the order given. A `change` whose
@@ -289,6 +288,11 @@ export type DeviceEventRepository = {
    * events that came through it (`via.resourceId`), each listed once.
    */
   listEvents(input: { deviceId: string; limit: number; before?: string }): Promise<DeviceEvent[]>;
+  /**
+   * Shop-wide operation and event history across all resources and non-resource
+   * shop events, newest first, with optional filtering and cursor pagination.
+   */
+  listShopEvents?(input: ListShopEventsInput): Promise<DeviceEvent[]>;
   getOperation(id: string): Promise<DeviceOperation | null>;
   listOperationsByPlayer(playerId: string): Promise<DeviceOperation[]>;
   listRecentOperations(limit: number): Promise<DeviceOperation[]>;
@@ -306,10 +310,8 @@ export type MachineConnection = {
   disconnectedAt?: Date;
 };
 
+/** The bills of a shop. They are written only as the effect of an event (`ShopEventStore`). */
 export type SettlementRepository = {
-  saveSettlement(record: SettlementRecord): Promise<void>;
-  saveSettlements?(records: readonly SettlementRecord[]): Promise<void>;
-  saveCheckout(checkout: PlayerCheckout, records: readonly SettlementRecord[]): Promise<void>;
   findSettlementBySessionId(sessionId: string): Promise<SettlementRecord | null>;
   listPastAppliedAdjustmentsByPlayerId(playerId: string): Promise<PastAppliedAdjustment[]>;
 };
@@ -323,9 +325,9 @@ export type ReportArchiveRepository = {
   }): Promise<boolean>;
 };
 
+/** Read only: a plan is written by the event that edits it, or by a scheduled change taking effect. */
 export type PricingConfigRepository = {
   findRelease?(releaseId: string): Promise<import("./pricing-config").PricingRelease | null>;
-  save(config: PricingConfig): Promise<void>;
   findById(configId: string): Promise<PricingConfig | null>;
   listAll(): Promise<PricingConfig[]>;
   listEnabled(): Promise<PricingConfig[]>;
@@ -336,7 +338,6 @@ export type PricingHistoryRepository = {
     playerId: string,
     keys: readonly PricingHistoryLookupKey[],
   ): Promise<Record<string, Cents>>;
-  appendEntries(entries: readonly PricingHistoryEntry[]): Promise<void>;
 };
 
 export type PricingCapHistoryRepository = {
@@ -344,19 +345,5 @@ export type PricingCapHistoryRepository = {
     playerId: string,
     keys: readonly PricingCapHistoryLookupKey[],
   ): Promise<Record<string, Cents>>;
-  appendEntries(entries: readonly PricingCapHistoryEntry[]): Promise<void>;
 };
 
-export type BusinessItemRepository = {
-  save(item: BusinessItem): Promise<void>;
-  findById(itemId: string): Promise<BusinessItem | null>;
-  listAll(): Promise<BusinessItem[]>;
-};
-
-export type BusinessItemOrderRepository = {
-  save(order: BusinessItemOrder): Promise<void>;
-  findById(orderId: string): Promise<BusinessItemOrder | null>;
-  listAll(): Promise<BusinessItemOrder[]>;
-  listByPlayerId(playerId: string): Promise<BusinessItemOrder[]>;
-  countOpenByItemId(itemId: string): Promise<number>;
-};

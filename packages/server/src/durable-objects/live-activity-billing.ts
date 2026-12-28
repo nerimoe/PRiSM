@@ -1,4 +1,4 @@
-import { createD1Repositories } from "@prism/adapter-d1";
+import { shopReads } from "../events/shop-repositories.js";
 import { billEventLabel, billEvents, previewBillTimeline } from "@prism/application";
 import {
   addCents,
@@ -20,6 +20,7 @@ import { createShopDependencies } from "../middleware/tenant.js";
 import type { Env, TenantShop } from "../bindings.js";
 import { liveActivityConfig } from "./live-activity-push.js";
 import { logger } from "../log.js";
+import { ACCOUNT_PROFILES_SQL } from "../resources/account-profiles.js";
 
 const log = logger("live-activity");
 
@@ -97,7 +98,7 @@ async function calculateActivityBill(
   now: Date,
 ): Promise<{ snapshot: ActivitySnapshot; events: { at: Date; label: string }[] } | null> {
   await ensureD1UtcPricing(env.DB, now);
-  const repos = createD1Repositories({
+  const repos = shopReads({
     db: env.DB,
     shopId,
     now: () => now,
@@ -120,7 +121,9 @@ async function calculateActivityBill(
       COALESCE(b.machine_geo, 0) AS machine_geo,
       COALESCE(b.bot_contact, '') AS bot_contact,
       CASE WHEN s.hero_data IS NULL OR s.hero_data = '' THEN NULL ELSE '/api/v1/shops/' || s.public_id || '/hero?v=' || COALESCE(s.hero_hash, 'original') END AS hero_url,
-      COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone
+      COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone,
+      COALESCE((SELECT json_extract(value_json, '$.enabled') FROM app_settings WHERE shop_id = s.id AND key = 'player.privacy'), 0) AS privacy_mode_enabled,
+      (SELECT value_json FROM app_settings WHERE shop_id = s.id AND key = 'player.binding_policy') AS binding_policy_json
     FROM shops s
     LEFT JOIN shop_billing_settings b ON b.shop_id = s.id
     WHERE s.public_id = ? OR s.id = ?`,
@@ -322,7 +325,7 @@ export async function refreshActivityBill(
   if (!env.LIVE_BILLING || !liveActivityConfig(env)) return;
   const token = await env.DB.prepare(
     `SELECT t.id FROM live_activity_tokens t
-    JOIN shop_player_accounts a ON a.shop_id=t.shop_id AND a.user_id=t.user_id
+    JOIN ${ACCOUNT_PROFILES_SQL} a ON a.shop_id=t.shop_id AND a.user_id=t.user_id
     WHERE t.shop_id=? AND a.player_id=? AND t.session_id IS NOT NULL LIMIT 1`,
   )
     .bind(shopId, playerId)

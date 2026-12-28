@@ -1,3 +1,4 @@
+import type { ShopPermission } from "@prism/core";
 import { activeLocale, rememberPlayerText } from "./i18n";
 import { PlayerReadCache, subscribeRead } from "./player-read-cache";
 import { pageReport } from "./ui/page-report";
@@ -16,6 +17,87 @@ export type User = {
   hasShops?: boolean;
 };
 
+export type McpPermission =
+  | "read:players"
+  | "read:billing"
+  | "read:reports"
+  | "read:resources"
+  | "read:machines"
+  | "manage:authorizations"
+  | "write:players"
+  | "write:sessions"
+  | "write:billing"
+  | "write:resources"
+  | "write:devices"
+  | "write:machines"
+  | "write:files"
+  | "write:shell"
+  | "write:kiosk";
+
+export type McpPermissionRisk = "low" | "medium" | "high" | "critical";
+
+export type McpPermissionDefinition = {
+  id: McpPermission;
+  group: "read" | "write";
+  requiredScope: "prism:read" | "prism:write";
+  risk: McpPermissionRisk;
+  title: { zh: string; en: string };
+  description: { zh: string; en: string };
+  tools: string[];
+};
+
+export type McpAuthorizationStatus =
+  | "active"
+  | "renewable"
+  | "expired"
+  | "revoked";
+
+export type McpAuthorizedShop = {
+  id: string;
+  publicId: string;
+  name: string;
+  staffRole: "owner" | "manager" | "viewer" | null;
+  canWrite: boolean;
+};
+
+export type AccessibleMcpShop = {
+  id: string;
+  publicId: string;
+  name: string;
+  timeZone: string;
+  staffRole: "owner" | "manager" | "viewer";
+  canWrite: boolean;
+};
+
+export type McpAuthorizationSession = {
+  id: string;
+  clientId: string;
+  clientName: string;
+  shopIds: string[];
+  shops: McpAuthorizedShop[];
+  redirectUri: string;
+  requestedScope: string;
+  scope: string;
+  permissions: McpPermission[];
+  offlineAccessRequested: boolean;
+  offlineAccessEnabled: boolean;
+  status: McpAuthorizationStatus;
+  accessActive: boolean;
+  refreshActive: boolean;
+  accessExpiresAt: string | null;
+  refreshExpiresAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+  lastRefreshedAt: string | null;
+  revokedAt: string | null;
+  revokedReason: string | null;
+  userAgent: string | null;
+  canWrite: boolean;
+  hasAccessibleShop: boolean;
+};
+
 export type Card = {
   id: string;
   label: string;
@@ -25,56 +107,12 @@ export type Card = {
   disabledAt?: string | null;
 };
 
-export type PublicResource = {
-  /** A card can be added at this cabinet's reader. */
-  cardCapture?: boolean;
-  kind: "machine" | "door";
-  capabilities: { power: boolean; climate?: boolean; coin: boolean; card: boolean; door: boolean; mahjong?: boolean };
-  webOnly?: boolean;
-  /** Using it needs its pricing plan running; a free resource needs nothing. */
-  billed?: boolean;
-  publicId: string;
-  name: string;
-  shop: {
-    name: string;
-    publicId?: string;
-    locationEnabled?: boolean;
-    machineGeo?: boolean;
-    webUrl?: string;
-    heroUrl?: string | null;
-    latitude: number;
-    longitude: number;
-    radiusMeters: number;
-  };
-};
-
-export type MachineLoginResult = {
-  ok: true;
-  /**
-   * Direct-connect machines report whether the game took the card or never
-   * read it. Others only say sent.
-   */
-  card?: "read" | "not_read" | "sent";
-  /** What to show: inline ones on the card row, dialogs only when something went wrong. */
-  notices?: Notice[];
-  coin?: {
-    status: "sent" | "skipped" | "failed" | "unknown";
-    operationId: string;
-    reason?: string;
-  };
-};
-
-export type ResourceSession = {
-  ticket: string;
-  expiresIn: number;
-  machine: PublicResource;
-};
-
 export type Shop = {
   id: string;
   publicId: string;
   name: string;
   timeZone?: string;
+  timeZoneOverride?: string | null;
   heroUrl?: string | null;
   latitude: number;
   longitude: number;
@@ -103,6 +141,8 @@ export type DeviceEvent = {
   device?: { id: string; name: string | null } | null;
   /** Whom it was about: the player who asked, or the one staff acted for. */
   player?: { id: string; name: string | null } | null;
+  /** The staff member who triggered or handled the operation, when applicable. */
+  staff?: { id: string; name: string | null } | null;
   /**
    * Where it came into the platform; `resource` names the shop's own resource
    * it came through (a bot), when that is not the one whose history this is.
@@ -118,13 +158,17 @@ export type DeviceEvent = {
   parentOperationId: string | null;
   at: string;
   payload: Record<string, unknown>;
+  /** Self-declared human-readable title and detail lines emitted by the server. */
+  display?: import("@prism/core").EventDisplayDescription;
+  /** Self-declared human-readable effect descriptions emitted by the server. */
+  effects?: import("@prism/core").EffectDescription[];
 };
 
 /** Who is on a resource now, as the resources page shows it. */
 export type ResourceOccupancyView = {
   resourceId: string;
   capacity: number;
-  /** The capability that decides who is on it, e.g. `hinata_io` or `mahjong`. */
+  /** The capability that decides who is on it, e.g. `hinata_io` or `table`. */
   source: string;
   /** `billing`: the player has a bill running at the shop; a seat can be held before one starts. */
   occupants: Array<{ playerId: string; displayName: string | null; startedAt: string; lastSeenAt: string; expiresAt: string | null; billing?: boolean }>;
@@ -142,10 +186,15 @@ export type OccupancyHistoryEntry = {
   endReason: "timeout" | "replaced" | "left" | "billing_ended" | null;
 };
 
+export type ShopAsset = { assetType: string; assetCode: string; quantity: number };
+export type ShopProduct = { id: string; name: string; costs: ShopAsset[]; delivery: { kind: "physical"; instructions: string } | { kind: "virtual"; assets: ShopAsset[] } };
 export type Resource = {
+  shop?: { products: ShopProduct[] } | null;
+  /** What the kiosk has left of the products it counts, by product id. */
+  shopStock?: Record<string, number> | null;
   /** `startWhen`: the game plan starts once the table is full (`full`, the default) or as each player sits down (`seated`). */
-  mahjong?: { capacity: number; pricingConfigIds: string[]; startWhen?: "full" | "seated" } | null;
-  /** How many people can use it at once; 0 for one nobody occupies. A mahjong table's is its size. */
+  table?: { capacity: number; pricingConfigIds: string[]; startWhen?: "full" | "seated" } | null;
+  /** How many people can use it at once; 0 for one nobody occupies. A table's is its size. */
   capacity?: number;
   /** How long someone counts as on it after the last sign of them; also its idle time. */
   occupancyMinutes?: number;
@@ -154,6 +203,8 @@ export type Resource = {
   coinAfterSwipe: boolean;
   /** Most credits a platform coin may leave on the cabinet (direct connection); null for no limit. */
   coinCap?: number | null;
+  /** The limit of the game that runs now. */
+  coinNowCap?: number | null;
   /** What a direct IO last reported: version, reader count, credits on the cabinet. Null for any other device. */
   io?: { version: string | null; readers: number | null; credit: number | null } | null;
   hasHinata: boolean;
@@ -164,18 +215,42 @@ export type Resource = {
   /** A Home Assistant `climate.*` entity, such as an air conditioner. */
   climate?: { connectionId?: string | null; url: string; entityId: string } | null;
   ttlockLockId: number | null;
-  /** The HINATA IO's named keys, shown as buttons in the admin; the coin may press one of them. */
-  keys?: { id: string; name: string; key: number }[];
+  /** Cached TTLock cloud/webhook state (`door/summary` in device_state). */
+  door?: DoorSummary | null;
+  /** Unified cabinet buttons (`keys` capability): keyboard (Launcher/IO) or GPIO pulse (IoT). */
+  hasKeys?: boolean;
+  keys?: ResourceButton[];
   /**
-   * The resource's coin, a capability of its own: how it goes in (`key`: the
-   * IO presses `keyId`), the limit and the coin after a swipe. Null when the
-   * resource takes no coin. The flat `coin*` fields say the same for older code.
+   * The resource's coin, a capability of its own: picks one button in `keys`,
+   * plus direct-IO credit limit/auto-coin and optional GPIO hardware feedback.
    */
-  coin?: { method: "key"; keyId: string | null; cap: number | null; afterSwipe: boolean } | null;
-  coinMethod?: "key";
+  coin?: ResourceCoinConfig | null;
   coinKeyId?: string | null;
   coinKey: number;
   coinEnabled?: boolean;
+  /** Host launcher capability (`host`). */
+  host?: HostConfig | null;
+  hasHostToken?: boolean;
+  hostWsUrl?: string | null;
+  hostOnline?: boolean | null;
+  hostVersion?: string | null;
+  hostProgram?: string | null;
+  /** The Launcher holds its automatic start back, as it last said; null when the machine has no Launcher. */
+  hostMaintenance?: boolean | null;
+  /** Hardware-agnostic IoT controller capability (`iot`). */
+  iot?: IotConfig | null;
+  hasIotToken?: boolean;
+  iotWsUrl?: string | null;
+  iotOnline?: boolean | null;
+  iotVersion?: string | null;
+  iotModel?: string | null;
+  iotBindings?: ShopNodeBinding[];
+  /** Whether this resource has a player-facing QR / NFC link. */
+  hasLink?: boolean;
+  /** Resource-level location verification override. */
+  locationOverride?: ResourceLocationOverride;
+  /** Explicit `shop_nodes.id` when HINATA IO uses direct mode. */
+  hinataNodeId?: string | null;
   id: string;
   publicId: string;
   shopId: string;
@@ -194,35 +269,527 @@ export type Resource = {
   relayOnline?: boolean | null;
   /** The connected IO still encrypts payloads, which embedded mode cannot read. */
   relayE2ee?: boolean | null;
-  /** A shop bot's settings; null for a resource that is not a bot. Its token is only shown when issued. */
-  bot?: BotSettings | null;
-  /** Whether the bot has an active credential, as a device has a relay token. */
-  hasBotToken?: boolean;
-  /** First authenticated use of the current bot credential, not its live connection status. */
-  botLastUsedAt?: string | null;
-  /** A current authenticated Bot WebSocket; null when the hub cannot be queried. */
-  botOnline?: boolean | null;
   /** The group whose default plan this resource bills; "default" for the shop's default group. */
   resourceGroupId?: string;
   /** A plan of its own that replaces the group's; null to follow the group. */
   pricingConfigOverrideId?: string | null;
 };
 
+export type NodeKind = "hinata_io" | "launcher" | "iot";
+
+export type IotNodeConfig = {
+  haWatch: boolean;
+  ble: { enabled: boolean; beaconId: number | null; txPower: number };
+};
+
+export type ShopNodeBinding = {
+  deviceId: string;
+  deviceName: string;
+  capability: string;
+  pin?: number;
+  direction?: "output" | "input";
+  signal?: string;
+  label?: string;
+};
+
+export type ShopNode = {
+  id: string;
+  shopId: string;
+  kind: NodeKind;
+  name: string;
+  enabled: boolean;
+  channel: string;
+  hasToken: boolean;
+  wsUrl: string;
+  config: Record<string, unknown>;
+  online: boolean | null;
+  version: string | null;
+  model: string | null;
+  program: string | null;
+  e2ee: boolean;
+  bindings: ShopNodeBinding[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ShopBeacon = {
+  nodeId: string;
+  nodeName: string;
+  resourceId: string | null;
+  beaconId: number;
+  txPower: number;
+  rssiThreshold: number;
+  online: boolean;
+};
+
+export type ShopLocationMode = "gps" | "ble";
+export type ResourceLocationMode = "inherit" | "require" | "none";
+
+export function normalizeResourceLocationMode(mode: string | undefined | null): ResourceLocationMode {
+  if (mode === "none") return "none";
+  if (mode === "require" || mode === "ble" || mode === "gps") return "require";
+  return "inherit";
+}
+
+export type ResourceLocationOverride = {
+  mode: ResourceLocationMode;
+  beaconNodeId?: string | null;
+  rssiThreshold?: number | null;
+};
+
+export type ResourceButton =
+  | {
+      id: string;
+      name: string;
+      mode?: "keyboard";
+      key: number;
+    }
+  | {
+      id: string;
+      name: string;
+      mode: "gpio";
+      nodeId: string;
+      pin: number;
+      pulseMs: number;
+      activeLow: boolean;
+    };
+
+/** The cabinet's card and coin, or typing. */
+export type GameControls = "cabinet" | "text";
+export type GameAccess = { mode: "none" } | { mode: "everyone" } | { mode: "groups"; groupIds: string[] };
+export type GameCoin = { keyId: string | null; cap: number | null; afterSwipe: boolean };
+
+export type HostProgram = {
+  /** How the platform and the launcher refer to the program. Never typed or shown. */
+  name: string;
+  path: string;
+  /** The game's name; the identifier stands in without one. */
+  title?: string;
+  /** Absent is `cabinet`. */
+  controls?: GameControls;
+  /** Absent is `none`. */
+  access?: GameAccess;
+  /** This game's own coin; absent follows the machine's. A null key takes none. */
+  coin?: GameCoin;
+  /** Game data pack directories for smart unpack. */
+  dataDirs?: string[];
+};
+
+export type HostUpdateSource =
+  | { mode: "platform" }
+  | { mode: "github" }
+  | { mode: "mirror"; prefix: string }
+  | { mode: "custom"; manifestUrl: string };
+
+export type HostConfig = {
+  nodeId: string;
+  defaultProgram: string | null;
+  programs: HostProgram[];
+  allowedRoots?: string[];
+  updateSource?: HostUpdateSource;
+};
+
+export type IotConfig = {
+  nodeId: string;
+  haWatch: boolean;
+  ble: {
+    enabled: boolean;
+    beaconId: number | null;
+    txPower: number;
+    rssiThreshold: number;
+  };
+};
+
+export type HostStatus = {
+  bound: boolean;
+  online: boolean | null;
+  program: string | null;
+  version: string | null;
+  nodeId: string | null;
+  /** The kiosk background service: connected apart from the Launcher, and null where there is none. */
+  service?: { online: boolean; connection?: string | null } | null;
+  /** Changes whenever the Launcher connects again. */
+  connection?: string | null;
+  config: {
+    default: string | null;
+    programs: HostProgram[];
+    allowedRoots?: string[];
+    updateSource?: HostUpdateSource;
+  } | null;
+};
+
+export type CoinFeedbackSignal = "cabinet.coin" | "cabinet.consumed" | "cabinet.activity";
+export type CoinFeedbackEdge = "falling" | "rising" | "both";
+
+export type ResourceCoinConfig = {
+  keyId?: string | null;
+  cap?: number | null;
+  afterSwipe?: boolean;
+  feedbackNodeId?: string | null;
+  feedbackPin?: number | null;
+  feedbackEdge?: CoinFeedbackEdge;
+  feedbackDebounceMs?: number;
+  feedbackSignal?: CoinFeedbackSignal;
+};
+
+export type HostFsEntry = {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modifiedMs: number | null;
+};
+
+export type HostPowerShellResult = {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  stdoutTruncated?: boolean;
+  stderrTruncated?: boolean;
+};
+
+export type HostInstall = { wsUrl: string; launcherToken: string; agentToken: string | null };
+
+export type AgentStatus = { provisioned: boolean; online: boolean; version: string | null };
+
+export type KioskApp = { path: string; resolved: string; autoLaunch: boolean };
+
+export type KioskProfile = { id: string; kind: "allowed_apps" | "single_app"; apps: KioskApp[] };
+
+/** The Windows Assigned Access configuration as the machine's Agent reads it. */
+export type KioskState = {
+  configured: boolean;
+  /** The machine has a kiosk whose configuration Windows does not give back. */
+  hidden?: boolean;
+  revision: string;
+  xml: string;
+  profiles: KioskProfile[];
+  /** Applied, but the kiosk account has not signed in under it yet. */
+  pending: { appliedAt: number; watched: boolean } | null;
+  lastRollback: { at: number; reason: string } | null;
+  canRestore: boolean;
+  /** Where the installer put the Launcher. */
+  launcherPath: string;
+  /** The configuration starts a Launcher from another place. */
+  launcherMoved: boolean;
+};
+
+/** How the background service keeps itself up to date (0.3.17 on). */
+export type AgentSelf = {
+  version: string;
+  /** Without the key built in, it cannot check updates of itself. */
+  supported: boolean;
+  auto: boolean;
+  updating: string | null;
+  updatedFrom: string | null;
+  updatedAt: number | null;
+  failure: { version: string; reason: string; at: number; count: number } | null;
+};
+
+/** Windows' own dialogs on the machine, one switch each, with what was changed for it. */
+export type QuietState = {
+  items: Array<{
+    id: string;
+    /** The dialogs are kept away. */
+    on: boolean;
+    /** Something is left to do once the kiosk account signs in. */
+    waiting: boolean;
+    error: string | null;
+    changes: Array<{ place: string; account: string | null; name: string; before: string | number | null; after: string | number; at: number }>;
+  }>;
+  history: Array<{ at: number; item: string; text: string }>;
+  error: string | null;
+};
+
+export type KioskAccount = { name: string; autoLogon: boolean };
+
+export type KioskBlocked = { path: string; count: number; lastAt: number };
+
+export type AgentCommandInput =
+  | { action: "exec"; script: string; passphrase: string; timeoutMs?: number }
+  | { action: "kiosk.get" }
+  | { action: "kiosk.edit"; revision: string; profileId?: string; add?: string[]; remove?: string[] }
+  | { action: "kiosk.replace"; revision: string; xml: string }
+  | { action: "kiosk.restore" }
+  | { action: "kiosk.blocked" }
+  | { action: "kiosk.accounts" }
+  | { action: "self.get" }
+  | { action: "self.update" }
+  | { action: "quiet.get" }
+  | { action: "quiet.set"; items: Record<string, boolean> }
+  | { action: "kiosk.relocate"; revision: string }
+  | { action: "kiosk.create"; revision: string; account: string | null; apps: string[]; overwrite?: boolean };
+
+export type HostDownloadInspectFile = {
+  id: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  sizeUnknown?: boolean;
+  sha1?: string | null;
+  restricted?: boolean;
+  exists: boolean;
+  existingSize?: number | null;
+  existingIsDir?: boolean;
+};
+
+export type HostDownloadInspectResult = {
+  kind: "qq_flash" | "https";
+  title: string;
+  destDir: string;
+  expiredAt?: number | null;
+  totalFiles: number;
+  totalSize: number;
+  truncated?: boolean;
+  files: HostDownloadInspectFile[];
+};
+
+export type HostDownloadTaskFile = {
+  id: string;
+  name: string;
+  relativePath: string;
+  size: number;
+  sizeUnknown?: boolean;
+  downloadedBytes: number;
+  status: "pending" | "downloading" | "completed" | "skipped" | "failed";
+  error?: string | null;
+};
+
+export type HostDownloadTask = {
+  taskId: string;
+  kind: "qq_flash" | "https";
+  title: string;
+  destDir: string;
+  conflict: "skip" | "overwrite";
+  status: "downloading" | "captcha_required" | "completed" | "failed" | "cancelled";
+  totalFiles: number;
+  completedFiles: number;
+  skippedFiles: number;
+  failedFiles: number;
+  totalBytes: number;
+  downloadedBytes: number;
+  bytesPerSec: number;
+  currentFile?: string | null;
+  captcha?: {
+    appId: string;
+    attempts: number;
+    message: string;
+  } | null;
+  error?: string | null;
+  files: HostDownloadTaskFile[];
+};
+
+export type HostSmartPackage = {
+  id: string;
+  name: string;
+  relPath: string;
+  marker: string;
+  fileCount: number;
+  totalBytes: number;
+};
+
+export type HostSmartPlacedPackage = {
+  packageId: string;
+  name: string;
+  destPath: string;
+  status: "placed" | "skipped";
+};
+
+export type HostArchiveTask = {
+  taskId: string;
+  format: "opt" | "app" | "zip" | "7z";
+  name: string;
+  sourcePath: string;
+  destDir: string;
+  conflict: "skip" | "overwrite";
+  status: "extracting" | "awaiting_confirm" | "placing" | "completed" | "failed" | "cancelled";
+  extractedFiles: number;
+  skippedFiles: number;
+  totalBytes: number;
+  extractedBytes: number;
+  currentFile?: string | null;
+  error?: string | null;
+  smart?: boolean;
+  autoPlace?: boolean;
+  stagingDir?: string | null;
+  packages?: HostSmartPackage[];
+  placedPackages?: HostSmartPlacedPackage[];
+  placedCount?: number;
+  skippedPackages?: number;
+};
+
+export type HostTaskEntry = {
+  kind: "download" | "archive" | "update" | "sync";
+  startedAt: number;
+  canRetry: boolean;
+  task: {
+    taskId: string; status: string; title?: string; name?: string; destDir?: string;
+    currentFile?: string | null; error?: string | null; version?: string | null;
+    totalBytes?: number; downloadedBytes?: number; extractedBytes?: number; bytesPerSec?: number;
+  };
+};
+export type HostCommandInput =
+  | { action: "stop" }
+  | { action: "switch"; name: string }
+  | { action: "key"; key: number; count?: number }
+  | { action: "text"; text: string }
+  | { action: "tasks.remove"; taskId: string }
+  | { action: "tasks.list" }
+  | { action: "tasks.retry"; taskId: string }
+  | { action: "maintenance.set"; enabled: boolean }
+  | { action: "log.read" }
+  | { action: "update.check" }
+  | { action: "update.apply"; path?: string; url?: string; sha256?: string; signature?: string; force?: boolean }
+  | { action: "screenshot"; monitor?: number }
+  | { action: "reboot" }
+  | { action: "shutdown" }
+  | { action: "fs.list"; path: string }
+  | { action: "fs.read"; path: string; encoding?: "utf8" | "base64" }
+  | { action: "fs.write"; path: string; content: string; encoding?: "utf8" | "base64"; createDirs?: boolean }
+  | { action: "fs.mkdir"; path: string; recursive?: boolean }
+  | { action: "fs.rename"; from: string; to: string; overwrite?: boolean }
+  | { action: "fs.copy"; from: string; to: string; overwrite?: boolean }
+  | { action: "fs.delete"; path: string; recursive?: boolean }
+  | { action: "powershell"; script: string; cwd?: string; timeoutMs?: number; shell?: "powershell" | "pwsh" }
+  | { action: "download.inspect"; source: string; destDir: string }
+  | {
+      action: "download.start";
+      source: string;
+      destDir: string;
+      conflict: "skip" | "overwrite";
+      fileIds?: string[];
+      filename?: string;
+    }
+  | { action: "download.status"; taskId?: string }
+  | { action: "download.captcha"; taskId: string; ticket: string; randstr: string }
+  | { action: "download.cancel"; taskId?: string }
+  | {
+      action: "archive.extract";
+      path: string;
+      destDir?: string;
+      conflict: "skip" | "overwrite";
+      password?: string;
+      smart?: boolean;
+      autoPlace?: boolean;
+    }
+  | {
+      action: "archive.smartApply";
+      taskId: string;
+      placements: Array<{ packageId: string; destDir: string; folderName?: string }>;
+      conflict: "skip" | "overwrite";
+      cleanup?: boolean;
+    }
+  | { action: "archive.smartDiscard"; taskId?: string }
+  | { action: "archive.status"; taskId?: string }
+  | { action: "archive.cancel"; taskId?: string }
+  | { action: "sync.cancel"; taskId?: string };
+
+export type MerchantBot = {
+  id: string;
+  publicId: string;
+  shopId: string;
+  name: string;
+  enabled: boolean;
+  adapter: import("@prism/core").BotAdapterId;
+  config: import("@prism/core").BotConfigV2;
+  hasBotToken: boolean;
+  botLastUsedAt: string | null;
+  botOnline: boolean | null;
+  hasQqOfficialSecret: boolean;
+  qqOfficialWebhookUrl: string;
+  qqOfficialLastWebhookAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 /** What a shop bot offers players and staff; everything else it is told comes from the platform. */
+export type QqOfficialBotSettings = {
+  appId: string;
+  sandbox?: boolean;
+  richMessages?: boolean;
+  welcomeEnabled?: boolean;
+  nameDisplayMode?: "group_card" | "nickname";
+  quickActions?: import("@prism/core").BotQuickActionId[];
+  broadcastQuickActions?: boolean;
+  knownGroups?: Array<{
+    groupOpenId: string;
+    name?: string;
+    joinedAt: string;
+    rejectProactive?: boolean;
+    showAdminCommands?: boolean;
+  }>;
+};
+
+export type ShopBotChatConfig = {
+  channel: string;
+  name?: string;
+};
+
+export type ShopBotChat = {
+  channel: string;
+  provider: string;
+  kind: "group" | "private";
+  targetId: string;
+  fetchedName?: string;
+  remark?: string;
+  displayName: string;
+  botIds: string[];
+  lastSeenAt?: string;
+  rejectProactive: boolean;
+  manual: boolean;
+  isStaff?: boolean;
+  playerId?: string;
+};
+
+export type ShopBotPrivateCandidate = {
+  channel: string;
+  provider: string;
+  targetId: string;
+  displayName: string;
+  playerId: string;
+  isStaff: boolean;
+};
+
+export type ShopBotChatDirectory = {
+  settings: { chats: ShopBotChatConfig[] };
+  chats: ShopBotChat[];
+  bots: Array<{
+    id: string;
+    publicId: string;
+    name: string;
+    adapter: import("@prism/core").BotAdapterId;
+    enabled: boolean;
+  }>;
+  privateCandidates?: ShopBotPrivateCandidate[];
+};
+
+export type BotChatRole = import("@prism/core").BotChatRole;
+export type BotChatCommandMode = import("@prism/core").BotChatCommandMode;
+export type BotChatAnnouncementConfig = import("@prism/core").BotChatAnnouncementConfig;
+export type BotChatRule = import("@prism/core").BotChatRule;
+
 export type BotSettings = {
+  adapter?: import("@prism/core").BotAdapterId;
   replyTemplates?: Record<string, string>;
+  replyButtons?: Record<string, import("@prism/core").BotSceneButtonConfig>;
+  replyGroups?: import("@prism/core").BotReplyGroup[];
+  chatRules?: import("@prism/core").BotChatRule[];
+  commandAliases?: import("@prism/core").BotCommandAliasMap;
   playerCommands: "all" | "readonly";
   readOnlyNotice: string;
   staffCommands: boolean;
   powerOffStaffOnly: boolean;
   doorResourceId: string | null;
-  receiptsToStaff: boolean;
   /** `login`/`入场` also hands out the door code. */
   doorPasswordOnEntry: boolean;
   /** Everything the bot announces, where and in which words, one group at a time; with none it announces nothing. */
   announceGroups: import("@prism/core").AnnouncementGroup[];
   /** Minutes before an idle power-off its warning is said; 0 for never. */
   idleReminderMinutes: number;
+  /** Optional QQ Official Bot Webhook config (stateless HTTP callback, no WebSocket/DO). */
+  qqOfficial?: QqOfficialBotSettings | null;
 };
 
 /** A set of resources that bill the same default plan. The default group is the shop's own. */
@@ -250,21 +817,8 @@ export type ShopMember = {
   username: string;
   displayName: string;
   role: "owner" | "staff";
+  permissions: ShopPermission[];
   createdAt: string;
-};
-
-export type LoginEvent = {
-  id: string;
-  createdAt: string;
-  result: string;
-  riskResult: string;
-  responseCode?: number | null;
-  errorMessage?: string | null;
-  distanceMeters?: number | null;
-  machineName?: string | null;
-  shopName?: string | null;
-  userName?: string | null;
-  cardLabel?: string | null;
 };
 
 export type Ban = {
@@ -299,18 +853,12 @@ export type Passkey = {
  * What the server wants the player told, and how: `dialog` interrupts, `inline`
  * belongs next to what they touched, `none` only runs `flow`.
  */
-export type Notice = {
-  code: string;
-  level: "success" | "info" | "warning" | "error";
-  display: "dialog" | "inline" | "none";
-  flow: "none" | "expired" | "refresh" | "signin";
-  title: string | null;
-  body: string;
-  actions: { kind: "dismiss" | "retry"; label: string }[];
-};
+export type Notice = import("@prism/page-protocol").PageNotice;
 
 /** A problem found on this device that is part of normal use (no location fix yet): shown inline. */
-export class InlineError extends Error {}
+export class InlineError extends Error {
+  constructor(message: string, readonly code = "LOCATION_UNAVAILABLE") { super(message); }
+}
 
 export class ApiError extends Error {
   constructor(
@@ -386,6 +934,10 @@ async function fetchApi<T>(
     await new Promise((resolve) => setTimeout(resolve, 300));
     response = await send();
   }
+  return readApiResponse<T>(response);
+}
+
+async function readApiResponse<T>(response: Response): Promise<T> {
   const payload = (await response.json().catch(() => ({}))) as {
     data?: T;
     error?: { code: string; message: string; details?: unknown; notice?: Notice; reason?: string };
@@ -401,6 +953,37 @@ async function fetchApi<T>(
       payload.error?.reason,
     );
   return payload.data as T;
+}
+
+/** XHR reports bytes sent; reaching 100% still waits for the server's keyed upload response. */
+export function uploadApi<T>(path: string, body: unknown, onProgress: (fraction: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const startedAt = performance.now();
+    xhr.open("POST", path);
+    xhr.withCredentials = true;
+    xhr.timeout = 120_000;
+    xhr.setRequestHeader("content-type", "application/json");
+    xhr.setRequestHeader("accept-language", activeLocale());
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total > 0) onProgress(Math.min(1, event.loaded / event.total));
+    };
+    xhr.upload.onload = () => onProgress(1);
+    xhr.onload = () => {
+      pageReport.request("POST", performance.now() - startedAt, true);
+      void readApiResponse<T>(new Response(xhr.responseText || null, {
+        status: xhr.status, headers: { "retry-after": xhr.getResponseHeader("retry-after") ?? "" },
+      })).then(value => { invalidatePlayerReads(); resolve(value); }, reject);
+    };
+    const failed = (message: string) => {
+      pageReport.request("POST", performance.now() - startedAt, false);
+      reject(new TypeError(message));
+    };
+    xhr.onerror = () => failed("Network request failed");
+    xhr.ontimeout = () => failed("Upload timed out");
+    xhr.onabort = () => failed("Upload cancelled");
+    xhr.send(JSON.stringify(body));
+  });
 }
 
 export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
@@ -435,11 +1018,45 @@ export const Api = {
     api<{ ok: true }>(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  renamePasskey: (id: string, name: string) =>
-    api<{ ok: true }>(`/api/v1/account/passkeys/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name }),
-    }),
+  oauthAuthorizations: () =>
+    api<{
+      authorizations: McpAuthorizationSession[];
+      permissionsCatalog: McpPermissionDefinition[];
+      availableShops: AccessibleMcpShop[];
+    }>("/api/v1/account/oauth-authorizations"),
+  updateOAuthAuthorization: (
+    id: string,
+    input: {
+      permissions: McpPermission[];
+      shopIds?: string[];
+      offlineAccess?: boolean;
+    },
+  ) =>
+    api<{ authorization: McpAuthorizationSession }>(
+      `/api/v1/account/oauth-authorizations/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    ),
+  revokeOAuthAuthorization: (id: string) =>
+    api<{ ok: true; revoked: true }>(
+      `/api/v1/account/oauth-authorizations/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  revokeAllOAuthAuthorizations: (shopId?: string) =>
+    api<{ ok: true; revokedCount: number }>(
+      "/api/v1/account/oauth-authorizations/revoke-all",
+      {
+        method: "POST",
+        body: JSON.stringify(shopId ? { shopId } : {}),
+      },
+    ),
+  clearOAuthAuthorizationHistory: () =>
+    api<{ ok: true; deletedCount: number }>(
+      "/api/v1/account/oauth-authorizations/history",
+      { method: "DELETE" },
+    ),
   cards: () =>
     api<{
       cards: Card[];
@@ -461,11 +1078,6 @@ export const Api = {
     api<{ status: "waiting" | "expired" | "added" | "bound" | "exists" | "taken" | "unsupported"; cardType?: string }>(
       `/api/v1/devices/session/cards/capture/${encodeURIComponent(captureId)}?ticket=${encodeURIComponent(ticket)}`,
     ),
-  startResourceSession: (shopCode: string, publicId: string) =>
-    api<ResourceSession>("/api/v1/machines/session/start", {
-      method: "POST",
-      body: JSON.stringify({ shopCode, publicId }),
-    }),
   syncCards: () =>
     api<{
       cards: Card[];
@@ -481,53 +1093,6 @@ export const Api = {
     }),
   deleteCard: (id: string) =>
     api<{ ok: true }>(`/api/v1/cards/${id}`, { method: "DELETE" }),
-  publicResource: (ticketOrPublicId: string, ticket?: string) => {
-    const url = ticket
-      ? `/api/v1/machines/${encodeURIComponent(ticketOrPublicId)}?ticket=${encodeURIComponent(ticket)}`
-      : `/api/v1/machines/session?ticket=${encodeURIComponent(ticketOrPublicId)}`;
-    return api<{ machine: PublicResource }>(url);
-  },
-  /**
-   * The machine and, for a signed-in player, the page state in one request: what
-   * the page needs before it can show anything. `state` is the device page's
-   * state shape, which the page that reads it defines.
-   */
-  bootstrap: <S>(ticket: string) =>
-    api<{ machine: PublicResource; state: S | null }>(
-      `/api/v1/devices/session/bootstrap?ticket=${encodeURIComponent(ticket)}`,
-    ),
-  loginMachine: (
-    inputOrPublicId:
-      | {
-          cardId: string;
-          lat?: number;
-          lng?: number;
-          accuracy?: number;
-          ticket: string;
-        }
-      | string,
-    legacyInput?: {
-      cardId: string;
-      lat?: number;
-      lng?: number;
-      accuracy?: number;
-      ticket: string;
-    },
-  ) => {
-    if (typeof inputOrPublicId === "string" && legacyInput) {
-      return api<MachineLoginResult>(
-        `/api/v1/machines/${encodeURIComponent(inputOrPublicId)}/login`,
-        {
-          method: "POST",
-          body: JSON.stringify(legacyInput),
-        },
-      );
-    }
-    return api<MachineLoginResult>("/api/v1/machines/login", {
-      method: "POST",
-      body: JSON.stringify(inputOrPublicId),
-    });
-  },
   shops: () => api<{ shops: Shop[] }>("/api/v1/merchant/shops"),
   createShop: (input: {
     name: string;
@@ -547,6 +1112,7 @@ export const Api = {
       heroData?: string | null;
       latitude?: number;
       longitude?: number;
+      timeZoneOverride?: string | null;
       radiusMeters?: number;
     },
   ) =>
@@ -608,6 +1174,235 @@ export const Api = {
     }),
   deleteResource: (id: string) =>
     api<{ ok: true }>(`/api/v1/merchant/machines/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  nodes: (shopId: string, kind?: NodeKind) => {
+    const params = new URLSearchParams({ shopId });
+    if (kind) params.set("kind", kind);
+    return api<{ nodes: ShopNode[] }>(`/api/v1/merchant/nodes?${params.toString()}`);
+  },
+  createNode: (input: {
+    shopId: string;
+    kind: NodeKind;
+    name: string;
+    enabled?: boolean;
+    config?: Record<string, unknown>;
+  }) =>
+    api<{ node: ShopNode; token: string; wsUrl: string }>("/api/v1/merchant/nodes", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateNode: (
+    id: string,
+    input: {
+      shopId: string;
+      name?: string;
+      enabled?: boolean;
+      config?: Record<string, unknown>;
+      rotateToken?: boolean;
+    },
+  ) =>
+    api<{ node: ShopNode; token?: string; wsUrl?: string }>(
+      `/api/v1/merchant/nodes/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  deleteNode: (shopId: string, id: string) =>
+    api<{ ok: true }>(
+      `/api/v1/merchant/nodes/${encodeURIComponent(id)}?shopId=${encodeURIComponent(shopId)}`,
+      { method: "DELETE" },
+    ),
+  beacons: (shopId: string) =>
+    api<{ beacons: ShopBeacon[] }>(`/api/v1/merchant/beacons?shopId=${encodeURIComponent(shopId)}`),
+  bots: (shopId: string) =>
+    api<{ bots: MerchantBot[] }>(`/api/v1/merchant/bots?shopId=${encodeURIComponent(shopId)}`),
+  createBot: (input: {
+    shopId: string;
+    name: string;
+    enabled?: boolean;
+    adapter?: import("@prism/core").BotAdapterId;
+    config?: import("@prism/core").BotConfigV2;
+    issueToken?: boolean;
+    qqOfficialSecret?: string;
+  }) =>
+    api<{ bot: MerchantBot; botToken?: string }>("/api/v1/merchant/bots", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateBot: (
+    botId: string,
+    input: {
+      name?: string;
+      enabled?: boolean;
+      adapter?: import("@prism/core").BotAdapterId;
+      config?: import("@prism/core").BotConfigV2;
+      rotateToken?: boolean;
+      qqOfficialSecret?: string;
+      clearQqOfficialSecret?: boolean;
+    },
+  ) =>
+    api<{ bot: MerchantBot; botToken?: string }>(
+      `/api/v1/merchant/bots/${encodeURIComponent(botId)}`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    ),
+  deleteBot: (botId: string) =>
+    api<{ ok: true }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}`, {
+      method: "DELETE",
+    }),
+  syncBotQqCommands: (botId: string) =>
+    api<{
+      panels: Array<{
+        scope: "c2c" | "group";
+        targetType: "all" | "specific";
+        tier: string;
+        panelId: string;
+        action: "created" | "updated" | "deleted";
+        targetCount?: number;
+      }>;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/qq-bot/sync-commands`, {
+      method: "POST",
+    }),
+  testBotQqConnection: (botId: string) =>
+    api<{
+      ok: true;
+      appId: string;
+      sandbox: boolean;
+      latencyMs: number;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/qq-bot/test`, {
+      method: "POST",
+    }),
+  exportBot: (botId: string, includeChats = false) =>
+    api<import("@prism/core").BotConfigTransferV2>(
+      `/api/v1/merchant/bots/${encodeURIComponent(botId)}/export${includeChats ? "?includeChats=1" : ""}`,
+    ),
+  importBot: (botId: string, rawJson: string) =>
+    api<{
+      bot: MerchantBot;
+      summary: { profiles: number; aliases: number; templates: number; chats: number };
+      warnings: Array<{ code: string; message: string }>;
+    }>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/import`, {
+      method: "POST",
+      body: rawJson,
+    }),
+  botChatsForBot: (botId: string) =>
+    api<ShopBotChatDirectory>(`/api/v1/merchant/bots/${encodeURIComponent(botId)}/chats`),
+  saveBotChatsForBot: (shopId: string, botId: string, chats: ShopBotChatConfig[]) =>
+    api<ShopBotChatDirectory>(
+      `/api/v1/merchant/bot-chats?shopId=${encodeURIComponent(shopId)}&botId=${encodeURIComponent(botId)}`,
+      { method: "PUT", body: JSON.stringify({ shopId, botId, chats }) },
+    ),
+  hostStatus: (machineId: string) =>
+    api<HostStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host`),
+  hostConfigUpdate: (
+    machineId: string,
+    config: {
+      nodeId?: string;
+      defaultProgram?: string | null;
+      programs: HostProgram[];
+      allowedRoots?: string[];
+      updateSource?: HostUpdateSource | null;
+    },
+  ) =>
+    api<{ ok: true; config: HostConfig }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/config`,
+      { method: "PUT", body: JSON.stringify(config) },
+    ),
+  hostTasks: (machineId: string) => api<{ ok: boolean; tasks: HostTaskEntry[]; maintenance: boolean; program: string | null; error?: string }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/tasks`),
+  hostDownloadStatus: (machineId: string, taskId?: string) =>
+    api<{ ok: boolean; task: HostDownloadTask | null }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/download${
+        taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""
+      }`,
+    ),
+  hostArchiveStatus: (machineId: string, taskId?: string) =>
+    api<{ ok: boolean; task: HostArchiveTask | null }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/archive${
+        taskId ? `?taskId=${encodeURIComponent(taskId)}` : ""
+      }`,
+    ),
+  hostCommand: (machineId: string, command: HostCommandInput) =>
+    api<{ ok: boolean; result?: Record<string, unknown>; error?: string }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/host/commands`,
+      { method: "POST", body: JSON.stringify(command) },
+    ),
+  agentStatus: (machineId: string) =>
+    api<AgentStatus>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`),
+  /** Everything the installer needs, once. Replaces the tokens of an earlier install. */
+  hostInstall: (machineId: string, input: { kiosk: boolean }) =>
+    api<HostInstall>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/install`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  agentRemove: (machineId: string) =>
+    api<{ ok: true }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent`, { method: "DELETE" }),
+  agentCommand: <T = Record<string, unknown>>(machineId: string, command: AgentCommandInput) =>
+    api<{ ok: true; result: T }>(
+      `/api/v1/merchant/machines/${encodeURIComponent(machineId)}/agent/commands`,
+      { method: "POST", body: JSON.stringify(command) },
+    ),
+  ttlockLocks: (shopId: string) =>
+    api<{ locks: TTLockLockOption[] }>(
+      `/api/v1/merchant/ttlock/locks?shopId=${encodeURIComponent(shopId)}`,
+    ),
+  ttlockTest: (
+    shopId: string,
+    connection?: {
+      baseUrl?: string;
+      clientId?: string;
+      clientSecret?: string;
+      appAccount?: string;
+      appPwd?: string;
+      accessToken?: string;
+      refreshToken?: string;
+    },
+  ) =>
+    api<{ ok: true; lockCount: number; locks: TTLockLockOption[] }>(
+      `/api/v1/merchant/ttlock/test?shopId=${encodeURIComponent(shopId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(connection ?? {}),
+      },
+    ),
+  doorManagementCatalog: (machineId: string) => api<{ operations: TTLockManagementOperation[] }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/management`),
+  doorManagement: (machineId: string, request: { operationId: string; command: string; parameters: Record<string, unknown>; confirmed?: boolean }) =>
+    api<TTLockManagementResult>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/management`, { method: "POST", body: JSON.stringify(request) }),
+  doorSummary: (machineId: string, options?: { sync?: "cloud"; force?: boolean }) => {
+    const params = new URLSearchParams();
+    if (options?.sync) params.set("sync", options.sync);
+    if (options?.force) params.set("force", "1");
+    const qs = params.toString();
+    return api<{
+      lockId: number;
+      configured: boolean;
+      summary: DoorSummary;
+      gateways: TTLockGateway[];
+      cloudError: string | null;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door${qs ? `?${qs}` : ""}`);
+  },
+  doorRefresh: (machineId: string, mode: "cloud" | "battery" | "open_state") =>
+    api<{
+      lockId: number;
+      summary: DoorSummary;
+      gateways?: TTLockGateway[];
+      cloudError?: string;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/refresh`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
+  doorRecords: (
+    machineId: string,
+    input?: { pageNo?: number; pageSize?: number; days?: number },
+  ) => {
+    const params = new URLSearchParams();
+    if (input?.pageNo) params.set("pageNo", String(input.pageNo));
+    if (input?.pageSize) params.set("pageSize", String(input.pageSize));
+    if (input?.days) params.set("days", String(input.days));
+    const qs = params.toString();
+    return api<{
+      records: TTLockRecordView[];
+      pageNo: number;
+      pageSize: number;
+      pages: number;
+      total: number;
+    }>(`/api/v1/merchant/machines/${encodeURIComponent(machineId)}/door/records${qs ? `?${qs}` : ""}`);
+  },
   shopMembers: (shopId: string) =>
     api<{ members: ShopMember[] }>(
       `/api/v1/merchant/shop-members?shopId=${encodeURIComponent(shopId)}`,
@@ -616,28 +1411,24 @@ export const Api = {
     shopId: string;
     user: string;
     role: "owner" | "staff";
+    permissions?: ShopPermission[];
   }) =>
     api<{ ok: true }>("/api/v1/merchant/shop-members", {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  updateShopMemberPermissions: (id: string, permissions: ShopPermission[]) =>
+    api<{ permissions: ShopPermission[] }>(
+      `/api/v1/merchant/shop-members/${encodeURIComponent(id)}/permissions`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ permissions }),
+      },
+    ),
   removeShopMember: (id: string) =>
     api<{ ok: true }>(`/api/v1/merchant/shop-members/${id}`, {
       method: "DELETE",
     }),
-  loginEvents: (input: {
-    shopId?: string;
-    machineId?: string;
-    limit?: number;
-  }) => {
-    const params = new URLSearchParams();
-    if (input.shopId) params.set("shopId", input.shopId);
-    if (input.machineId) params.set("machineId", input.machineId);
-    if (input.limit) params.set("limit", String(input.limit));
-    return api<{ events: LoginEvent[] }>(
-      `/api/v1/merchant/login-events?${params.toString()}`,
-    );
-  },
   adminUsers: (query?: string) =>
     api<{ users: UserSummary[] }>(
       `/api/v1/admin/users${query ? `?query=${encodeURIComponent(query)}` : ""}`,
@@ -662,6 +1453,89 @@ export const Api = {
     }),
   deleteBan: (id: string) =>
     api<{ ok: true }>(`/api/v1/admin/bans/${id}`, { method: "DELETE" }),
+};
+
+export type TTLockFeatures = {
+  passcode: boolean;
+  icCard: boolean;
+  fingerprint: boolean;
+  remoteUnlock: boolean;
+  doorSensor: boolean;
+  passageMode: boolean;
+};
+
+export type DoorPassageModeConfig = {
+  advanced?: boolean;
+  enabled: boolean;
+  isAllDay: boolean;
+  startMinutes: number | null;
+  endMinutes: number | null;
+  weekDays: number[];
+};
+
+export type TTLockManagementField = {
+  key: string; label: string; kind: "text" | "password" | "number" | "datetime" | "select" | "schedule" | "image";
+  required?: boolean; min?: number; max?: number; pattern?: string;
+  options?: { value: number; label: string }[];
+};
+export type TTLockManagementOperation = {
+  id: string; group: string; label: string; readOnly?: boolean; asyncDelivery?: boolean; destructive?: boolean; confirmWhen?: { field: string; value: number }; fields: TTLockManagementField[];
+};
+export type TTLockManagementResult = {
+  completed: boolean; replayed: boolean;
+  result: { rows: { label: string; value: string }[][]; pageNo?: number; pages?: number; total?: number } | null;
+};
+
+export type DoorSummary = {
+  lockId: number;
+  lockAlias: string | null;
+  lockMac: string | null;
+  electricQuantity: number | null;
+  electricUpdatedAt: string | null;
+  liveBatteryQueriedAt: string | null;
+  hasGateway: boolean | null;
+  openState: "locked" | "unlocked" | "unknown" | null;
+  openStateUpdatedAt: string | null;
+  passageMode: DoorPassageModeConfig | null;
+  featureValue: string | null;
+  modelNum: string | null;
+  firmwareRevision: string | null;
+  syncedAt: string | null;
+  lowBattery: boolean;
+  features: TTLockFeatures | null;
+};
+
+export type TTLockLockOption = {
+  lockId: number;
+  lockName: string;
+  lockAlias: string;
+  lockMac: string;
+  electricQuantity: number | null;
+  hasGateway: boolean;
+  featureValue: string | null;
+  features: TTLockFeatures | null;
+};
+
+export type TTLockGateway = {
+  gatewayId: number;
+  gatewayMac: string;
+  gatewayName: string;
+  rssi: number | null;
+  isOnline: boolean;
+};
+
+export type TTLockRecordView = {
+  recordId: number | null;
+  lockId: number | null;
+  recordType: number;
+  recordTypeLabel: string;
+  success: boolean;
+  username: string | null;
+  electricQuantity: number | null;
+  lockDate: number;
+  serverDate: number | null;
+  lockAt: string;
+  serverAt: string | null;
 };
 
 /**
@@ -692,7 +1566,7 @@ export async function playerOperation<T>(
     : { id: crypto.randomUUID(), fingerprint };
   if (pending.fingerprint !== fingerprint)
     throw new ApiError(
-      "上一笔操作尚未确认，请先查看记录或联系店员",
+      "请稍后再试",
       409,
       "OPERATION_PENDING",
     );

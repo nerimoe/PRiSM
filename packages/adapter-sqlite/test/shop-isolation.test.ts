@@ -1,4 +1,5 @@
-import { centsOf, centsOfInteger, yuanOf } from "@prism/core";
+import { seedIdentity, seedPlayer, seedPlayerStatus, seedAssetDefinition, seedAppSetting } from "@prism/storage-sql/testing";
+import { centsOf, centsOfInteger, yuanOf, assetEffect } from "@prism/core";
 import { readdirSync, readFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -23,35 +24,28 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
     [a, "A", 100],
     [b, "B", 200],
   ] as const) {
-    await r.players.save({
+    await seedPlayer(r, {
       id: "same-player",
       displayName: name,
       status: "active",
       createdAt: now(),
     });
-    await r.playerIdentities.save({
+    await seedIdentity(r, {
       playerId: "same-player",
       provider: "qq",
       subject: "12345",
+      namesJson: JSON.stringify({ default: name }),
       createdAt: now(),
     });
-    await r.assetDefinitions.save({
+    await seedAssetDefinition(r, {
       type: "currency",
       code: "balance",
       name: "Balance",
       stackable: true,
       metadata: null,
     });
-    await r.assets.commitAssetTransaction({
-      transaction: {
-        id: "same-transaction",
-        playerId: "same-player",
-        kind: "adjustment",
-        refId: "seed",
-        metadata: null,
-        createdAt: now(),
-      },
-      holdingChanges: {
+    await r.events.commit({ id: "same-transaction", name: "adjustment", playerId: "same-player", occurredAt: now(), payload: {} },
+      [assetEffect({
         upserts: [
           {
             id: "same-holding",
@@ -61,10 +55,8 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
           },
         ],
         deleteIds: [],
-      },
-      assetLedgerEntries: [],
-    });
-    await r.system.setAppSetting("venue.name", name);
+      }, [])]);
+    await seedAppSetting(r, "venue.name", name);
     expect(
       await r.operationLocks.acquire(
         "checkout",
@@ -81,7 +73,7 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
   expect(yuanOf(centsOfInteger((await b.assets.listAssetHoldings("same-player"))[0]!.quantity))).toBe(
     200,
   );
-  await a.players.updateStatus("same-player", "banned");
+  await seedPlayerStatus(a, "same-player", "banned");
   expect((await b.players.findById("same-player"))?.status).toBe("active");
   expect(await b.system.getAppSetting<string>("venue.name")).toBe("B");
   const queries = createSqlReadModels({
@@ -92,14 +84,14 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
   expect(
     (await queries.playerQueries.getPlayerSummary("same-player")).wallet,
   ).toEqual([{ assetCode: "balance", quantity: centsOf(200) }]);
-  await a.players.save({
+  await seedPlayer(a, {
     id: "only-a",
     displayName: "Only A",
     status: "active",
     createdAt: now(),
   });
   await expect(
-    b.playerIdentities.save({
+    seedIdentity(b, {
       playerId: "only-a",
       provider: "qq",
       subject: "999",
@@ -107,7 +99,7 @@ test("shops isolate colliding identities, wallets, reports, updates and leases",
     }),
   ).rejects.toThrow();
   await expect(
-    a.playerIdentities.save({
+    seedIdentity(a, {
       playerId: "only-a",
       provider: "qq",
       subject: "12345",

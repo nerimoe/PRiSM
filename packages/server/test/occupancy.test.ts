@@ -1,3 +1,4 @@
+import type { Env } from "../src/bindings.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -5,9 +6,12 @@ import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
 import { MachineRelay } from "../src/durable-objects/machine-relay.js";
-import { createCardStore } from "../src/resources/cards.js";
+import { createCardStore, withoutCardNumber } from "../src/resources/cards.js";
 import { createOccupancy } from "../src/resources/occupancy/service.js";
 import { planObservation, type OpenOccupancy } from "../src/resources/occupancy/rules.js";
+
+/** The bindings keeping cards needs of a Worker's. */
+const cardEnv = (DB: unknown) => ({ DB, URL_ENCRYPTION_KEY: KEY }) as unknown as Env;
 
 const KEY = "unit-test-key";
 const MIN = 60_000;
@@ -49,8 +53,12 @@ function database() {
   const now = new Date().toISOString();
   sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','Arcade',0,0,80,'u')");
   sqlite.run("INSERT INTO resource_groups(shop_id,id,name,created_at,updated_at) VALUES ('shop','default','Default',?,?)", [now, now]);
-  for (const [id, name] of [["p1", "Alice"], ["p2", "Bob"], ["p3", "Carol"]])
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop',?,?,'active',?)", [id, name, now]);
+  for (const [id, name] of [["p1", "Alice"], ["p2", "Bob"], ["p3", "Carol"]]) {
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop',?,'active',?)", [id, now]);
+    if (name && name !== id) {
+      sqlite.run("INSERT OR IGNORE INTO player_identities(shop_id,player_id,provider,subject,created_at,names_json) VALUES ('shop',?,'qq',?,?,?)", [id, id, now, JSON.stringify({ default: name })]);
+    }
+  }
   // A two-player cabinet with a directly connected IO.
   sqlite.run("INSERT INTO machines(id,public_id,shop_id,name,hinata_url_encrypted,capacity,occupancy_minutes) VALUES ('cab','cab-pub','shop','maimai','',2,15)");
   sqlite.run(`INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
@@ -65,25 +73,36 @@ function database() {
 describe("cards at a shop", () => {
   it("recognises a bound card without keeping its number, and refuses one bound to someone else", async () => {
     const { sqlite, db } = database();
-    const cards = createCardStore(db, "shop", KEY);
+    const cards = createCardStore(cardEnv(db), "shop", KEY);
     expect(await cards.bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" })).toBe("bound");
     expect(await cards.bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_B }, source: "reader" })).toBe("bound");
     expect(await cards.bind({ playerId: "p2", card: { type: "aime", accessCode: CARD_A }, source: "scan" })).toBe("taken");
     expect(await cards.playerOf(CARD_A)).toBe("p1");
     expect(await cards.playerOf(CARD_C)).toBeNull();
-    expect((await cards.listOf("p1")).length).toBe(2);
+    expect(sqlite.query("SELECT COUNT(*) AS n FROM player_cards WHERE shop_id='shop' AND player_id='p1'").get()).toEqual({ n: 2 });
     expect(JSON.stringify(sqlite.query("SELECT * FROM player_cards").all())).not.toContain(CARD_A);
     // Another shop cannot match the same card by its hash.
-    expect(await createCardStore(db, "other-shop", KEY).hashOf(CARD_A)).not.toBe(await cards.hashOf(CARD_A));
+    expect(await createCardStore(cardEnv(db), "other-shop", KEY).hashOf(CARD_A)).not.toBe(await cards.hashOf(CARD_A));
   });
 
-  it("moves a card kept in the clear as an identity into the encrypted store when it is first needed", async () => {
+  it("keeps nothing of a card's numbers in the log, whatever shape a device reports it in", () => {
+    const numbers = { accessCode: CARD_A, cardNumber: CARD_B, id: "04A1B2C3" };
+    const nested = { source: "op", card: { type: "aime", ...numbers }, duration: null, disposable: null };
+    expect(withoutCardNumber(nested)).toEqual({ source: "op", duration: null, disposable: null, type: "aime" });
+    expect(withoutCardNumber({ type: "aime", value: CARD_A, source: "op", ...numbers })).toEqual({ source: "op", type: "aime" });
+    expect(withoutCardNumber(CARD_A)).toEqual({});
+    expect(withoutCardNumber(null)).toBeNull();
+  });
+
+  it("keeps an aime identity independent of card lookups and explicit bindings", async () => {
     const { sqlite, db } = database();
     sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,created_at) VALUES ('shop','p2','aime',?,?)", [CARD_C, new Date().toISOString()]);
-    const cards = createCardStore(db, "shop", KEY);
-    expect(await cards.latestOf("p2")).toBe(CARD_C);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM player_identities WHERE provider='aime'").get()).toEqual({ n: 0 });
-    expect(await cards.playerOf(CARD_C)).toBe("p2");
+    const cards = createCardStore(cardEnv(db), "shop", KEY);
+    expect(await cards.latestOf("p2")).toBeNull();
+    expect(await cards.playerOf(CARD_C)).toBeNull();
+    expect(await cards.bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_C }, source: "reader" })).toBe("bound");
+    expect(await cards.playerOf(CARD_C)).toBe("p1");
+    expect(sqlite.query("SELECT player_id FROM player_identities WHERE shop_id='shop' AND provider='aime' AND subject=?").get(CARD_C)).toEqual({ player_id: "p2" });
   });
 });
 
@@ -91,7 +110,7 @@ describe("occupancy from a cabinet's events", () => {
   it("keeps whoever is on a cabinet, replaces the earliest when full, and ends a stay by timeout", async () => {
     const { db } = database();
     let at = Date.now();
-    const occupancy = createOccupancy({ db, shopId: "shop", now: () => new Date(at) });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop", now: () => new Date(at) });
     const coin = (playerId: string) => occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId } });
 
     await coin("p1");
@@ -114,11 +133,30 @@ describe("occupancy from a cabinet's events", () => {
     expect(history[0]!.endedAt!.getTime()).toBe(history[0]!.lastSeenAt.getTime() + 15 * MIN);
   });
 
+  it("records a stay starting and ending as events, and keeping it alive as nothing", async () => {
+    const { sqlite, db } = database();
+    let at = Date.now();
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop", now: () => new Date(at) });
+    const coin = () => occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: "p1" } });
+    const recorded = () => (sqlite.query("SELECT name, player_id AS player, occurred_at AS at, payload_json AS payload FROM shop_events WHERE capability='occupancy' ORDER BY rowid").all() as
+      Array<{ name: string; player: string; at: string; payload: string }>).map((row) => [row.name, row.player, JSON.parse(row.payload).reason ?? null]);
+
+    await coin();
+    at += 5 * MIN;
+    // Seen again: the stay lasts longer, and nothing new happened.
+    await coin();
+    expect(recorded()).toEqual([["occupancy.started", "p1", null]]);
+    at += 16 * MIN;
+    // Two reads can both find it over; it ended once.
+    await Promise.all([occupancy.history("cab"), occupancy.history("cab")]);
+    expect(recorded()).toEqual([["occupancy.started", "p1", null], ["occupancy.ended", "p1", "timeout"]]);
+  });
+
   it("says which occupants have a bill running at the shop", async () => {
     const { sqlite, db } = database();
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json) VALUES ('shop','s2','p2','2026-01-01','active','[]')");
     sqlite.run("INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json) VALUES ('shop','s1','p1','2026-01-01','closed','[]')");
-    const occupancy = createOccupancy({ db, shopId: "shop" });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: "p1" } });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: "p2" } });
     expect((await occupancy.current())[0]!.occupants.map((o) => [o.playerId, o.billing])).toEqual([["p1", false], ["p2", true]]);
@@ -126,7 +164,7 @@ describe("occupancy from a cabinet's events", () => {
 
   it("ignores switching a cabinet on and anything done without a player", async () => {
     const { db } = database();
-    const occupancy = createOccupancy({ db, shopId: "shop" });
+    const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "power.on", playerId: "p1" } });
     await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "coin", playerId: null } });
     expect((await occupancy.current())[0]!.occupants).toEqual([]);
@@ -187,23 +225,24 @@ describe("a cabinet's card reports", () => {
     sqlite.run("UPDATE resource_groups SET default_pricing_config_id='arcade' WHERE shop_id='shop' AND id='default'");
     sqlite.run(`INSERT INTO sessions(shop_id,id,player_id,started_at,status,pricing_config_ids_json)
       VALUES ('shop','billing','p1','2026-01-01','active','["arcade"]')`);
-    await createCardStore(db, "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
+    await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
     await report("event.cardConsumed", CARD_A);
     // A card nobody bound here tells nothing.
     await report("event.cardConsumed", CARD_C);
 
-    const logged = sqlite.query("SELECT player_id, payload_json FROM device_events WHERE kind='signal' AND capability='hinata_io'").all() as { player_id: string | null; payload_json: string }[];
+    const logged = sqlite.query("SELECT player_id, payload_json FROM shop_events WHERE kind='signal' AND name='card.consumed'").all() as { player_id: string | null; payload_json: string }[];
     expect(logged.map((row) => row.player_id)).toEqual(["p1", null]);
     // The owner starting on the cabinet is kept as a fact of its own, pointing at the card it came of.
-    const started = sqlite.query("SELECT device_id, player_id, payload_json FROM device_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
+    const started = sqlite.query("SELECT device_id, player_id, payload_json, effects_json FROM shop_events WHERE name='occupancy.started'").all() as Array<Record<string, string>>;
     expect(started).toHaveLength(1);
     expect(started[0]).toMatchObject({ device_id: "cab", player_id: "p1" });
     expect(JSON.parse(started[0]!.payload_json!)).toMatchObject({ causeType: "card.consumed" });
+    expect(JSON.parse(started[0]!.effects_json!)).toEqual([{ kind: "occupancy", resourceId: "cab", action: "started" }]);
     expect(logged.map((row) => row.payload_json).join()).not.toContain(CARD_A);
     expect(logged.map((row) => row.payload_json).join()).not.toContain(CARD_C);
     expect(JSON.parse(logged[0]!.payload_json).card).toEqual({ source: "HINATA(1)", type: "aime" });
 
-    const [cab] = await createOccupancy({ db, shopId: "shop" }).current();
+    const [cab] = await createOccupancy({ db, env: { DB: db } as never, shopId: "shop" }).current();
     expect(cab!.occupants.map((occupant) => [occupant.playerId, occupant.displayName])).toEqual([["p1", "Alice"]]);
   });
 
@@ -222,7 +261,7 @@ describe("a cabinet's card reports", () => {
          VALUES ('shop','cab','hinata_io',?,?,'observed','2026-01-01T00:00:00.000Z')`, [key, JSON.stringify(value)]);
       put("link", "online");
       if (scenario !== "no-books") put("cabinet", { players: [{ credit: scenario === "full" ? 2 : 0, remain: 0 }], bookkeeping: {} });
-      await createCardStore(db, "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
+      await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
       await report("event.cardConsumed", CARD_A);
       const presses = agent.sent.filter((message) => message.includes("KEY_PRESS"));
       expect(presses).toHaveLength(scenario === "coins" ? 1 : 0);
@@ -246,15 +285,15 @@ describe("a cabinet's card reports", () => {
         [scenario === "other-shop" ? "other" : "shop", scenario === "closed" ? "closed" : "active",
           JSON.stringify([scenario === "wrong-plan" ? "other" : scenario === "valid-override" ? "vip" : "arcade"])],
       );
-      await createCardStore(db, "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
+      await createCardStore(cardEnv(db), "shop", KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: CARD_A }, source: "scan" });
       await report("event.cardConsumed", CARD_A);
-      const occupancy = createOccupancy({ db, shopId: "shop" });
+      const occupancy = createOccupancy({ db, env: { DB: db } as never, shopId: "shop" });
       const allowed = scenario === "valid-group" || scenario === "valid-override";
       expect((await occupancy.current())[0]!.occupants.map((o) => o.playerId)).toEqual(allowed ? ["p1"] : []);
       await occupancy.observe({ resourceId: "cab", event: { kind: "action", action: "aime.scan", playerId: "p1" } });
       expect((await occupancy.current())[0]!.occupants.map((o) => o.playerId)).toEqual(allowed ? ["p1"] : []);
       // Identity remains in the event log even when billing does not permit a stay.
-      expect(sqlite.query("SELECT player_id FROM device_events WHERE kind='signal'").get()).toEqual({ player_id: "p1" });
+      expect(sqlite.query("SELECT player_id FROM shop_events WHERE name='card.consumed'").get()).toEqual({ player_id: "p1" });
       if (allowed) {
         const before = sqlite.query("SELECT expires_at FROM resource_occupancies").get() as { expires_at: string };
         sqlite.run("UPDATE sessions SET status='closed' WHERE id='billing'");
@@ -327,8 +366,8 @@ describe("a cabinet's card reports", () => {
       .toEqual([{ user_id: "user-2", card_type: "aime", access_code: CARD_B }]);
     expect(sqlite.query("SELECT player_id, source FROM player_cards").all()).toEqual([{ player_id: "p2", source: "reader" }]);
     // Bound once, on the player's page, at this cabinet, and the record never holds the number.
-    const bound = sqlite.query("SELECT device_id, capability, player_id, via, payload_json FROM device_events WHERE name = 'card.bound'").all() as Array<Record<string, string>>;
+    const bound = sqlite.query("SELECT device_id, capability, player_id, via, payload_json FROM shop_events WHERE name = 'card.bound'").all() as Array<Record<string, string>>;
     expect(bound).toEqual([{ device_id: "cab", capability: "shop", player_id: "p2", via: "page", payload_json: JSON.stringify({ type: "aime" }) }]);
-    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM device_events").all())).not.toContain(CARD_B);
+    expect(JSON.stringify(sqlite.query("SELECT payload_json FROM shop_events").all())).not.toContain(CARD_B);
   });
 });

@@ -138,6 +138,7 @@ function createTestContext(): { db: D1DatabaseLike; sqlite: Database; env: Env }
       shop_id TEXT NOT NULL REFERENCES shops(id),
       user_id TEXT NOT NULL REFERENCES users(id),
       role TEXT NOT NULL DEFAULT 'owner',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(shop_id, user_id)
     );
@@ -314,7 +315,8 @@ describe("Middleware Test Suite", () => {
       // but they are the same services underneath: nothing is rebuilt.
       const shared = (deps: unknown) => {
         const { repositories, pricingSessions, playerQueries, staffQueries } = deps as PrismAppDependencies;
-        return [repositories, pricingSessions, playerQueries, staffQueries];
+        // The event store alone is the caller's own: it hears commits from where the request stands.
+        return [repositories.sessions, repositories.assets, repositories.players, pricingSessions, playerQueries, staffQueries];
       };
       const [first, second] = [shared(firstDeps), shared(secondDeps)];
       first.forEach((service, index) => expect(service).toBe(second[index]!));
@@ -650,6 +652,26 @@ describe("Middleware Test Suite", () => {
       const principal = await res.json() as Record<string, unknown>;
       expect(principal.role).toBe("staff");
       expect(principal.staffRole).toBe("owner");
+    });
+
+    it("does not clear the browser session cookie when an unrelated Bearer token fails lookup", async () => {
+      const { env } = createTestContext();
+      const app = new Hono<AppBindings>();
+      app.use("*", attachUser);
+      app.get("/check", (c) => c.json({ user: optionalUser(c) }));
+
+      const res = await app.fetch(
+        new Request("https://prism.test/check", {
+          headers: {
+            authorization: "Bearer unknown_bearer_token",
+            cookie: "arcadelink_session=valid_browser_cookie",
+          },
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get("set-cookie")).toBeNull();
     });
   });
 

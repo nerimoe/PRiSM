@@ -2,9 +2,11 @@
 
 ## Project Structure & Module Organization
 
-This is a Bun/TypeScript monorepo for PRiSM Next. Core business rules live in `packages/core`, use-case services in `packages/application`, SQL schema and repositories in `packages/storage-sql`, and database adapters in `packages/adapter-sqlite` and `packages/adapter-d1`. The unified API, multi-tenant routes, hardware drivers, and Worker & Bun entrypoints are in `packages/server`.
+This is a Bun/TypeScript monorepo for PRiSM Next. Core business rules live in `packages/core`, use-case services in `packages/application`, SQL schema and repositories in `packages/storage-sql`, and database adapters in `packages/adapter-sqlite` and `packages/adapter-d1`. The scanned page's block types and form rules, shared by the server and the web client, are in `packages/page-protocol` (no runtime dependencies). The unified API, multi-tenant routes, hardware drivers, and Worker & Bun entrypoints are in `packages/server`.
 
-The Koishi plugin lives in the `packages/koishi-plugin` git submodule (standalone repo `koishi-plugin-prism`). The React admin and player client lives in `packages/prism-web`. D1 migrations live in `migrations`, and references belong in `docs`. Most packages keep source in `src/` and tests in `test/`.
+The Koishi plugin lives in the `packages/koishi-plugin` git submodule (standalone repo `koishi-plugin-prism`). The React admin and player client lives in `packages/prism-web`. Native clients live under `clients/`, including the `clients/hinata_go` git submodule (standalone repo `Project-HINATA/hinata_go`, hosting the iOS App Clip and native mobile client), the `clients/hinata-io` git submodule (standalone repo `nerimoe/hinata-io`, HINATA IO machine client), and `clients/prism-launcher`. D1 migrations live in `migrations`, and references belong in `docs`. Most packages keep source in `src/` and tests in `test/`.
+
+Player pages are composed on the server from preset `@prism/page-protocol` blocks; the web client and the App Clip (`hinata_go`) only draw blocks. Do not hand-build a player page or flow in `packages/prism-web`: the App Clip would not get it. If no block can express something, add a generic one and implement it in both clients. See `docs/player-page.md`.
 
 ## Build, Test, and Development Commands
 
@@ -15,6 +17,7 @@ The Koishi plugin lives in the `packages/koishi-plugin` git submodule (standalon
 - `bun run dev:worker`: run the Cloudflare Worker through Wrangler.
 - `bun run deploy:worker`: deploy the Worker.
 - `bun run db:migrate:local` / `bun run db:migrate:remote`: apply D1 migrations locally or remotely.
+- `bun run db:migration:new <description>`: create a migration named after the current UTC second (`YYYYMMDDHHmmss_description.sql`). Numbered names stop at `0074`; never rename an existing migration.
 - `bun run dev:all`: start the local platform Worker, React Vite server and optional AstrBot.
 - `bun run build:web`: build the React admin and player UI.
 - `bun run check:server` / `bun run check:platform`: build React and check the Worker bundle without deploying.
@@ -39,3 +42,5 @@ Do not commit real store data, API tokens, generated credentials, or local SQLit
 ## Documentation Synchronization
 
 Every time you modify the code, you must update the corresponding documentation to keep it consistent with the code implementation (每次修改完代码后，必须相应修改文档内容，确保文档与代码实现保持一致)。
+
+"Documentation" here means `docs/`. Do not edit any README, including the ones in `clients/hinata_go`, unless the user explicitly asks for it (这里的文档指 `docs/`。不要修改任何 README，包括 `clients/hinata_go` 里的，除非用户明确要求).

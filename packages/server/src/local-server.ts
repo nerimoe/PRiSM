@@ -1,4 +1,7 @@
+import { allDayInUtc } from "@prism/core";
 import { Database } from "bun:sqlite";
+import { mcpSchema } from "./mcp-schema.js";
+import { applyAllDuePricingChanges } from "./pricing-changes.js";
 import type {
   D1BoundStatementLike,
   D1DatabaseLike,
@@ -9,8 +12,17 @@ import {
   serializePricingProviderConfig,
   sqliteSchema,
 } from "@prism/storage-sql";
+import { extname } from "node:path";
 import type { AppBindings, Env, TenantShop } from "./bindings.js";
-import app from "./app.js";
+import { LiveBilling } from "./durable-objects/live-billing.js";
+import { MachineRelay } from "./durable-objects/machine-relay.js";
+import { ShopHub } from "./durable-objects/shop-hub.js";
+import { applyMigrations } from "./host/migrations.js";
+import { ObjectHost, type HostedClass } from "./host/object-host.js";
+import { staticAssets } from "./host/static-assets.js";
+import { joinConnection, upgradeScope, type HostWebSocket, type Joined } from "./host/web-socket.js";
+import { logger } from "./log.js";
+import worker from "./worker.js";
 
 export const SHOP_QUERY = `SELECT s.id, s.public_id, s.name, s.latitude, s.longitude, s.radius_meters,
   COALESCE(b.auto_register, 0) AS auto_register,
@@ -21,11 +33,22 @@ export const SHOP_QUERY = `SELECT s.id, s.public_id, s.name, s.latitude, s.longi
   COALESCE(b.machine_geo, 0) AS machine_geo,
   COALESCE(b.bot_contact, '') AS bot_contact,
   CASE WHEN s.hero_data IS NULL OR s.hero_data = '' THEN NULL ELSE '/api/v1/shops/' || s.public_id || '/hero?v=' || COALESCE(s.hero_hash, 'original') END AS hero_url,
-  COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone
+  COALESCE((SELECT json_extract(value_json, '$.timeZone') FROM app_settings WHERE shop_id = s.id AND key = 'store.profile'), 'Asia/Shanghai') AS time_zone,
+  COALESCE((SELECT json_extract(value_json, '$.enabled') FROM app_settings WHERE shop_id = s.id AND key = 'player.privacy'), 0) AS privacy_mode_enabled,
+  (SELECT value_json FROM app_settings WHERE shop_id = s.id AND key = 'player.binding_policy') AS binding_policy_json
 FROM shops s
 LEFT JOIN shop_billing_settings b ON b.shop_id = s.id`;
 
 export const platformSchema = [
+  ...mcpSchema,
+  // Shared mutation subscribers query this table on shop and billing changes.
+  `CREATE TABLE IF NOT EXISTS live_activity_tokens (
+    id TEXT PRIMARY KEY,shop_id TEXT NOT NULL REFERENCES shops(id),user_id TEXT NOT NULL REFERENCES users(id),
+    activity_id TEXT NOT NULL,token TEXT NOT NULL,environment TEXT NOT NULL CHECK(environment IN ('sandbox','production')),
+    bundle_id TEXT NOT NULL,session_id TEXT,attributes_json TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+    UNIQUE(shop_id,user_id,activity_id))`,
+  `CREATE INDEX IF NOT EXISTS idx_live_activity_tokens_session ON live_activity_tokens(shop_id,session_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_live_activity_tokens_user ON live_activity_tokens(shop_id,user_id)`,
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     role TEXT NOT NULL DEFAULT 'user',
@@ -93,6 +116,7 @@ export const platformSchema = [
     shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role TEXT NOT NULL DEFAULT 'owner',
+    permissions_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(shop_id, user_id)
   )`,
@@ -112,23 +136,6 @@ export const platformSchema = [
     user_id TEXT NOT NULL REFERENCES users(id),
     staff_id TEXT NOT NULL,
     PRIMARY KEY(shop_id, user_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS shop_player_accounts (
-    shop_id TEXT NOT NULL REFERENCES shops(id),
-    user_id TEXT NOT NULL REFERENCES users(id),
-    player_id TEXT NOT NULL,
-    verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY(shop_id, user_id),
-    UNIQUE(shop_id, player_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS shop_platform_bindings (
-    shop_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY(shop_id, provider, subject),
-    UNIQUE(shop_id, user_id, provider)
   )`,
   `CREATE TABLE IF NOT EXISTS platform_binding_codes (
     shop_id TEXT NOT NULL,
@@ -155,7 +162,7 @@ export const platformSchema = [
     capacity INTEGER NOT NULL DEFAULT 0,
     occupancy_minutes INTEGER NOT NULL DEFAULT 15
   )`,
-  `CREATE TABLE IF NOT EXISTS mahjong_seats (
+  `CREATE TABLE IF NOT EXISTS table_seats (
     shop_id TEXT NOT NULL,
     player_id TEXT NOT NULL,
     machine_id TEXT NOT NULL,
@@ -209,22 +216,6 @@ export const platformSchema = [
     claimed_at TEXT,
     operation_id TEXT
   )`,
-  `CREATE TABLE IF NOT EXISTS machine_login_events (
-    id TEXT PRIMARY KEY,
-    user_id TEXT,
-    card_id TEXT,
-    machine_id TEXT,
-    ip TEXT,
-    latitude REAL,
-    longitude REAL,
-    accuracy REAL,
-    distance_meters REAL,
-    risk_result TEXT NOT NULL DEFAULT 'allow',
-    result TEXT NOT NULL DEFAULT 'success',
-    response_code INTEGER,
-    error_message TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )`,
   `CREATE TABLE IF NOT EXISTS bans (
     id TEXT PRIMARY KEY,
     subject_type TEXT NOT NULL,
@@ -255,11 +246,16 @@ export const platformSchema = [
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
   `CREATE TABLE IF NOT EXISTS player_operations (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     shop_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
-    type TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','unknown')),
+    request_hash TEXT NOT NULL DEFAULT '',
+    result_json TEXT,
+    device_id TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(shop_id,user_id,id)
   )`,
   `CREATE TABLE IF NOT EXISTS qq_binding_codes (
     id TEXT PRIMARY KEY,
@@ -276,6 +272,38 @@ export const platformSchema = [
     checked INTEGER NOT NULL DEFAULT 0 CHECK(checked IN (0,1)),
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS shop_bots (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    adapter TEXT NOT NULL DEFAULT 'koishi',
+    token_id TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (public_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shop_bots_shop ON shop_bots(shop_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_shop_bots_token ON shop_bots(shop_id, token_id) WHERE token_id IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS shop_bot_state (
+    shop_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, bot_id, key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS bot_webhook_dedup (
+    bot_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (bot_id, event_key)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_bot_webhook_dedup_expires ON bot_webhook_dedup(bot_id, expires_at)`,
 ] as const;
 
 export type SqliteD1PreparedStatement = D1PreparedStatementLike & D1BoundStatementLike;
@@ -363,18 +391,214 @@ export function createD1DatabaseFromSqlite(db: Database): SqliteD1Database {
 export function initializeLocalDatabase(
   db: Database,
   defaultShopCode = "default",
+  /** Whether to add the stand-in administrator and the default shop: see `CreateLocalServerOptions.seed`. */
+  seed = true,
 ): void {
   db.run("PRAGMA foreign_keys = OFF;");
+
+  // Events moved to `shop_events` (migration 20261130075500) and say what they changed (20261130041402).
+  const legacyEventTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'device_events'").get();
+  const shopEventTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'shop_events'").get();
+  if (legacyEventTable && !shopEventTable) {
+    for (const trigger of [
+      "shop_export_device_events_insert",
+      "shop_export_device_events_update",
+      "shop_export_device_events_delete",
+      "shop_import_target_device_events_insert",
+      "shop_import_target_device_events_update",
+      "shop_import_target_device_events_delete",
+    ]) db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
+    db.run("ALTER TABLE device_events RENAME TO shop_events");
+    for (const index of [
+      "device_events_device",
+      "device_events_shop_occurred",
+      "device_events_shop_name",
+      "device_events_orders",
+      "device_events_operation",
+      "device_events_order_marks",
+      "device_events_effects",
+      "device_events_player_effects",
+      "device_events_asset_effects",
+      "device_events_player_asset_effects",
+      "device_events_via",
+    ]) db.run(`DROP INDEX IF EXISTS ${index}`);
+  }
+  const eventColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_events')").all();
+  if (eventColumns.length && !eventColumns.some((column) => column.name === "effects_json"))
+    db.run("ALTER TABLE shop_events ADD COLUMN effects_json TEXT");
 
   for (const statement of sqliteSchema) {
     db.run(statement);
   }
+  db.run("DROP INDEX IF EXISTS device_events_effects");
+  db.run("DROP INDEX IF EXISTS device_events_player_effects");
 
+  const checkoutColumns = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_checkouts')").all();
+  if (checkoutColumns.length && !checkoutColumns.some((c) => c.name === "cashier_staff_id")) {
+    db.run("ALTER TABLE player_checkouts ADD COLUMN cashier_staff_id TEXT");
+    db.run("ALTER TABLE player_checkouts ADD COLUMN cashier_method TEXT CHECK (cashier_method IN ('wechat', 'alipay', 'cash', 'other'))");
+    db.run("ALTER TABLE player_checkouts ADD COLUMN cashier_collected_at TEXT");
+  }
+  if (db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cashier_payments'").get()) {
+    db.run(`UPDATE player_checkouts SET
+      cashier_staff_id = (SELECT p.staff_id FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id),
+      cashier_method = (SELECT p.method FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id),
+      cashier_collected_at = (SELECT p.collected_at FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id)
+      WHERE EXISTS (SELECT 1 FROM cashier_payments p WHERE p.shop_id = player_checkouts.shop_id AND p.checkout_id = player_checkouts.id)`);
+    db.run("DROP TABLE cashier_payments");
+  }
+  if (db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'checkout_report_states'").get()) {
+    db.run(`INSERT OR IGNORE INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at)
+      SELECT a.shop_id, 'checkout-archive:' || a.checkout_id, NULL, 'shop', 'signal',
+        CASE WHEN a.archived = 1 THEN 'checkout.archived' ELSE 'checkout.restored' END,
+        'staff', c.player_id, a.updated_by, json_object('checkoutId', a.checkout_id), a.updated_at
+      FROM checkout_report_states a JOIN player_checkouts c ON c.shop_id = a.shop_id AND c.id = a.checkout_id`);
+    db.run("DROP TABLE checkout_report_states");
+  }
+  if (db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'machine_login_events'").get()) {
+    db.run(`INSERT OR IGNORE INTO shop_events (shop_id, id, device_id, capability, kind, name, origin, player_id, staff_id, payload_json, occurred_at, via)
+      SELECT m.shop_id, 'machine-login:' || e.id, e.machine_id, 'aime', 'signal', 'machine.login', 'player', NULL, NULL,
+        json_object('userId', e.user_id, 'cardId', e.card_id, 'ip', e.ip, 'lat', e.latitude, 'lng', e.longitude, 'accuracy', e.accuracy, 'distanceMeters', e.distance_meters, 'riskResult', e.risk_result, 'result', e.result, 'responseCode', e.response_code, 'errorMessage', e.error_message),
+        e.created_at, 'page'
+      FROM machine_login_events e JOIN machines m ON m.id = e.machine_id`);
+    db.run("DROP TABLE machine_login_events");
+  }
+  db.run("DROP TABLE IF EXISTS device_commands");
+  db.run("DROP TABLE IF EXISTS device_states");
+  db.run("DROP TABLE IF EXISTS machine_connections");
+
+  const legacySeatTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mahjong_seats'").get();
+  const tableSeatTable = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'table_seats'").get();
+  if (legacySeatTable && !tableSeatTable) {
+    db.run("DROP TRIGGER IF EXISTS shop_export_mahjong_seats_insert");
+    db.run("DROP TRIGGER IF EXISTS shop_export_mahjong_seats_update");
+    db.run("DROP TRIGGER IF EXISTS shop_export_mahjong_seats_delete");
+    db.run("DROP TRIGGER IF EXISTS shop_import_target_mahjong_seats_insert");
+    db.run("DROP TRIGGER IF EXISTS shop_import_target_mahjong_seats_update");
+    db.run("DROP TRIGGER IF EXISTS shop_import_target_mahjong_seats_delete");
+    db.run("DROP INDEX IF EXISTS mahjong_seats_device");
+    db.run("ALTER TABLE mahjong_seats RENAME TO table_seats");
+  }
+
+  // Upgrade databases created by the initial MCP release before creating family indexes.
+  const mcpGrants = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_grants')").all();
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_grants ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "requested_scope")) {
+    db.run("ALTER TABLE mcp_grants ADD COLUMN requested_scope TEXT NOT NULL DEFAULT 'prism:read'");
+    db.run("UPDATE mcp_grants SET requested_scope = scope WHERE requested_scope = 'prism:read' AND scope != 'prism:read'");
+  }
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "permissions_json")) db.run("ALTER TABLE mcp_grants ADD COLUMN permissions_json TEXT");
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "user_agent")) db.run("ALTER TABLE mcp_grants ADD COLUMN user_agent TEXT");
+  if (mcpGrants.length && !mcpGrants.some(column => column.name === "shop_ids_json")) {
+    db.run("ALTER TABLE mcp_grants ADD COLUMN shop_ids_json TEXT");
+    db.run("UPDATE mcp_grants SET shop_ids_json = json_array(shop_id) WHERE shop_ids_json IS NULL AND shop_id != ''");
+  }
+  const mcpAuthorizations = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_authorizations')").all();
+  if (mcpAuthorizations.length && !mcpAuthorizations.some(column => column.name === "shop_ids_json")) {
+    db.run("ALTER TABLE mcp_authorizations ADD COLUMN shop_ids_json TEXT NOT NULL DEFAULT '[]'");
+    if (mcpAuthorizations.some(column => column.name === "shop_id")) {
+      db.run("UPDATE mcp_authorizations SET shop_ids_json = json_array(shop_id) WHERE shop_ids_json = '[]' AND shop_id != ''");
+    }
+  }
+  const mcpTokens = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mcp_tokens')").all();
+  if (mcpTokens.length && !mcpTokens.some(column => column.name === "family_id")) db.run("ALTER TABLE mcp_tokens ADD COLUMN family_id TEXT");
+  if (mcpTokens.length && !mcpTokens.some(column => column.name === "scope")) db.run("ALTER TABLE mcp_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'prism:read'");
+  const operations = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_operations')").all();
+  if (operations.length && !operations.some(column => column.name === "kind")) {
+    db.transaction(() => {
+      db.run(`CREATE TABLE player_operations_upgrade (
+        id TEXT NOT NULL,shop_id TEXT NOT NULL,user_id TEXT NOT NULL,kind TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','completed','failed','unknown')),
+        request_hash TEXT NOT NULL DEFAULT '',result_json TEXT,device_id TEXT,
+        created_at TEXT NOT NULL,PRIMARY KEY(shop_id,user_id,id))`);
+      db.run(`INSERT INTO player_operations_upgrade (id,shop_id,user_id,kind,status,device_id,created_at)
+        SELECT id,shop_id,user_id,type,'unknown',${operations.some(column => column.name === "device_id") ? "device_id" : "NULL"},created_at FROM player_operations`);
+      db.run("DROP TABLE player_operations");
+      db.run("ALTER TABLE player_operations_upgrade RENAME TO player_operations");
+    })();
+  }
   for (const statement of platformSchema) {
     db.run(statement);
   }
-  const seatOwned = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('mahjong_seats') WHERE name = 'entry_owned'").get();
-  if (!seatOwned) db.run("ALTER TABLE mahjong_seats ADD COLUMN entry_owned INTEGER NOT NULL DEFAULT 0");
+  db.run("UPDATE mcp_tokens SET family_id=lower(hex(randomblob(16))) WHERE family_id IS NULL");
+  db.run(`INSERT OR IGNORE INTO mcp_authorizations (
+    id, client_id, user_id, shop_ids_json, resource, redirect_uri, requested_scope, scope,
+    permissions_json, created_at, updated_at, expires_at
+  )
+  SELECT
+    t.family_id,
+    MIN(t.client_id),
+    MIN(t.user_id),
+    CASE
+      WHEN MIN(t.shop_id) IS NOT NULL AND MIN(t.shop_id) != '' THEN json_array(MIN(t.shop_id))
+      ELSE '[]'
+    END,
+    MIN(t.resource),
+    '',
+    MAX(t.scope),
+    MAX(t.scope),
+    CASE
+      WHEN instr(' ' || MAX(t.scope) || ' ', ' prism:write ') > 0
+        THEN '["read:players","read:billing","read:reports","read:resources","manage:authorizations","write:players","write:sessions","write:billing","write:resources","write:devices"]'
+      ELSE '["read:players","read:billing","read:reports","read:resources","manage:authorizations"]'
+    END,
+    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+    strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+    MAX(t.expires_at)
+  FROM (
+    SELECT family_id, client_id, user_id, shop_id, resource, scope, expires_at
+    FROM mcp_tokens
+    WHERE family_id IS NOT NULL
+    UNION ALL
+    SELECT family_id, client_id, user_id, shop_id, resource, scope, expires_at
+    FROM mcp_refresh_tokens
+    WHERE consumed_by IS NULL
+  ) t
+  GROUP BY t.family_id`);
+  const reportExcluded = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='report_excluded'").get();
+  if (!reportExcluded) db.run("ALTER TABLE players ADD COLUMN report_excluded INTEGER NOT NULL DEFAULT 0 CHECK (report_excluded IN (0,1))");
+  const privacyMode = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name='privacy_mode'").get();
+  if (!privacyMode) db.run("ALTER TABLE players ADD COLUMN privacy_mode INTEGER NOT NULL DEFAULT 0 CHECK (privacy_mode IN (0,1))");
+  const seatOwned = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('table_seats') WHERE name = 'entry_owned'").get();
+  if (!seatOwned) db.run("ALTER TABLE table_seats ADD COLUMN entry_owned INTEGER NOT NULL DEFAULT 0");
+  db.run(`CREATE TABLE IF NOT EXISTS shop_bots (
+    shop_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    public_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    adapter TEXT NOT NULL DEFAULT 'koishi',
+    token_id TEXT,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    secret_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, id),
+    UNIQUE (public_id)
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_shop_bots_shop ON shop_bots(shop_id)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_shop_bots_token ON shop_bots(shop_id, token_id) WHERE token_id IS NOT NULL");
+  db.run(`CREATE TABLE IF NOT EXISTS shop_bot_state (
+    shop_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (shop_id, bot_id, key)
+  )`);
+  db.run("UPDATE device_capabilities SET capability = 'table' WHERE capability = 'mahjong'");
+  db.run("UPDATE resource_occupancies SET source = 'table' WHERE source = 'mahjong'");
+  db.run("UPDATE device_operations SET capability = 'table' WHERE capability = 'mahjong'");
+  db.run("UPDATE device_operations SET action = 'table.' || substr(action, 9) WHERE action LIKE 'mahjong.%'");
+  db.run("UPDATE shop_events SET capability = 'table' WHERE capability = 'mahjong'");
+  db.run("UPDATE shop_events SET name = 'table.' || substr(name, 9) WHERE name LIKE 'mahjong.%'");
+  db.run("UPDATE device_state SET capability = 'table' WHERE capability = 'mahjong'");
+  db.run(`UPDATE sessions
+    SET metadata_json = json_remove(
+      json_set(metadata_json, '$.tableDeviceId', json_extract(metadata_json, '$.mahjongDeviceId')),
+      '$.mahjongDeviceId'
+    )
+    WHERE json_valid(metadata_json) AND json_extract(metadata_json, '$.mahjongDeviceId') IS NOT NULL`);
   // A local database created before resource groups or occupancy lacks their columns.
   for (const [column, type] of [
     ["resource_group_id", "TEXT"],
@@ -388,13 +612,195 @@ export function initializeLocalDatabase(
     if (!exists) db.run(`ALTER TABLE machines ADD COLUMN ${column} ${type}`);
   }
 
-  // What each chat platform calls a player (migration 0057).
-  const identityNamed = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'display_name'").get();
-  if (!identityNamed) db.run("ALTER TABLE player_identities ADD COLUMN display_name TEXT");
+  // Standalone shop_bots data backfill (migration 20261207174418_standalone_shop_bots.sql).
+  const hasLegacyBotData = !!db
+    .query<{ found: number }, []>(
+      "SELECT 1 AS found FROM device_capabilities WHERE capability = 'bot' UNION ALL SELECT 1 FROM device_state WHERE capability = 'bot' LIMIT 1",
+    )
+    .get();
+  if (hasLegacyBotData) {
+    const pureLegacyBotMachinesSubquery = `SELECT m.id FROM machines m
+      WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = m.shop_id AND b.id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = m.shop_id AND c.device_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = m.shop_id AND o.device_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = m.shop_id AND s.machine_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = m.shop_id AND ro.resource_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = m.shop_id AND rs.resource_id = m.id)
+        AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = m.shop_id AND rr.resource_id = m.id)`;
+    db.transaction(() => {
+      db.run(`INSERT OR IGNORE INTO shop_bots
+        (shop_id, id, public_id, name, enabled, adapter, token_id, config_json, secret_json, created_at, updated_at)
+        SELECT
+          m.shop_id,
+          m.id,
+          m.public_id,
+          m.name,
+          m.enabled,
+          COALESCE(
+            CASE
+              WHEN json_valid(c.config_json)
+                THEN NULLIF(TRIM(CAST(json_extract(c.config_json, '$.adapter') AS TEXT)), '')
+            END,
+            CASE
+              WHEN json_valid(c.config_json)
+                AND json_extract(c.config_json, '$.qqOfficial.appId') IS NOT NULL
+                AND TRIM(CAST(json_extract(c.config_json, '$.qqOfficial.appId') AS TEXT)) <> ''
+                THEN 'qq_official'
+              ELSE 'koishi'
+            END
+          ),
+          CASE
+            WHEN json_valid(c.config_json)
+              THEN NULLIF(TRIM(CAST(json_extract(c.config_json, '$.tokenId') AS TEXT)), '')
+          END,
+          CASE
+            WHEN m.pricing_config_override_id IS NOT NULL AND TRIM(m.pricing_config_override_id) <> ''
+              THEN json_set(
+                CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
+                '$._legacyEntryPricing',
+                json_object('mode', 'plan', 'targetId', m.pricing_config_override_id)
+              )
+            WHEN m.resource_group_id IS NOT NULL AND TRIM(m.resource_group_id) <> ''
+              THEN json_set(
+                CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
+                '$._legacyEntryPricing',
+                json_object('mode', 'resource_group', 'targetId', m.resource_group_id)
+              )
+            ELSE json_set(
+              CASE WHEN json_valid(c.config_json) AND json_type(c.config_json) = 'object' THEN c.config_json ELSE '{}' END,
+              '$._legacyEntryPricing',
+              json_object('mode', 'resource_group', 'targetId', NULL)
+            )
+          END,
+          CASE WHEN json_valid(c.secret_json) AND json_type(c.secret_json) = 'object' THEN c.secret_json ELSE '{}' END,
+          c.created_at,
+          c.updated_at
+        FROM machines m
+        JOIN device_capabilities c
+          ON c.shop_id = m.shop_id
+         AND c.device_id = m.id
+         AND c.capability = 'bot'`);
+      db.run(`INSERT OR IGNORE INTO shop_bot_state (shop_id, bot_id, key, value_json, updated_at)
+        SELECT ds.shop_id, ds.device_id, ds.key, ds.value_json, ds.changed_at
+        FROM device_state ds
+        WHERE ds.capability = 'bot'
+          AND EXISTS (
+            SELECT 1 FROM shop_bots b
+            WHERE b.shop_id = ds.shop_id AND b.id = ds.device_id
+          )`);
+      db.run("DELETE FROM device_state WHERE capability = 'bot'");
+      db.run("DELETE FROM device_capabilities WHERE capability = 'bot'");
+      db.run(`UPDATE player_operations SET device_id = NULL WHERE device_id IN (${pureLegacyBotMachinesSubquery})`);
+      db.run(`UPDATE shop_events
+        SET device_id = NULL,
+            payload_json = CASE
+              WHEN json_valid(payload_json) AND json_extract(payload_json, '$.resourceName') IS NULL
+                THEN json_set(
+                  payload_json,
+                  '$.resourceName',
+                  (SELECT b.name FROM shop_bots b WHERE b.shop_id = shop_events.shop_id AND b.id = shop_events.device_id)
+                )
+              ELSE payload_json
+            END
+        WHERE device_id IN (${pureLegacyBotMachinesSubquery})`);
+      db.run(`DELETE FROM machine_tickets WHERE machine_id IN (${pureLegacyBotMachinesSubquery})`);
+      db.run(`DELETE FROM machines
+        WHERE EXISTS (SELECT 1 FROM shop_bots b WHERE b.shop_id = machines.shop_id AND b.id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM device_capabilities c WHERE c.shop_id = machines.shop_id AND c.device_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM device_operations o WHERE o.shop_id = machines.shop_id AND o.device_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM table_seats s WHERE s.shop_id = machines.shop_id AND s.machine_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_occupancies ro WHERE ro.shop_id = machines.shop_id AND ro.resource_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_shop_stock rs WHERE rs.shop_id = machines.shop_id AND rs.resource_id = machines.id)
+          AND NOT EXISTS (SELECT 1 FROM resource_shop_receipts rr WHERE rr.shop_id = machines.shop_id AND rr.resource_id = machines.id)`);
+    })();
+  }
+
+  // Flat scoped identity names (migration 20261203074112 replacing migration 0057 display_name).
+  const identityNamesJson = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'names_json'").get();
+  if (!identityNamesJson) db.run("ALTER TABLE player_identities ADD COLUMN names_json TEXT");
+  const legacyIdentityDisplayName = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('player_identities') WHERE name = 'display_name'").get();
+  if (legacyIdentityDisplayName) {
+    db.run(`UPDATE player_identities
+      SET names_json = json_object('default', TRIM(display_name))
+      WHERE display_name IS NOT NULL AND TRIM(display_name) <> '' AND names_json IS NULL`);
+    db.run("ALTER TABLE player_identities DROP COLUMN display_name");
+  }
+  const legacyPlayerDisplayName = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('players') WHERE name = 'display_name'").get();
+  if (legacyPlayerDisplayName) {
+    db.run(`INSERT OR IGNORE INTO player_identities (shop_id, player_id, provider, subject, created_at, names_json)
+      SELECT cp.shop_id, cp.player_id, 'cashier', cp.player_id, cp.created_at,
+             CASE WHEN p.display_name IS NOT NULL AND TRIM(p.display_name) <> ''
+                  THEN json_object('default', TRIM(p.display_name))
+                  ELSE NULL END
+      FROM cashier_profiles cp
+      JOIN players p ON p.shop_id = cp.shop_id AND p.id = cp.player_id`);
+    db.run("ALTER TABLE players DROP COLUMN display_name");
+  }
+
+  // Fine-grained member permissions (migration 20261201171957).
+  const memberPermissions = db.query<{ name: string }, []>("SELECT name FROM pragma_table_info('shop_members') WHERE name = 'permissions_json'").get();
+  if (!memberPermissions) {
+    db.run("ALTER TABLE shop_members ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'");
+    db.run(`UPDATE staff_users SET role = 'viewer', status = 'disabled'
+      WHERE role = 'owner' AND status = 'active' AND EXISTS (
+        SELECT 1 FROM shop_staff_accounts a JOIN shop_members m ON m.shop_id = a.shop_id AND m.user_id = a.user_id
+        WHERE a.shop_id = staff_users.shop_id AND a.staff_id = staff_users.id AND m.role = 'staff'
+      )`);
+    db.run(`UPDATE shop_members
+      SET permissions_json = '["sessions.read","sessions.operate","sessions.override","players.read","players.manage","players.balance","orders.read","orders.manage","resources.read","resources.operate","resources.manage","pricing.read","pricing.manage","assets.read","assets.manage","reports.read","reports.manage","audit.read"]'
+      WHERE role = 'staff' AND EXISTS (
+        SELECT 1 FROM shop_staff_accounts a JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
+        WHERE a.shop_id = shop_members.shop_id AND a.user_id = shop_members.user_id AND s.status = 'active' AND s.role = 'manager'
+      )`);
+    db.run(`UPDATE shop_members
+      SET permissions_json = '["sessions.read","players.read","orders.read","resources.read","pricing.read","assets.read","reports.read","audit.read"]'
+      WHERE role = 'staff' AND EXISTS (
+        SELECT 1 FROM shop_staff_accounts a JOIN staff_users s ON s.shop_id = a.shop_id AND s.id = a.staff_id
+        WHERE a.shop_id = shop_members.shop_id AND a.user_id = shop_members.user_id AND s.status = 'active' AND s.role = 'viewer'
+      )`);
+  }
+
+  // Every profile identity lives in player_identities, the web account
+  // included (migration 0063).
+  const hasTable = (name: string) =>
+    !!db.query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  const notCashier = (alias: string) =>
+    `NOT EXISTS (SELECT 1 FROM cashier_profiles c WHERE c.shop_id = ${alias}.shop_id AND c.player_id = ${alias}.player_id)`;
+  if (hasTable("shop_platform_bindings") && hasTable("shop_player_accounts")) {
+    db.run(`INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
+      SELECT b.shop_id, a.player_id, b.provider, b.subject, b.verified_at
+      FROM shop_platform_bindings b
+      JOIN shop_player_accounts a ON a.shop_id = b.shop_id AND a.user_id = b.user_id
+      WHERE ${notCashier("a")}
+      ON CONFLICT(shop_id, provider, subject) DO NOTHING`);
+  }
+  if (hasTable("shop_platform_bindings")) db.run("DROP TABLE shop_platform_bindings");
+  if (hasTable("shop_player_accounts")) {
+    db.run(`DELETE FROM player_identities
+      WHERE provider = 'web-account' AND EXISTS (
+        SELECT 1 FROM shop_player_accounts a
+        WHERE a.shop_id = player_identities.shop_id AND a.player_id = player_identities.player_id
+          AND a.user_id <> player_identities.subject)`);
+    db.run(`INSERT INTO player_identities (shop_id, player_id, provider, subject, created_at)
+      SELECT a.shop_id, a.player_id, 'web-account', a.user_id, a.verified_at
+      FROM shop_player_accounts a
+      WHERE ${notCashier("a")}
+      ON CONFLICT(shop_id, provider, subject) DO UPDATE SET player_id = excluded.player_id`);
+    db.run("DROP TABLE shop_player_accounts");
+  }
+  db.run(`DELETE FROM player_identities
+    WHERE provider = 'web-account' AND rowid NOT IN (
+      SELECT MIN(rowid) FROM player_identities WHERE provider = 'web-account' GROUP BY shop_id, player_id)`);
+  db.run(
+    "CREATE UNIQUE INDEX IF NOT EXISTS player_identities_one_account ON player_identities(shop_id, player_id) WHERE provider = 'web-account'",
+  );
+  db.run("CREATE INDEX IF NOT EXISTS player_identities_account ON player_identities(subject) WHERE provider = 'web-account'");
 
   db.run("PRAGMA foreign_keys = ON;");
 
   const now = new Date().toISOString();
+
+  if (!seed) return;
 
   // 1. Ensure default platform admin user
   const adminRow = db
@@ -463,12 +869,13 @@ export function initializeLocalDatabase(
                 id: crypto.randomUUID(),
                 label: "全天",
                 priority: 0,
-                timeRange: { start: "00:00", end: "00:00" },
+                timeRange: allDayInUtc("Asia/Shanghai"),
+                // In yuan (the serializer stores cents): 30 an hour, 180 at most.
                 pricing: {
                   unitMinutes: 60,
-                  unitPrice: 3000,
+                  unitPrice: 30,
                   roundGraceMinutes: 5,
-                  priceCap: 18000,
+                  priceCap: 180,
                 },
               },
             ],
@@ -504,7 +911,6 @@ export function initializeLocalDatabase(
   }
 }
 
-export const initializeSqliteSchema = initializeLocalDatabase;
 
 export type CreateLocalServerOptions = {
   db?: Database;
@@ -513,12 +919,58 @@ export type CreateLocalServerOptions = {
   hostname?: string;
   defaultShopCode?: string;
   env?: Partial<Env>;
+  /**
+   * Whether a database without them gets a stand-in administrator (`admin`, an
+   * account nobody can sign in to) and a default shop it owns: what development
+   * and tests work on. `false` leaves the accounts to the people who sign in, as
+   * on Cloudflare, where the first account to sign in becomes the platform
+   * administrator; with the stand-in there, nobody would. Default true.
+   */
+  seed?: boolean;
+  /**
+   * The folder of D1 migrations (`migrations/`). Given, a new database is built
+   * from them and an existing one gets the files its ledger (`d1_migrations`)
+   * does not name, before anything else touches it: see `host/migrations.ts`.
+   * Left out, the database only gets the tables `initializeLocalDatabase` knows.
+   */
+  migrations?: string;
+  /**
+   * The Durable Objects (shop hub, node relay, live billing), hosted in this
+   * process: see `host/object-host.ts`. `path` is the SQLite file that holds
+   * their storage and alarms; by default it sits beside the database
+   * (`prism.objects.sqlite`), or in memory when the database was handed in.
+   * `false` leaves them out, and with them every device and bot connection.
+   */
+  objects?: { path?: string; idleMs?: number } | false;
+  /** The built web client to serve (`packages/prism-web/dist`); none when omitted. */
+  webRoot?: string;
+  /**
+   * Set when a reverse proxy in front adds `X-Forwarded-For` and
+   * `X-Forwarded-Proto`: the client's address and `https` are taken from them.
+   * Otherwise the connection itself says who is calling, and those headers are dropped.
+   */
+  trustProxy?: boolean;
+  /** Serve HTTPS directly: paths of the certificate chain and its key, in PEM. */
+  tls?: { cert: string; key: string };
 };
 
-export type LocalServer = ReturnType<typeof Bun.serve<undefined>> & {
+type Connected = { socket: HostWebSocket; joined: Joined | null };
+
+export type LocalServer = ReturnType<typeof Bun.serve<Connected>> & {
   db: Database;
   env: Env;
+  /** The object host, unless the server was made without one. */
+  objects: ObjectHost | null;
 };
+
+const log = logger("local-server");
+
+/** `prism.sqlite` keeps its objects in `prism.objects.sqlite`. */
+export function objectsPathBeside(databasePath: string): string {
+  if (databasePath === ":memory:" || !databasePath) return ":memory:";
+  const extension = extname(databasePath);
+  return extension ? `${databasePath.slice(0, -extension.length)}.objects${extension}` : `${databasePath}.objects`;
+}
 
 export function createLocalServer(
   options: CreateLocalServerOptions = {},
@@ -528,31 +980,157 @@ export function createLocalServer(
   const db = options.db ?? new Database(databasePath);
   const defaultShopCode = options.defaultShopCode ?? "default";
 
-  initializeLocalDatabase(db, defaultShopCode);
+  if (options.migrations) {
+    const run = applyMigrations(db, options.migrations);
+    if (run.state === "unmanaged") {
+      log.warn("this database was not built from the migrations and is left as it is; some features may miss tables", {
+        database: databasePath,
+      });
+    } else if (run.applied.length) {
+      log.info(`applied ${run.applied.length} migration(s)`, { first: run.applied[0], last: run.applied.at(-1) });
+    }
+  }
+  initializeLocalDatabase(db, defaultShopCode, options.seed !== false);
 
   const d1 = createD1DatabaseFromSqlite(db);
   const port =
     options.port !== undefined
       ? options.port
       : Number.parseInt(process.env.PORT ?? "8787", 10);
-  const appOrigin = options.env?.APP_ORIGIN ?? `http://localhost:${port}`;
+  const appOrigin = options.env?.APP_ORIGIN ?? `${options.tls ? "https" : "http"}://localhost:${port}`;
 
   const env: Env = {
     DB: d1,
     APP_ORIGIN: appOrigin,
     PRISM_SQLITE_PATH: databasePath,
+    ...(options.webRoot ? { ASSETS: staticAssets(options.webRoot) as unknown as Fetcher } : {}),
     ...options.env,
   };
 
-  // Device software connects through the embedded relay on the Worker; this
-  // local runtime only serves the HTTP API.
-  const server = Bun.serve({
+  let objects: ObjectHost | null = null;
+  let objectsDatabase: Database | null = null;
+  if (options.objects !== false) {
+    const path = options.objects?.path ?? (options.db ? ":memory:" : objectsPathBeside(databasePath));
+    objectsDatabase = new Database(path);
+    if (path !== ":memory:") {
+      // Objects write on every beat of every node; a log that syncs at checkpoints keeps that cheap.
+      objectsDatabase.run("PRAGMA journal_mode = WAL");
+      objectsDatabase.run("PRAGMA synchronous = NORMAL");
+    }
+    objects = new ObjectHost({ database: objectsDatabase, env, idleMs: options.objects?.idleMs });
+    const bind = (name: string, build: HostedClass) => objects!.namespace(name, build) as unknown as DurableObjectNamespace<any>;
+    env.LIVE_BILLING ??= bind("LiveBilling", LiveBilling);
+    env.MACHINE_RELAY ??= bind("MachineRelay", MachineRelay);
+    env.SHOP_HUB ??= bind("ShopHub", ShopHub);
+  }
+
+  const executionContext = {
+    waitUntil(promise: Promise<unknown>) {
+      Promise.resolve(promise).catch((error) => log.error("work left after a response failed", { error }));
+    },
+    passThroughOnException() {},
+    props: {},
+  } as unknown as ExecutionContext;
+  const trustProxy = options.trustProxy === true;
+
+  const server = Bun.serve<Connected>({
     port,
     hostname: options.hostname,
-    fetch(request) {
-      return app.fetch(request, env);
+    // Workers puts no limit on how long a response may take; this is Bun's longest.
+    idleTimeout: 255,
+    ...(options.tls ? { tls: { cert: Bun.file(options.tls.cert), key: Bun.file(options.tls.key) } } : {}),
+    // `server.fetch(request)` calls this without the server, so the one made here is used.
+    async fetch(request) {
+      const seen = asReceived(request, server.requestIP(request)?.address, trustProxy);
+      const upgrading = { socket: null as HostWebSocket | null };
+      let response: Response;
+      try {
+        response = await upgradeScope.run(upgrading, () => worker.fetch(seen, env, executionContext));
+      } catch {
+        // The Worker entry has logged it.
+        upgrading.socket?.close(1011, "Request failed");
+        return new Response("Internal Server Error", { status: 500 });
+      }
+      const socket = upgrading.socket;
+      if (response.status !== 101) {
+        // An object accepted a connection that was then refused further up.
+        socket?.close(1006);
+        return response;
+      }
+      if (socket && server.upgrade(request, { data: { socket, joined: null } })) return undefined;
+      socket?.close(1006);
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    },
+    websocket: {
+      open(ws) {
+        ws.data.joined = joinConnection(ws.data.socket, {
+          send: (data) => ws.send(data),
+          close: (code, reason) => ws.close(code, reason),
+        });
+      },
+      message(ws, message) {
+        ws.data.joined?.message(message);
+      },
+      close(ws, code, reason) {
+        ws.data.joined?.closed(code, reason);
+      },
     },
   });
+  objects?.start();
 
-  return Object.assign(server, { db, env });
+  // The Worker's cron runs at minute 17 of every hour; scheduled price changes
+  // are also swept every minute, so one does not wait for the hour here.
+  const sweep = setInterval(() => {
+    applyAllDuePricingChanges(env).catch(() => undefined);
+  }, 60_000);
+  (sweep as { unref?: () => void }).unref?.();
+  let hourly: ReturnType<typeof setTimeout>;
+  const scheduleHourly = () => {
+    const next = new Date();
+    next.setUTCMinutes(17, 0, 0);
+    if (next.getTime() <= Date.now()) next.setUTCHours(next.getUTCHours() + 1);
+    hourly = setTimeout(() => {
+      worker.scheduled({ cron: "17 * * * *", scheduledTime: next.getTime() }, env)
+        .catch((error) => log.error("the hourly run failed", { error }));
+      scheduleHourly();
+    }, next.getTime() - Date.now());
+    (hourly as { unref?: () => void }).unref?.();
+  };
+  scheduleHourly();
+
+  const stop = server.stop.bind(server);
+  server.stop = async (closeActiveConnections?: boolean) => {
+    clearInterval(sweep);
+    clearTimeout(hourly);
+    // Not awaited: Bun 1.3 never settles this once the server has closed a WebSocket
+    // itself. Connections are closed by the time the call returns, which is all that is waited for.
+    stop(closeActiveConnections).catch(() => undefined);
+    await objects?.close();
+    objectsDatabase?.close();
+  };
+
+  return Object.assign(server, { db, env, objects });
+}
+
+/**
+ * The request as the Worker would have received it from Cloudflare: the
+ * client's address in `cf-connecting-ip`, and `https` in the URL when a
+ * trusted proxy ended TLS. A caller cannot name its own address: without a
+ * trusted proxy the forwarding headers it sent are dropped.
+ */
+export function asReceived(request: Request, address: string | undefined, trustProxy: boolean): Request {
+  const direct = address?.replace(/^::ffff:/, "") || "127.0.0.1";
+  if (!trustProxy) {
+    request.headers.set("cf-connecting-ip", direct);
+    request.headers.delete("x-forwarded-for");
+    request.headers.delete("x-forwarded-proto");
+    return request;
+  }
+  // The last address is the one the proxy itself saw; anything before it came from the caller.
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim();
+  request.headers.set("cf-connecting-ip", forwarded || direct);
+  if (request.headers.get("x-forwarded-proto")?.toLowerCase() === "https" && request.url.startsWith("http://")) {
+    return new Request(`https://${request.url.slice("http://".length)}`, request);
+  }
+  return request;
 }

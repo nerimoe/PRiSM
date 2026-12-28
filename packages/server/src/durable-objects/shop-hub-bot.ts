@@ -19,7 +19,7 @@ export type BotFrame =
    * Neither is sent by a bot that predates watching, which is then never asked to.
    */
   /** `commands: 1`: the bot sends its players' commands and says what the platform tells it to. */
-  | { type: "hello"; ha?: true; name?: string; commands?: 1 }
+  | { type: "hello"; ha?: true; name?: string; commands?: 1; schedules?: true }
   | BotCommandFrame
   | { type: "request"; id: string; method: "GET" | "POST" | "PUT"; path: string; query?: Record<string, unknown>; body?: unknown }
   /** What a watching bot reports, in the shape an IO reports it: `ha.status` and `ha.states`. */
@@ -27,8 +27,19 @@ export type BotFrame =
   /** What the chat calls people, read from a group's member list: kept for the shop's players among them. */
   | { type: "names"; names: ChatName[] };
 
-/** A chat identity: the platform (`onebot`) and who on it. `name` is what the chat calls them. */
-export type ChatIdentity = { provider: string; subject: string; name?: string };
+/**
+ * A chat identity: the platform (`onebot`, `qqbot`, etc.) and who on it.
+ * `nickname` is the platform global nickname (`default` scope), `groupCard` is
+ * the group/guild card in the current channel (`group:<id>` scope), and `name`
+ * is kept for backwards compatibility with older bot plugins.
+ */
+export type ChatIdentity = {
+  provider: string;
+  subject: string;
+  name?: string;
+  nickname?: string;
+  groupCard?: string;
+};
 
 /**
  * A player's command. `id` is the bot's own and the same when it sends it
@@ -44,6 +55,12 @@ export type BotCommandFrame = {
   from: ChatIdentity;
   target?: ChatIdentity;
   channel: string;
+  /** Explicit direct-message (private chat) flag from the chat adapter (e.g. Koishi session.isDirect). */
+  isDirect?: boolean;
+  /** Optional platform-provided group/channel display name (e.g. OneBot group_name). */
+  channelName?: string;
+  /** Optional platform server timestamp (Unix seconds or milliseconds) when the message was sent, for deterministic cross-bot deduplication. */
+  sentAt?: number;
 };
 
 /**
@@ -51,6 +68,13 @@ export type BotCommandFrame = {
  * by default where the command was said; `done` marks a command's last word.
  */
 export type SayFrame = { type: "say"; message: BotMessage; replyTo?: string; to?: string; done?: true };
+
+/** Silent completion ack for a command that intentionally produced no reply (deduplicated or filtered). */
+export type CommandDoneFrame = { type: "command.done"; replyTo: string };
+
+export function commandDoneFrame(replyTo: string): CommandDoneFrame {
+  return { type: "command.done", replyTo };
+}
 
 export function sayFrame(message: BotMessage, options: { replyTo?: string; to?: string; done?: boolean } = {}): SayFrame {
   return {
@@ -83,6 +107,7 @@ export function parseBotFrame(raw: string): BotFrame | null {
       type: "hello",
       ...(value.ha === true ? { ha: true as const } : {}),
       ...(name ? { name } : {}),
+      ...(value.schedules === true ? { schedules: true as const } : {}),
       ...(value.commands === 1 ? { commands: 1 as const } : {}),
     };
   }
@@ -116,7 +141,15 @@ function chatIdentity(value: unknown): ChatIdentity | null {
   const subject = text(record.subject, 256);
   if (!provider || !/^[a-z][a-z0-9_-]{0,63}$/.test(provider) || !subject) return null;
   const name = text(record.name, 100);
-  return { provider, subject, ...(name ? { name } : {}) };
+  const nickname = text(record.nickname, 100);
+  const groupCard = text(record.groupCard, 100);
+  return {
+    provider,
+    subject,
+    ...(name ? { name } : {}),
+    ...(nickname ? { nickname } : {}),
+    ...(groupCard ? { groupCard } : {}),
+  };
 }
 
 function parseCommand(value: Record<string, unknown>): BotCommandFrame | null {
@@ -127,7 +160,24 @@ function parseCommand(value: Record<string, unknown>): BotCommandFrame | null {
   if (!id || !name || !from || !channel) return null;
   const args = Array.isArray(value.args) ? value.args.slice(0, 16).map((arg) => String(arg ?? "").slice(0, 512)) : [];
   const target = value.target === undefined ? null : chatIdentity(value.target);
-  return { type: "command", id, name, args, from, ...(target ? { target } : {}), channel };
+  const isDirect = typeof value.isDirect === "boolean" ? value.isDirect : undefined;
+  const channelName = text(value.channelName, 64);
+  const sentAt =
+    typeof value.sentAt === "number" && Number.isFinite(value.sentAt) && value.sentAt > 0
+      ? Math.trunc(value.sentAt)
+      : undefined;
+  return {
+    type: "command",
+    id,
+    name,
+    args,
+    from,
+    ...(target ? { target } : {}),
+    channel,
+    ...(isDirect !== undefined ? { isDirect } : {}),
+    ...(channelName ? { channelName } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {}),
+  };
 }
 
 /**

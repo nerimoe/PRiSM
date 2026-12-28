@@ -1,7 +1,7 @@
 /**
  * Device event model.
  *
- * A device carries capabilities (power, HINATA IO, door, mahjong). Everything
+ * A device carries capabilities (power, HINATA IO, door, table). Everything
  * that happens to a device is recorded as an immutable event; state and
  * operation outcomes are derived from events, never written independently.
  *
@@ -14,6 +14,7 @@
  * by SQL CHECK constraints, so adding a capability never rebuilds a table.
  */
 import { PrismDomainError } from "./errors";
+import type { EventEffectRecord } from "./effects";
 
 export type DeviceEventKind = "request" | "result" | "signal" | "change";
 export type DeviceEventOrigin = "platform" | "device" | "observer";
@@ -55,6 +56,8 @@ export type DeviceEvent = {
   occurredAt: Date;
   /** Null or absent for an event recorded before events said where they came from. */
   via?: DeviceEventVia | null;
+  /** What it changed, when it changed what the shop keeps (`ShopEventStore`). */
+  effects?: readonly EventEffectRecord[];
 };
 
 /**

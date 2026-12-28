@@ -1,9 +1,12 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { D1DatabaseLike } from "@prism/adapter-d1";
-import { quantizeMoney, resolveLocationTimeZone } from "@prism/core";
+import { withOperationLease } from "@prism/application";
+import { allDayInUtc, appSettingName, createDefaultBotConfigV2, isShopTimeZone, type OperationLockRepository, PrismDomainError, quantizeMoney, resolveLocationTimeZone } from "@prism/core";
 import { serializePricingProviderConfig } from "@prism/storage-sql";
 import type { AppBindings, AuthUser } from "../../bindings.js";
+import { commitConfig, configEffect, configUpsert, readConfigRow, settingEffect, type ConfigEffect } from "../../events/config-events.js";
+import { shopReads } from "../../events/shop-repositories.js";
 import { randomToken, sha256, sha256Hex } from "../../crypto.js";
 import { jsonError } from "../../http.js";
 import { requireUser } from "../../middleware/auth.js";
@@ -16,6 +19,7 @@ export type ShopRow = {
   publicId: string;
   name: string;
   timeZone: string;
+  timeZoneOverride: string | null;
   heroUrl: string | null;
   latitude: number;
   longitude: number;
@@ -68,7 +72,10 @@ export const createShopSchema = z.object({
 
 export const patchShopSchema = createShopSchema
   .omit({ billingSetup: true })
-  .partial();
+  .partial()
+  .extend({
+    timeZoneOverride: z.string().trim().refine(isShopTimeZone, "请选择有效的店铺时区").nullable().optional(),
+  });
 
 export function shopHeroPath(publicId: string, hash: string): string {
   return `/api/v1/shops/${publicId}/hero?v=${hash}`;
@@ -81,7 +88,7 @@ export function shopTimeZoneStatement(
   location?: { latitude: number; longitude: number },
 ) {
   const where = location
-    ? "id=? AND latitude=? AND longitude=? AND COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'')!=?"
+    ? "id=? AND latitude=? AND longitude=? AND NOT EXISTS (SELECT 1 FROM app_settings WHERE shop_id=shops.id AND key='store.profile' AND (json_extract(value_json,'$.manualTimeZone')=1 OR json_extract(value_json,'$.timeZone')=?))"
     : "id=?";
   return db
     .prepare(
@@ -100,10 +107,34 @@ export function shopTimeZoneStatement(
     );
 }
 
+const STARTING_PLAN_NAME = "标准入场";
+const FRONT_DESK_NAME = "前台";
+const frontDeskId = (shopId: string) => `desk-${shopId}`;
+
+/** The one plan a shop starts billing by: by the hour, all day, up to its daily cap. */
+function startingPlanProvider(ruleId: string, setup: z.infer<typeof billingSetupSchema>, timeZone: string): string {
+  return JSON.stringify(serializePricingProviderConfig({
+    id: ruleId,
+    rules: [{
+      id: crypto.randomUUID(),
+      label: "全天",
+      priority: 0,
+      timeRange: allDayInUtc(timeZone),
+      pricing: {
+        unitMinutes: 60,
+        unitPrice: setup.hourlyPrice,
+        roundGraceMinutes: setup.graceMinutes,
+        priceCap: setup.dailyCap,
+      },
+    }],
+  }));
+}
+
 export function billingSetupStatements(
   db: D1DatabaseLike,
   shopId: string,
   setup: z.infer<typeof billingSetupSchema> & { cashierEnabled?: boolean },
+  timeZone: string,
 ) {
   const ruleId = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -120,33 +151,9 @@ export function billingSetupStatements(
     db
       .prepare(
         `INSERT INTO pricing_configs(shop_id,id,kind,name,enabled,status,provider_json,created_at,updated_at)
-      VALUES (?,?,'time.priority','标准入场',1,'active',?,?,?)`,
+      VALUES (?,?,'time.priority','${STARTING_PLAN_NAME}',1,'active',?,?,?)`,
       )
-      .bind(
-        shopId,
-        ruleId,
-        JSON.stringify(
-          serializePricingProviderConfig({
-            id: ruleId,
-            rules: [
-              {
-                id: crypto.randomUUID(),
-                label: "全天",
-                priority: 0,
-                timeRange: { start: "00:00", end: "00:00" },
-                pricing: {
-                  unitMinutes: 60,
-                  unitPrice: setup.hourlyPrice,
-                  roundGraceMinutes: setup.graceMinutes,
-                  priceCap: setup.dailyCap,
-                },
-              },
-            ],
-          }),
-        ),
-        now,
-        now,
-      ),
+      .bind(shopId, ruleId, startingPlanProvider(ruleId, setup, timeZone), now, now),
     db
       .prepare(
         `INSERT INTO shop_billing_settings(shop_id,auto_register,bot_contact)
@@ -164,6 +171,44 @@ export function billingSetupStatements(
     ...(setup.cashierEnabled ? frontDeskStatements(db, shopId) : []),
   ];
   return { ruleId, statements };
+}
+
+/**
+ * What turning billing on for a shop that is already open writes: what `billingSetupStatements` lays down for a new one,
+ * each as an edit, leaving what is there already as it is.
+ */
+export async function billingSetupEffects(
+  db: D1DatabaseLike,
+  shopId: string,
+  setup: z.infer<typeof billingSetupSchema> & { cashierEnabled?: boolean },
+  timeZone: string,
+) {
+  const ruleId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const effects: Array<ConfigEffect | null> = [];
+  for (const [code, name] of [["paid", setup.paidName], ["free", setup.freeName]] as const) {
+    const key = { type: "currency", code };
+    if (!await readConfigRow(db, shopId, "asset_definition", key))
+      effects.push(configEffect("asset_definition", key, name, null, { name, stackable: 1, status: "active" }));
+  }
+  effects.push(configEffect("pricing_plan", { id: ruleId }, STARTING_PLAN_NAME, null, {
+    kind: "time.priority", name: STARTING_PLAN_NAME, enabled: 1, status: "active",
+    provider_json: startingPlanProvider(ruleId, setup, timeZone), created_at: now, updated_at: now,
+  }));
+  const billing = await readConfigRow(db, shopId, "billing_settings", {});
+  effects.push(configEffect("billing_settings", {}, "营业设置", billing, { auto_register: +setup.autoRegister, bot_contact: setup.botContact }));
+  if (setup.cashierEnabled) {
+    const desk = frontDeskId(shopId);
+    if (!await readConfigRow(db, shopId, "resource", { id: desk }))
+      effects.push(configEffect("resource", { id: desk }, FRONT_DESK_NAME, null, {
+        public_id: randomToken(12), name: FRONT_DESK_NAME, enabled: 1, kind: "machine", aliases_json: "[]", hinata_url_encrypted: "",
+      }));
+    effects.push(await settingEffect(db, shopId, "cashier.settings", { enabled: true, resourceId: desk }));
+  }
+  // The new plan bills the default group, where every resource starts out.
+  effects.push(await configUpsert(db, shopId, "resource_group", { id: DEFAULT_RESOURCE_GROUP_ID }, "默认资源组",
+    { default_pricing_config_id: ruleId }, { name: "默认资源组", enabled: 1 }));
+  return { ruleId, effects };
 }
 
 /**
@@ -223,6 +268,12 @@ export async function canAccessShop(
   return Boolean(row);
 }
 
+const shopTimeZoneColumns = `
+  COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings
+    WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone,
+  (SELECT json_extract(value_json,'$.timeZone') FROM app_settings
+    WHERE shop_id=shops.id AND key='store.profile' AND json_extract(value_json,'$.manualTimeZone')=1) AS timeZoneOverride`;
+
 export async function listShopsForUser(
   c: Context<AppBindings>,
   user: AuthUser,
@@ -230,7 +281,7 @@ export async function listShopsForUser(
   if (user.role === "admin") {
     return (
       await c.env.DB.prepare(
-        "SELECT id, public_id AS publicId, name, COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_by FROM shops ORDER BY created_at DESC",
+        `SELECT id, public_id AS publicId, name, ${shopTimeZoneColumns}, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_by FROM shops ORDER BY created_at DESC`,
       )
         .bind()
         .all<ShopRow>()
@@ -239,7 +290,7 @@ export async function listShopsForUser(
   return (
     await c.env.DB.prepare(
       `SELECT shops.id, shops.public_id AS publicId, shops.name,
-              COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone,
+              ${shopTimeZoneColumns},
               CASE WHEN shops.hero_data IS NULL OR shops.hero_data = '' THEN NULL ELSE '/api/v1/shops/' || shops.public_id || '/hero?v=' || COALESCE(shops.hero_hash, 'original') END AS heroUrl,
               shops.latitude, shops.longitude,
               shops.radius_meters AS radiusMeters, shops.radius_meters, shops.created_by
@@ -298,7 +349,7 @@ shopsRouter.post("/", async (c) => {
 
   if (setup) {
     statements.push(
-      ...billingSetupStatements(c.env.DB, shopId, setup).statements,
+      ...billingSetupStatements(c.env.DB, shopId, setup, timeZone).statements,
     );
   } else {
     // New shops require a bound platform identity and let a first binding create
@@ -314,21 +365,16 @@ shopsRouter.post("/", async (c) => {
   if (setup) {
     if (botToken) {
       const tokenId = crypto.randomUUID();
-      // The bot is a resource from the start, in the default group, so the shop
-      // sees it before it ever connects and its credential has one resource.
       const botId = crypto.randomUUID();
+      const initialConfig = JSON.stringify(createDefaultBotConfigV2("koishi"));
       statements.push(
         c.env.DB.prepare(
           "INSERT INTO api_tokens(shop_id,id,label,role,token_prefix,token_hash,status,created_at) VALUES (?,?,'Bot','integration','prism_integration',?,'active',?)",
         ).bind(shopId, tokenId, await sha256Hex(botToken), now),
         c.env.DB.prepare(
-          `INSERT INTO machines(id,public_id,shop_id,name,enabled,kind,aliases_json,hinata_url_encrypted)
-           VALUES (?,?,?,'Bot',1,'machine','[]','')`,
-        ).bind(botId, randomToken(12), shopId),
-        c.env.DB.prepare(
-          `INSERT INTO device_capabilities(shop_id,device_id,capability,config_json,secret_json,created_at,updated_at)
-           VALUES (?,?,'bot',?,'{}',?,?)`,
-        ).bind(shopId, botId, JSON.stringify({ tokenId }), now, now),
+          `INSERT INTO shop_bots(shop_id,id,public_id,name,enabled,adapter,token_id,config_json,secret_json,created_at,updated_at)
+           VALUES (?,?,?,'Bot',1,'koishi',?,?,'{}',?,?)`,
+        ).bind(shopId, botId, randomToken(12), tokenId, initialConfig, now, now),
       );
     }
   }
@@ -343,6 +389,7 @@ shopsRouter.post("/", async (c) => {
         publicId,
         ...shop,
         timeZone,
+        timeZoneOverride: null,
         heroUrl: heroHash ? shopHeroPath(publicId, heroHash) : null,
       },
     },
@@ -355,7 +402,7 @@ shopsRouter.get("/:id", async (c) => {
   const idOrPublicId = c.req.param("id");
   const shop = await c.env.DB.prepare(
     `SELECT id, public_id AS publicId, name,
-            COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone,
+            ${shopTimeZoneColumns},
             CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl,
             latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt, created_by AS createdBy
      FROM shops
@@ -421,6 +468,16 @@ shopsRouter.get("/:publicId/hero", async (c) => {
   return new Response(bytes, { headers });
 });
 
+export function withShopProfileLease<T>(repository: OperationLockRepository, shopId: string, action: () => Promise<T>) {
+  return withOperationLease({
+    repository, scope: "shop.profile", resourceId: shopId, now: () => new Date(), waitMs: 2_000,
+  }, action).catch((error: unknown) => {
+    if (error instanceof PrismDomainError && error.code === "OPERATION_IN_PROGRESS")
+      jsonError(409, "店铺资料正在更新，请稍后重试", error.code);
+    throw error;
+  });
+}
+
 // Update shop details
 shopsRouter.patch("/:id", async (c) => {
   const user = requireUser(c);
@@ -442,59 +499,54 @@ shopsRouter.patch("/:id", async (c) => {
   }
 
   const body = patchShopSchema.parse(await c.req.json());
-  const location = await c.env.DB.prepare(
-    "SELECT latitude, longitude FROM shops WHERE id = ?",
-  )
-    .bind(shopId)
-    .first<{ latitude: number; longitude: number }>();
+  const { operationLocks } = shopReads({ db: c.env.DB, shopId });
+  return withShopProfileLease(operationLocks, shopId, () => updateShopProfile(c, shopId, user, body));
+});
 
-  if (!location) {
-    jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
-  }
+async function updateShopProfile(c: Context<AppBindings>, shopId: string, user: AuthUser, body: z.infer<typeof patchShopSchema>) {
+  const stored = await readConfigRow(c.env.DB, shopId, "shop", {});
+  if (!stored) jsonError(404, "没有找到这个店铺", "SHOP_NOT_FOUND");
 
-  const latitude = body.latitude ?? location.latitude;
-  const longitude = body.longitude ?? location.longitude;
-  const timeZone = resolveLocationTimeZone(latitude, longitude);
+  const latitude = body.latitude ?? Number(stored.latitude);
+  const longitude = body.longitude ?? Number(stored.longitude);
   const radius =
     body.radiusMeters !== undefined
       ? clampShopRadius(body.radiusMeters)
       : null;
 
-  const statements = [
-    c.env.DB.prepare(
-      `UPDATE shops
-       SET name = COALESCE(?, name),
-           hero_data = CASE WHEN ? THEN ? ELSE hero_data END,
-           hero_hash = CASE WHEN ? THEN ? ELSE hero_hash END,
-           latitude = COALESCE(?, latitude),
-           longitude = COALESCE(?, longitude),
-           radius_meters = COALESCE(?, radius_meters),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
-    ).bind(
-      body.name ?? null,
-      body.heroData !== undefined ? 1 : 0,
-      body.heroData ?? null,
-      body.heroData !== undefined ? 1 : 0,
-      body.heroData ? await sha256(body.heroData) : null,
-      latitude,
-      longitude,
-      radius,
-      shopId,
-    ),
-    shopTimeZoneStatement(c.env.DB, shopId, timeZone),
-  ];
-
-  await c.env.DB.batch(statements);
+  const name = body.name ?? String(stored.name);
+  const profile = await readConfigRow(c.env.DB, shopId, "shop_setting", { key: "store.profile" });
+  const current = JSON.parse(String(profile?.value_json ?? "{}"));
+  // Omission keeps the existing mode. An explicit null returns to location lookup.
+  const override = body.timeZoneOverride === undefined
+    ? (current.manualTimeZone === true ? current.timeZone : null)
+    : body.timeZoneOverride;
+  const next = { ...current, name, timeZone: override ?? resolveLocationTimeZone(latitude, longitude) };
+  if (override) next.manualTimeZone = true;
+  else delete next.manualTimeZone;
+  await commitConfig({
+    db: c.env.DB, env: c.env, shopId, editor: user, event: "shop.updated", name,
+    effects: [
+      configEffect("shop", {}, name, stored, {
+        name, latitude, longitude, radius_meters: radius ?? Number(stored.radius_meters),
+        ...(body.heroData !== undefined
+          ? { hero_data: body.heroData, hero_hash: body.heroData ? await sha256(body.heroData) : null }
+          : {}),
+      }),
+      configEffect("shop_setting", { key: "store.profile" }, appSettingName("store.profile"), profile, {
+        value_json: JSON.stringify(next),
+      }),
+    ],
+  });
 
   const updated = await c.env.DB.prepare(
-    "SELECT id, public_id AS publicId, name, COALESCE((SELECT json_extract(value_json,'$.timeZone') FROM app_settings WHERE shop_id=shops.id AND key='store.profile'),'Asia/Shanghai') AS timeZone, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt FROM shops WHERE id = ?",
+    `SELECT id, public_id AS publicId, name, ${shopTimeZoneColumns}, CASE WHEN hero_data IS NULL OR hero_data = '' THEN NULL ELSE '/api/v1/shops/' || public_id || '/hero?v=' || COALESCE(hero_hash, 'original') END AS heroUrl, latitude, longitude, radius_meters AS radiusMeters, radius_meters, created_at AS createdAt, updated_at AS updatedAt FROM shops WHERE id = ?`,
   )
     .bind(shopId)
     .first<ShopRow>();
 
   return c.json({ shop: updated });
-});
+}
 
 // Delete shop
 shopsRouter.delete("/:id", async (c) => {
@@ -520,7 +572,7 @@ shopsRouter.delete("/:id", async (c) => {
   }
 
   const used = await c.env.DB.prepare(
-    "SELECT 1 FROM players WHERE shop_id=? UNION ALL SELECT 1 FROM player_operations WHERE shop_id=? UNION ALL SELECT 1 FROM machine_login_events e JOIN machines m ON m.id=e.machine_id WHERE m.shop_id=? LIMIT 1",
+    "SELECT 1 FROM players WHERE shop_id=? UNION ALL SELECT 1 FROM player_operations WHERE shop_id=? UNION ALL SELECT 1 FROM shop_events WHERE shop_id=? LIMIT 1",
   )
     .bind(shopId, shopId, shopId)
     .first();
@@ -542,8 +594,17 @@ shopsRouter.delete("/:id", async (c) => {
     c.env.DB.prepare(
       "DELETE FROM machine_tickets WHERE machine_id IN (SELECT id FROM machines WHERE shop_id=?)",
     ).bind(shopId),
+    c.env.DB.prepare("DELETE FROM shop_bot_state WHERE shop_id = ?").bind(shopId),
+    c.env.DB.prepare("DELETE FROM bot_webhook_dedup WHERE bot_id IN (SELECT id FROM shop_bots WHERE shop_id = ?)").bind(shopId),
+    c.env.DB.prepare("DELETE FROM shop_bots WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM machines WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM resource_groups WHERE shop_id = ?").bind(shopId),
+    c.env.DB.prepare("DELETE FROM identity_groups WHERE shop_id = ?").bind(shopId),
+    // A node row holds a device token: it must not outlive its shop.
+    c.env.DB.prepare("DELETE FROM shop_nodes WHERE shop_id = ?").bind(shopId),
+    c.env.DB.prepare("DELETE FROM node_presence WHERE shop_id = ?").bind(shopId),
+    ...["self_service_gift_offers", "self_service_gift_order_proofs", "payment_proof_uploads"]
+      .map((table) => c.env.DB.prepare(`DELETE FROM ${table} WHERE shop_id = ?`).bind(shopId)),
     c.env.DB.prepare("DELETE FROM shop_members WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM app_settings WHERE shop_id = ?").bind(shopId),
     c.env.DB.prepare("DELETE FROM api_tokens WHERE shop_id = ?").bind(shopId),

@@ -7,7 +7,17 @@
  * Times are shown at the shop's clock: the views carry UTC instants, which
  * the API boundary would otherwise convert only in the JSON, not in the words.
  */
-import { botMessage, renderBotReplyTemplate, formatOffsetTimestamp, type BotMessage, type BotMessagePlayer } from "@prism/core";
+import {
+  botMessage,
+  renderBotReplyTemplate,
+  formatOffsetTimestamp,
+  normalizeBotReplyChannel,
+  type BotMessage,
+  type BotMessagePlayer,
+  type BotReplyGroup,
+} from "@prism/core";
+
+export { normalizeBotReplyChannel, type BotReplyGroup };
 
 type R = Record<string, any>;
 
@@ -182,16 +192,532 @@ export function receiptMessage(view: R, options: { title: string; preview: boole
   return done();
 }
 
+/**
+ * Rich Markdown version of `receiptMessage` as a structured `BotMessage` (embedding the
+ * subject player as a `BotMessagePlayer` segment so each adapter formats their name cleanly).
+ *
+ * Without `title` it has no heading of its own: an announcement card brings one
+ * (`formatQqAnnouncementMarkdown`), and so may a shop's template around `{bill}`.
+ */
+export function receiptMarkdown(
+  view: R,
+  options: { shopName?: string; title?: string; preview: boolean; currency: string; timeZone: string; who?: Addressee; now?: Date },
+): BotMessage {
+  const { currency, preview: isPreview } = options;
+  const time = clock(options.timeZone);
+  const preview = view.settlementPreview ?? {};
+  const sessions = (view.sessionPreviews ?? []) as R[];
+  const checkoutAdjustments = (view.checkoutAdjustments ?? []) as R[];
+  const capAdjustments = (view.pricingCapAdjustments ?? []) as R[];
+  const balanceBefore = toNumber(view.wallet?.balanceBefore);
+  const balanceAfter = toNumber(view.wallet?.balanceAfter);
+  const nowIso = (options.now ?? new Date()).toISOString();
+
+  const header = options.title ? `### ${isPreview ? "🧾" : "✅"} ${options.title}\n` : "";
+  const playerParts: Array<string | BotMessagePlayer> = options.who?.player
+    ? ["玩家：", options.who.player, "\n"]
+    : options.who?.subject
+      ? [`玩家：\`${options.who.subject}\`\n`]
+      : [];
+  const charged = sessions.some((session) => toNumber(session.total) !== 0);
+  const adjusted = checkoutAdjustments.some((adjustment) => toNumber(adjustment.amount) !== 0)
+    || sessions.some((session) => ((session.adjustments ?? []) as R[]).some((adjustment) => toNumber(adjustment.amount) !== 0));
+
+  if (!charged && !adjusted) {
+    return botMessage(
+      header,
+      ...playerParts,
+      `本次未产生费用 · 当前余额 **\`${amount(isPreview ? balanceBefore : balanceAfter)} ${currency}\`**`,
+    );
+  }
+
+  const valid = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+  const ends = (session: R) => session.endedAt || (session.status === "active" ? preview.previewedAt : null);
+  const starts = sessions.map((session) => session.startedAt).filter(valid) as string[];
+  const endings = sessions.map(ends).filter(valid) as string[];
+
+  const isOverride = (adjustment: R) => String(adjustment?.source ?? "").startsWith("staff.override:");
+  const shown = checkoutAdjustments.filter((adjustment) => toNumber(adjustment.amount) !== 0 && !isOverride(adjustment));
+  const cappedTotal = Math.max(0, toNumber(preview.subtotal) + capAdjustments.reduce((sum, adjustment) => sum + toNumber(adjustment.amount), 0));
+  const finalPrice = adjusted ? toNumber(preview.total) : cappedTotal;
+  // Before caps and discounts: what the sessions below add up to, so the lines under it explain the difference.
+  const listPrice = Math.max(0, toNumber(preview.subtotal));
+
+  const summaryLines: string[] = [
+    `${isPreview ? "预计合计" : "本次实付"}：**\`${amount(finalPrice)} ${currency}\`**` +
+      (listPrice !== finalPrice ? `（原价 \`${amount(listPrice)} ${currency}\`）` : ""),
+  ];
+  // One session says its own hours in the line below; the span is only news when there are several.
+  if (starts.length && sessions.length > 1) {
+    const start = starts.reduce((a, b) => (Date.parse(a) < Date.parse(b) ? a : b));
+    const end = endings.length ? endings.reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) : nowIso;
+    summaryLines.push(`游玩时段：\`${time.hm(start)}–${time.hm(end)}\``);
+  }
+  if (isPreview && balanceAfter < 0) {
+    summaryLines.push(`⚠️ **余额不足**，还差 **\`${amount(-balanceAfter)} ${currency}\`**，请先充值或联系店员`);
+  }
+
+  const bodyLines: string[] = [];
+
+  if (sessions.length) {
+    bodyLines.push("**计费明细**");
+    for (const session of sessions) {
+      const label = session.label === "entry" ? DEFAULT_PLAN_LABEL : session.label || "计时区间";
+      const end = valid(session.endedAt) ? session.endedAt : session.status === "active" ? (preview.previewedAt ?? nowIso) : null;
+      if (valid(session.startedAt) && end) {
+        const minutes = Math.floor((Date.parse(end) - Date.parse(session.startedAt)) / 60_000);
+        bodyLines.push(`- **${label}** · \`${time.hm(session.startedAt)}–${time.hm(end)}\`（${duration(minutes)}）· **\`${amount(session.total)} ${currency}\`**`);
+      } else if (valid(session.startedAt)) {
+        bodyLines.push(`- **${label}** · 入场 \`${time.hm(session.startedAt)}\`（${(session.status ?? "active") === "active" ? "计费中" : "已关闭"}）`);
+      } else {
+        bodyLines.push(`- **${label}** · **\`${amount(session.total)} ${currency}\`**`);
+      }
+      for (const adjustment of (session.adjustments ?? []) as R[]) {
+        if (toNumber(adjustment.amount) === 0) continue;
+        bodyLines.push(`  · ${adjustment.label || adjustment.source || "优惠"}：\`${amount(adjustment.amount)} ${currency}\``);
+      }
+    }
+  }
+
+  const capped = ((view.globalCapWindows ?? []) as R[]).filter((window) => toNumber(window.currentAmount) !== toNumber(window.amountApplied));
+  if (capped.length) {
+    bodyLines.push("", "**封顶优惠**");
+    for (const window of capped) {
+      const label = window.ruleLabel || "封顶时段";
+      const dated = valid(window.windowStartedAt) ? `${time.md(window.windowStartedAt)} ${label}` : label;
+      const details = [`上限 ${amount(window.priceCap)}`, ...(toNumber(window.paidBefore) > 0 ? [`已计 ${amount(window.paidBefore)}`] : [])];
+      bodyLines.push(`- ${dated}：\`${amount(window.currentAmount)}\` → **\`${amount(window.amountApplied)} ${currency}\`**（${details.join("，")}）`);
+    }
+  }
+
+  if (shown.length) {
+    bodyLines.push("", "**优惠与调整**");
+    for (const adjustment of shown) {
+      bodyLines.push(`- ${adjustment.label || adjustment.source || "优惠"}：\`${amount(adjustment.amount)} ${currency}\``);
+    }
+  }
+
+  bodyLines.push("", "**余额变动**");
+  if (isPreview) {
+    bodyLines.push(`- 当前余额：\`${amount(balanceBefore)} ${currency}\``);
+    bodyLines.push(balanceAfter >= 0
+      ? `- 预计结账后：**\`${amount(balanceAfter)} ${currency}\`**`
+      : `- 预计结账后：⚠️ **余额不足（差 \`${amount(-balanceAfter)} ${currency}\`）**`);
+  } else {
+    bodyLines.push(`- 扣款前余额：\`${amount(balanceBefore)} ${currency}\``);
+    bodyLines.push(`- 扣款后余额：**\`${amount(balanceAfter)} ${currency}\`**`);
+  }
+
+  return botMessage(header, ...playerParts, `${summaryLines.join("\n")}\n\n${bodyLines.join("\n")}`);
+}
+
+/** Sums paid, free, other, and total currency balances from wallet asset rows. */
+export function summarizeWalletRows(rows: R[]): { paid: number; free: number; other: number; total: number } {
+  const sum = (test: (code: string) => boolean) =>
+    rows
+      .filter((row) => test(String(row.assetCode ?? row.type ?? "").toLowerCase()))
+      .reduce((acc, row) => acc + toNumber(row.quantity), 0);
+  const paid = Math.round(sum((code) => code.includes("paid")) * 100) / 100;
+  const free = Math.round(sum((code) => code.includes("free")) * 100) / 100;
+  const other = Math.round(sum((code) => !code.includes("paid") && !code.includes("free")) * 100) / 100;
+  const total = Math.round((paid + free + other) * 100) / 100;
+  return { paid, free, other, total };
+}
+
+/**
+ * Rich Markdown card for wallet balance (`wallet`).
+ */
+export function walletMarkdown(
+  rows: R[],
+  options: { shopName: string; currency: string; who?: Addressee },
+): BotMessage {
+  const { paid, free, other, total } = summarizeWalletRows(rows);
+  const playerParts: Array<string | BotMessagePlayer> = options.who?.player ? ["\n玩家：", options.who.player] : [];
+  const breakdown = [
+    `💳 付费 **\`${amount(paid)} ${options.currency}\`**`,
+    `🎁 赠送 **\`${amount(free)} ${options.currency}\`**`,
+    ...(other > 0 ? [`🪙 其他 **\`${amount(other)} ${options.currency}\`**`] : []),
+  ].join(" · ");
+  return botMessage(
+    `### 💰 钱包余额`,
+    ...playerParts,
+    `\n可用总额：**\`${amount(total)} ${options.currency}\`**\n${breakdown}`,
+  );
+}
+
+/**
+ * Rich Markdown card for player items & coupons (`items`).
+ */
+export function itemsMarkdown(
+  holdings: R[],
+  options: { shopName: string; timeZone: string; who?: Addressee },
+): BotMessage {
+  const time = clock(options.timeZone);
+  const playerParts: Array<string | BotMessagePlayer> = options.who?.player ? ["\n玩家：", options.who.player] : [];
+  if (!holdings.length) {
+    return botMessage(
+      `### 🎒 拥有物品`,
+      ...playerParts,
+      "\n当前没有任何物品或卡券",
+    );
+  }
+  const lines = holdings.map((row) => {
+    const name = row.assetName || row.assetCode || "资产";
+    const expiry = row.expiresAt ? `\n  · 到期：\`${time.dateTime(row.expiresAt)}\`` : "";
+    return `- **${name}** · **\`×${amount(row.quantity)}\`**${expiry}`;
+  });
+  return botMessage(
+    `### 🎒 拥有物品（${holdings.length}）`,
+    ...playerParts,
+    `\n${lines.join("\n")}`,
+  );
+}
+
+/**
+ * Rich Markdown card for player session history (`history`).
+ */
+export function historyMarkdown(
+  sessions: R[],
+  options: { shopName: string; currency: string; timeZone: string; who?: Addressee },
+): BotMessage {
+  const time = clock(options.timeZone);
+  const playerParts: Array<string | BotMessagePlayer> = options.who?.player ? ["\n玩家：", options.who.player] : [];
+  if (!sessions.length) {
+    return botMessage(
+      `### 📜 游玩记录`,
+      ...playerParts,
+      "\n暂无历史游玩记录",
+    );
+  }
+  const lines = sessions.map((session) => {
+    const date = time.md(session.startedAt);
+    const startHm = time.hm(session.startedAt);
+    const endHm = session.endedAt ? time.hm(session.endedAt) : "进行中";
+    const cost = session.total == null ? "未结算" : `**\`${amount(session.total)} ${options.currency}\`**`;
+    return `- \`${date} ${startHm}–${endHm}\` · ${cost}`;
+  });
+  return botMessage(
+    `### 📜 游玩记录（最近 ${sessions.length} 条）`,
+    ...playerParts,
+    `\n${lines.join("\n")}`,
+  );
+}
+
+/**
+ * Rich Markdown card for redeem gift success (`redeem`).
+ */
+export function redeemMarkdown(granted: R[], _options: { shopName: string }): BotMessage {
+  if (!granted.length) {
+    return botMessage(`### 🎁 兑换完成\n兑换成功，本次未包含发放物品`);
+  }
+  const lines = granted.map((row) => `- **${row.assetName || row.assetCode || "资产"}** · **\`×${amount(row.quantity)}\`**`);
+  return botMessage(`### 🎁 兑换成功\n已发放至您的账户：\n${lines.join("\n")}`);
+}
+
+/**
+ * Rich Markdown card for staff wallet adjustments (`add` / `addx` / `del`).
+ */
+export function walletAdjustedMarkdown(
+  who: Addressee,
+  delta: number | { free?: number; paid?: number },
+  options: { shopName: string; currency: string },
+): BotMessage {
+  const playerParts: Array<string | BotMessagePlayer> = who.player
+    ? ["\n玩家：", who.player]
+    : who.subject
+      ? [`\n玩家：\`${who.subject}\``]
+      : [];
+  let changeSummary: string;
+  if (typeof delta === "number") {
+    const sign = delta >= 0 ? "+" : "-";
+    changeSummary = `**\`${sign}${amount(Math.abs(delta))} ${options.currency}\`**`;
+  } else {
+    const free = toNumber(delta.free);
+    const paid = toNumber(delta.paid);
+    const total = Math.round((free + paid) * 100) / 100;
+    const breakdown = [
+      ...(paid > 0 ? [`付费 \`${amount(paid)}\``] : []),
+      ...(free > 0 ? [`赠送 \`${amount(free)}\``] : []),
+    ];
+    changeSummary = `**\`+${amount(total)} ${options.currency}\`**${breakdown.length ? `（${breakdown.join(" · ")}）` : ""}`;
+  }
+  return botMessage(
+    `### 💰 余额已更新`,
+    ...playerParts,
+    `\n变动金额：${changeSummary}`,
+  );
+}
+
+/**
+ * Unified Staff Player Overview Card shown when staff queries an offline/checked-out player via `/billing <id>`.
+ */
+export function staffPlayerOverviewMarkdown(options: {
+  shopName: string;
+  currency: string;
+  timeZone: string;
+  who: Addressee;
+  walletRows: R[];
+  lastSession?: R | null;
+  itemCount?: number;
+}): BotMessage {
+  const { currency, timeZone, who, walletRows, lastSession, itemCount } = options;
+  const time = clock(timeZone);
+  const { paid, free, other, total } = summarizeWalletRows(walletRows);
+
+  const playerParts: Array<string | BotMessagePlayer> = who.player ? ["\n玩家：", who.player] : [];
+  const details: string[] = [
+    `- 💳 付费 \`${amount(paid)} ${currency}\` · 🎁 赠送 \`${amount(free)} ${currency}\`${other > 0 ? ` · 🪙 其他 \`${amount(other)} ${currency}\`` : ""}`,
+  ];
+  if (typeof itemCount === "number" && itemCount > 0) {
+    details.push(`- 🎒 持有物品 / 卡券：**${itemCount}** 项`);
+  }
+  if (lastSession) {
+    const date = time.md(lastSession.endedAt || lastSession.startedAt);
+    const startHm = time.hm(lastSession.startedAt);
+    const endHm = lastSession.endedAt ? time.hm(lastSession.endedAt) : "已结束";
+    const cost = lastSession.total == null ? "未结算" : `**\`${amount(lastSession.total)} ${currency}\`**`;
+    details.push(`- 🧾 最近离店：\`${date} ${startHm}–${endHm}\` · 实付 ${cost}`);
+  } else {
+    details.push("- 🧾 暂无历史结账记录");
+  }
+
+  return botMessage(
+    `### 👤 玩家概览`,
+    ...playerParts,
+    `\n状态：**⚪ 不在店** · 可用余额 **\`${amount(total)} ${currency}\`**\n${details.join("\n")}`,
+  );
+}
+
+/**
+ * Rich Markdown card for entry (`/login`).
+ */
+export function entryMarkdown(
+  result: { created: boolean; planName: string | null; stopped: string[] },
+  options: { shopName: string; who?: Addressee },
+): BotMessage {
+  const playerParts: Array<string | BotMessagePlayer> = options.who?.player ? ["\n玩家：", options.who.player] : [];
+  const statusLine = result.created
+    ? result.planName
+      ? `计费方案：**${result.planName}**`
+      : "已开始计时计费"
+    : `当前已在${result.planName ? `「${result.planName}」` : "场"}中，无需重复入场`;
+  const stoppedLine = result.stopped.length ? `\n已结束旧方案：${result.stopped.join("、")}` : "";
+  return botMessage(
+    `### ${result.created ? "🟢 已入场" : "ℹ️ 已在场中"}`,
+    ...playerParts,
+    `\n${statusLine}${stoppedLine}`,
+  );
+}
+
+/**
+ * Rich Markdown card for device list (`/show`).
+ */
+export function devicesMarkdown(
+  states: Array<{ deviceId: string; label?: string; state?: string; status?: string }>,
+  options: { shopName: string; filterName?: string },
+): BotMessage {
+  const header = options.filterName ? `### 🕹️ 设备状态 · ${options.filterName}` : `### 🕹️ 设备状态`;
+  if (!states.length) {
+    return botMessage(`${header}\n${options.filterName ? `未找到名为「${options.filterName}」的设备` : "当前没有已绑定电源的设备"}`);
+  }
+  let onCount = 0;
+  let offCount = 0;
+  let offlineCount = 0;
+  const rows: string[] = [];
+  for (const d of states) {
+    const name = d.label || d.deviceId;
+    const isOffline = d.status === "offline" || d.state === "unknown";
+    const isOn = !isOffline && d.state === "on";
+    if (isOffline) offlineCount++;
+    else if (isOn) onCount++;
+    else offCount++;
+    const badge = isOffline ? "🟡 离线" : isOn ? "🟢 运行中" : "⚪ 已关机";
+    rows.push(`- **${name}** · ${badge}`);
+  }
+  const summaryParts = [
+    `共 **${states.length}** 台`,
+    ...(onCount ? [`🟢 运行 **${onCount}**`] : []),
+    ...(offCount ? [`⚪ 关机 **${offCount}**`] : []),
+    ...(offlineCount ? [`🟡 离线 **${offlineCount}**`] : []),
+  ];
+  return botMessage(`${header}\n${summaryParts.join(" · ")}\n${rows.join("\n")}`);
+}
+
+/**
+ * Rich Markdown card for board/mahjong tables (`/table.list`).
+ */
+export function tablesMarkdown(
+  tables: Array<{ name: string; aliases?: string[]; capacity: number; seats: Array<{ name?: string; playing?: boolean }> }>,
+  _options: { shopName: string },
+): BotMessage {
+  const header = `### 🀄 桌游桌状态`;
+  if (!tables.length) {
+    return botMessage(`${header}\n当前没有配置任何桌游桌`);
+  }
+  let freeCount = 0;
+  let playingCount = 0;
+  let waitingCount = 0;
+  const rows: string[] = [];
+  for (const t of tables) {
+    const count = t.seats.length;
+    const cap = t.capacity || 4;
+    const playing = t.seats.some((s) => s.playing);
+    let status: string;
+    if (count === 0) {
+      freeCount++;
+      status = "🟢 空闲";
+    } else if (playing) {
+      playingCount++;
+      status = "🔴 对局中";
+    } else if (count >= cap) {
+      playingCount++;
+      status = "🟠 已满员";
+    } else {
+      waitingCount++;
+      status = "🟡 等位中";
+    }
+    const names = t.seats.map((s) => s.name || "玩家").join("、");
+    rows.push(`- **${t.name}**（\`${count}/${cap}\`）· ${status}${names ? ` · ${names}` : ""}`);
+  }
+  const summaryParts = [
+    `共 **${tables.length}** 桌`,
+    ...(freeCount ? [`🟢 空闲 **${freeCount}**`] : []),
+    ...(waitingCount ? [`🟡 等位 **${waitingCount}**`] : []),
+    ...(playingCount ? [`🔴 对局 **${playingCount}**`] : []),
+  ];
+  return botMessage(`${header}\n${summaryParts.join(" · ")}\n${rows.join("\n")}`);
+}
+
+/**
+ * Rich Markdown card for joining or leaving a table.
+ */
+export function tableMovedMarkdown(
+  options: {
+    shopName: string;
+    joined: boolean;
+    tableName: string;
+    seated: number;
+    capacity: number;
+    playing: boolean;
+    remaining?: string[];
+    who?: Addressee;
+    onBehalf?: boolean;
+  },
+): BotMessage {
+  const playerParts: Array<string | BotMessagePlayer> = options.onBehalf && options.who?.player
+    ? ["\n玩家：", options.who.player]
+    : [];
+  if (options.joined) {
+    const note = options.playing
+      ? `桌游计费已开始（\`${options.seated}/${options.capacity}\` 人）`
+      : `当前 \`${options.seated}/${options.capacity}\` 人，满 \`${options.capacity}\` 人开始计费`;
+    return botMessage(
+      `### 🀄 已加入 ${options.tableName}`,
+      ...playerParts,
+      `\n${note}`,
+    );
+  }
+  const lines = [
+    `${options.playing ? "桌游计费已停止，" : ""}当前剩余 \`${options.seated}/${options.capacity}\` 人`,
+    ...(options.remaining?.length ? [`仍在计费：${options.remaining.join("、")}`] : []),
+  ];
+  return botMessage(
+    `### 🀄 已离开 ${options.tableName}`,
+    ...playerParts,
+    `\n${lines.join("\n")}`,
+  );
+}
+
+/**
+ * Rich Markdown card for device commands (`door.open`, `power.on`, `power.off`, `power.keep`, `coin`, `aime.scan`).
+ */
+export function deviceActionMarkdown(
+  action: R,
+  request: { type: string; ref: string; count?: number; onEntry?: boolean },
+  _options: { shopName: string },
+): BotMessage {
+  const failed = action.status === "expired" || action.status === "rejected" || action.status === "pending";
+  const label = String(action.payload?.deviceLabel ?? "").trim() || request.ref;
+  if (request.type === "door.open") {
+    if (failed) {
+      const reason = request.onEntry ? ENTRY_DOOR_FAILED : `${FAILED["door.open"]}${deviceReason(action)}`;
+      return botMessage(`### 🔑 门锁提示\n${reason}`);
+    }
+    if (action.executorKind && action.executorKind !== "ttlock") {
+      return botMessage(`### 🔑 开门指令已发送\n门锁已响应，请推门进入`);
+    }
+    const password = String(action.payload?.temporaryPassword ?? "").trim();
+    if (!password) {
+      return botMessage(`### 🔑 门锁提示\n${request.onEntry ? ENTRY_DOOR_FAILED : "临时门锁密码生成失败，请稍后再试"}`);
+    }
+    return botMessage(`### 🔑 临时门锁密码\n开门密码：**\`${password}\`** · 有效期 **3 分钟**`);
+  }
+  if (failed) {
+    return botMessage(`### ⚠️ 操作未完成\n**${label}** · ${FAILED[request.type] ?? "操作失败，"}${deviceReason(action)}`);
+  }
+  switch (request.type) {
+    case "power.on":
+      return botMessage(`### 🟢 设备已开启\n**${label}** 电源启动成功`);
+    case "power.off":
+      return botMessage(`### 🛑 设备已关闭\n**${label}** 电源已关闭`);
+    case "power.keep":
+      return botMessage(`### ⏱️ 已延迟关机\n**${label}** 闲置自动关机计时已重置`);
+    case "coin":
+      return botMessage(`### 🪙 投币成功\n**${label}** 已投入 **\`${request.count ?? 1} 币\`**`);
+    case "aime.scan":
+      return botMessage(`### 💳 刷卡成功\n已向 **${label}** 发送虚拟卡刷卡信号`);
+    default:
+      return botMessage(`### ✅ 操作完成\n**${label}** 已完成`);
+  }
+}
+
+/**
+ * Rich Markdown card for command errors / refusals.
+ */
+export function errorMarkdown(
+  command: string,
+  args: string[],
+  error: Refusal,
+  checkInUrl: string,
+  _options: { shopName: string },
+): BotMessage {
+  const plain = errorReply(command, args, error, checkInUrl);
+  const text = plain.map((seg) => ("text" in seg ? seg.text : "")).join("").trim();
+  const icon = error.status >= 500 ? "❌" : error.code === "INSUFFICIENT_BALANCE" || error.code === "PLAYER_IDENTITY_NOT_FOUND" ? "💡" : "⚠️";
+  const title =
+    error.code === "PLAYER_IDENTITY_NOT_FOUND"
+      ? "账号尚未绑定"
+      : error.code === "INSUFFICIENT_BALANCE"
+        ? "余额不足"
+        : error.code.startsWith("LOCATION_")
+          ? "需要到店定位校验"
+          : "无法完成操作";
+  return botMessage(`### ${icon} ${title}\n${text}`);
+}
+
 /* ------------------------------ the player -------------------------------- */
 
 /** Paid and free money together, then each. */
-export function walletMessage(rows: R[], currency: string, templates?: Record<string, string>): BotMessage {
-  const sum = (test: (code: string) => boolean) =>
-    rows.filter((row) => test(String(row.assetCode).toLowerCase())).reduce((total, row) => total + toNumber(row.quantity), 0);
-  const paid = sum((code) => code.includes("paid"));
-  const free = sum((code) => code.includes("free"));
-  const total = paid + free + sum((code) => !code.includes("paid") && !code.includes("free"));
-  return renderBotReplyTemplate("wallet.success", templates, botMessage(["💰 --- 钱包余额 ---", `可用: ${amount(total)} ${currency} (共 ${amount(total)})`, `  - 付费: ${amount(paid)}`, `  - 免费: ${amount(free)}`].join("\n")), { balance: amount(total), currency, paid: amount(paid), free: amount(free) });
+export function walletMessage(
+  rows: R[],
+  currency: string,
+  templates?: Record<string, string>,
+  extras?: { shop?: string; player?: string | BotMessagePlayer },
+): BotMessage {
+  const { paid, free, total } = summarizeWalletRows(rows);
+  return renderBotReplyTemplate(
+    "wallet.success",
+    templates,
+    botMessage(["💰 --- 钱包余额 ---", `可用: ${amount(total)} ${currency} (共 ${amount(total)})`, `  - 付费: ${amount(paid)}`, `  - 免费: ${amount(free)}`].join("\n")),
+    {
+      balance: amount(total),
+      currency,
+      paid: amount(paid),
+      free: amount(free),
+      shop: extras?.shop ?? "",
+      player: extras?.player ?? "",
+    },
+  );
 }
 
 export function itemsMessage(holdings: R[], timeZone: string): BotMessage {
@@ -217,8 +743,17 @@ export function redeemMessage(granted: R[]): BotMessage {
 }
 
 /** Money a staff member added or took through the bot. */
-export function walletAdjustedMessage(who: Addressee, delta: number, currency: string): BotMessage {
-  return botMessage("✅ 已为用户 ", ...reference(who), `${delta >= 0 ? "增加" : "扣除"} ${amount(Math.abs(delta))} ${currency}`);
+export function walletAdjustedMessage(who: Addressee, delta: number | { free?: number; paid?: number }, currency: string): BotMessage {
+  if (typeof delta === "number") {
+    return botMessage("✅ 已为用户 ", ...reference(who), `${delta >= 0 ? "增加" : "扣除"} ${amount(Math.abs(delta))} ${currency}`);
+  }
+  const free = toNumber(delta.free);
+  const paid = toNumber(delta.paid);
+  const parts = [
+    ...(free > 0 ? [`免费 ${amount(free)} ${currency}`] : []),
+    ...(paid > 0 ? [`付费 ${amount(paid)} ${currency}`] : []),
+  ];
+  return botMessage("✅ 已为用户 ", ...reference(who), `增加 ${parts.join("、")}`);
 }
 
 /**
@@ -234,13 +769,13 @@ export function entryMessage(result: { created: boolean; planName: string | null
   return onBehalf ? botMessage("✅ 已为用户 ", ...reference(who), ` 入场成功${ended}`) : botMessage(`✅ 入场成功${ended}`);
 }
 
-/* ------------------------------- mahjong --------------------------------- */
+/* -------------------------------- table ---------------------------------- */
 
 type Table = { name: string; aliases?: string[]; capacity: number; seats: Array<{ playing: boolean; mine?: boolean }> };
 
-export function mahjongTablesMessage(tables: Table[]): BotMessage {
-  if (!tables.length) return botMessage("当前没有配置任何麻将机。");
-  return botMessage([`🀄️ 麻将机列表（${tables.length} 台）`, ...tables.map((table) => {
+export function tableListMessage(tables: Table[]): BotMessage {
+  if (!tables.length) return botMessage("当前没有可用的桌游桌。");
+  return botMessage([`🎲 桌游桌列表（${tables.length} 桌）`, ...tables.map((table) => {
     const playing = table.seats.filter((seat) => seat.playing).length;
     const waiting = table.seats.length - playing;
     const status = [...(playing ? [`游玩中 ${playing}/${table.capacity}`] : []), ...(waiting ? [`等位 ${waiting}/${table.capacity}`] : [])].join("；") || "空闲";
@@ -253,15 +788,15 @@ export function forPlayer(who: Addressee, message: BotMessage): BotMessage {
   return botMessage("玩家 ", ...reference(who), "\n", message);
 }
 
-export function mahjongJoinedMessage(table: Table): BotMessage {
+export function tableJoinedMessage(table: Table): BotMessage {
   const seated = table.seats.length;
-  if (table.seats.find((seat) => seat.mine)?.playing) return botMessage(`已加入 ${table.name}，麻将计费已开始。当前 ${seated}/${table.capacity} 人。`);
+  if (table.seats.find((seat) => seat.mine)?.playing) return botMessage(`已加入 ${table.name}，桌游计费已开始。当前 ${seated}/${table.capacity} 人。`);
   return botMessage(`已加入 ${table.name}，当前 ${seated}/${table.capacity} 人，满 ${table.capacity} 人开始计费。`);
 }
 
 /** Getting up does not check out: what still bills is said, so leaving the shop means /logout. */
-export function mahjongLeftMessage(table: Table, wasPlaying: boolean, remaining: string[]): BotMessage {
-  return botMessage(`已离开 ${table.name}${wasPlaying ? "，麻将计费已停止" : ""}。当前还剩 ${table.seats.length}/${table.capacity} 人。`
+export function tableLeftMessage(table: Table, wasPlaying: boolean, remaining: string[]): BotMessage {
+  return botMessage(`已离开 ${table.name}${wasPlaying ? "，桌游计费已停止" : ""}。当前还剩 ${table.seats.length}/${table.capacity} 人。`
     + (remaining.length ? `\n仍在计费：${remaining.join("、")}` : ""));
 }
 
@@ -276,7 +811,7 @@ const ENTRY_DOOR_FAILED = "🔑 门锁临时密码没有生成，可以在入场
  * how the shop configured it or what went wrong inside the platform.
  */
 const DEVICE_REASONS: Array<[RegExp, string]> = [
-  [/设备不存在|没有找到这个资源/, "没有这个设备"],
+  [/设备不存在|没有找到这个资源|没有找到对应设备/, "没有这个设备"],
   [/机台未在线|没有在线客户端|设备未连接|直连中继尚未配置/, "设备未连接"],
   [/设备已关机/, "设备已关机"],
   [/设备未响应|机台未响应/, "设备没有响应"],
@@ -337,22 +872,24 @@ const ERRORS: Record<string, string> = {
   BOT_DISABLED: "Bot 已被店铺停用",
   BILLING_DISABLED,
   RESOURCE_NOT_BILLED: "这里不计费，无需入场",
+  RESOURCE_GROUP_DISABLED: "该区域暂停使用，请联系店员",
   PLAYER_HAS_NO_UNSETTLED_SESSIONS: "您当前没有未结算的账单，无需结账。",
   ACTIVE_SESSION_NOT_FOUND: "您当前没有进行中的计费场次。",
   DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "操作失败，玩家未入场",
   PLAYER_IDENTITY_NOT_FOUND: "未找到您的玩家身份，请先注册或绑定账号。",
-  INSUFFICIENT_BALANCE: "余额不足，暂时不能结账。请先充值，或由店员在后台改价后再结账。",
+  INSUFFICIENT_BALANCE: "余额不足，暂时不能结账。请先充值或联系店员。",
 };
 
 /** Why a device action was refused, after its command's 「…失败，」. */
 const POWER_REASONS: Record<string, string> = {
   DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "玩家未入场",
-  PLAYER_IDENTITY_NOT_FOUND: "玩家未注册",
+  PLAYER_IDENTITY_NOT_FOUND: "账号尚未绑定，请先前往店铺网页绑定",
   BILLING_DISABLED,
   DEVICE_NOT_FOUND: "没有这个设备",
 };
 const ACTION_REASONS: Record<string, string> = {
   DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION: "玩家未入场",
+  PLAYER_IDENTITY_NOT_FOUND: "账号尚未绑定，请先前往店铺网页绑定",
   DEVICE_NOT_FOUND: "设备不存在",
   SCAN_IDENTITY_NOT_BOUND_TO_PLAYER: "玩家未绑定 Aime 卡",
   COIN_COMMAND_COOLDOWN_ACTIVE: "投币冷却中，请稍后再试",
@@ -391,13 +928,14 @@ export function errorReply(command: string, args: string[], error: Refusal, chec
     const reason = (type.startsWith("power.") ? POWER_REASONS : ACTION_REASONS)[error.code] ?? "请稍后再试";
     return said(`${FAILED[type]}${reason}`);
   }
-  if (command === "mahjong" || command === "上桌" || command === "下桌") {
+  if (command === "table" || command === "mahjong" || command === "上桌" || command === "下桌") {
     const ref = args[0] ?? "";
     const joining = command !== "下桌";
-    if (error.code === "MAHJONG_TABLE_NOT_FOUND") return said(joining || ref ? `未找到麻将桌「${ref}」。可先使用 /麻将列表 查看可用桌位。` : "你当前未在任何麻将桌上。");
-    if (error.code === "MAHJONG_TABLE_FULL") return said(`「${ref}」已满桌，请等待本局结束后再上桌。`);
-    if (error.code === "MAHJONG_ALREADY_SEATED") return said("你已经在另一张麻将桌上，请先 /下桌。");
-    if (error.code === "MAHJONG_NOT_SEATED") return said(error.message);
+    if (error.code === "TABLE_NOT_FOUND") return said(joining || ref ? `未找到桌游桌「${ref}」。可先使用 /桌游列表 查看可用桌位。` : "你当前未在任何桌游桌上。");
+    if (error.code === "TABLE_FULL") return said(`「${ref}」已满桌，请等待本局结束后再上桌。`);
+    if (error.code === "TABLE_ALREADY_SEATED") return said("你已经在另一张桌游桌上，请先 /下桌。");
+    if (error.code === "TABLE_NOT_SEATED") return said(error.message);
+    if (error.code === "PLAYER_IDENTITY_NOT_FOUND") return said(ERRORS.PLAYER_IDENTITY_NOT_FOUND);
     if (platformSaid) return said(`${joining ? "上桌" : "下桌"}失败，${platformSaid}`);
   }
   if (command === "bind" || command === "prism.bind") {
@@ -413,6 +951,17 @@ export { ENTRY_DOOR_FAILED };
 /* ------------------------------ device power ------------------------------ */
 
 const POWER_WORDS: Record<string, string> = { on: "🟢 开机", off: "⚫ 关机" };
+
+/** Formats a device power/state value into a human-readable status label. */
+export function formatDevicePowerLabel(state: unknown): string {
+  if (typeof state === "string") return POWER_WORDS[state] ?? (state.trim() || "❔ 未知");
+  if (state && typeof state === "object") {
+    const obj = state as Record<string, unknown>;
+    const raw = obj.power ?? obj.mode;
+    if (typeof raw === "string") return POWER_WORDS[raw] ?? (raw.trim() || "❔ 未知");
+  }
+  return "❔ 未知";
+}
 
 /**
  * `show`: every device with power, or the one named by id, name or alias

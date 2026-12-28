@@ -1,6 +1,6 @@
 # 端到端：真实 Home Assistant + 真实 IO 固件 + 本地平台
 
-这套脚本不 mock 任何一端：Home Assistant 在 docker 里，平台跑在 `wrangler dev`，HINATA IO 是固件仓库 `hinata-aimeio-rs` 的 `remote.rs` / `ha.rs` 原样编译成 macOS 可执行文件 `io_sim`（`tools/mac-test`），浏览器是 Playwright 的真实 Chromium，App Clip 是 `hinata_go` 里的 `PrismAPI` + `MachineLoginViewModel` 原样编译的 macOS 检查。断言只看真实组件做了什么：看板 WebSocket 收到的帧、D1 里的行、Home Assistant 自己的访问日志里平台读了哪些实体。
+这套脚本不 mock 任何一端：Home Assistant 在 docker 里，平台跑在 `wrangler dev`，HINATA IO 是子模块 `clients/hinata-io` 的 `remote.rs` / `ha.rs` 原样编译成 macOS 可执行文件 `io_sim`（`tools/mac-test`），浏览器是 Playwright 的真实 Chromium，App Clip 是 `hinata_go` 里的 `PrismAPI` + `MachineLoginViewModel` 原样编译的 macOS 检查。断言只看真实组件做了什么：看板 WebSocket 收到的帧、D1 里的行、Home Assistant 自己的访问日志里平台读了哪些实体。
 
 `.e2e/` 是本地数据目录（已在 `.gitignore`）。`io_sim` 会真的按投币键，所以**不要**让平台给它发投币。
 
@@ -12,6 +12,7 @@ mkdir -p .e2e/ha && cp scripts/e2e-ha/ha-config/configuration.yaml .e2e/ha/
 docker run -d --name prism-e2e-ha -p 8123:8123 -v "$PWD/.e2e/ha:/config" ghcr.io/home-assistant/home-assistant:stable
 bun run scripts/e2e-ha/ha-onboard.ts        # 建管理员、完成引导、发长期令牌 → .e2e/ha.json
 # 之后再用：docker start prism-e2e-ha；用完：docker stop prism-e2e-ha（数据留在 .e2e/ha）
+# 长期令牌 30 天过期（脚本请求 HA 返回 401）：重跑 ha-onboard.ts 换新令牌，再重跑 seed.ts
 
 # 2. 平台（本地 D1 放在 .e2e/state）
 bunx wrangler d1 migrations apply DB --local --persist-to .e2e/state
@@ -24,7 +25,7 @@ bunx wrangler dev --config wrangler.jsonc --ip 127.0.0.1 --port 8787 --persist-t
 bun run scripts/e2e-ha/seed.ts
 
 # 4. IO 模拟器
-(cd ../hinata-aimeio-rs/tools/mac-test && cargo build --bin io_sim)
+(cd clients/hinata-io/tools/mac-test && cargo build --bin io_sim)
 ```
 
 数据里的三台设备：
@@ -42,7 +43,7 @@ bun run scripts/e2e-ha/scenarios.ts [baseline live dedupe handover poweroff leas
 PRISM_PLAYWRIGHT_MODULE=/path/to/playwright node scripts/e2e-ha/browser-board.cjs            # 商户看板，桌面 + 手机
 PRISM_PLAYWRIGHT_MODULE=/path/to/playwright node scripts/e2e-ha/browser-player.cjs           # 玩家扫码页
 PRISM_PLAYWRIGHT_MODULE=/path/to/playwright node scripts/e2e-ha/browser-watchers.cjs         # 设备页「HA 监听器」区域：店主只读、管理员可改
-(cd ../hinata_go && test/native/run-prism-real-check.sh)                                      # App Clip 视图模型
+(cd clients/hinata_go && test/native/run-prism-real-check.sh)                                # App Clip 视图模型
 ```
 
 每个场景开始前都会杀掉所有 `io_sim`、把 HA 实体重置成已知值、等平台把连接标成非实时。`scripts/e2e-ha/d1.sh "SQL"` 可以随手查本地 D1。
@@ -62,7 +63,7 @@ PRISM_PLAYWRIGHT_MODULE=/path/to/playwright node scripts/e2e-ha/browser-watchers
 - `idle`：「店里没人 1 分钟后关机」生效后，五个电源和空调实体全部被关掉，包括没有任何存储状态的休息室；被关掉的机台 IO 立刻让出监听。
 - `bots`：用插件真实代码跑的 Bot（`bot-sim.ts`）当监听器：Bot 上线顶掉机台、两个 Bot 占满、让位期间看板没有听到一次「不再实时」、Bot 和机台同时监听同一个变化只推一次、Bot 掉线机台补位、店主改数量 403 / 管理员改成功、数量 1 / 4 / 回 2 各自的结果、越界 422、只有一个 Bot 没有机台时连接也能实时。
 - 浏览器：看板只显示后端发来的（标签只是显示）、进入页面不发 HTTP 读取、刷新按钮一次整店读取由后端决定问谁、面板操作靠响应的读回、IO 掉线后 Hub 替看板问 HA；玩家页 hub 的招呼不等 HA、值随后由 hub 补发、页面不读 `/session/device`、开机以后端读回为准、调温 1 秒防抖、IO 掉线后 hub 替页面问一次 HA、回来后不再读。
-- App Clip：同样的玩家页行为，经真实 `URLSessionWebSocketTask`。
+- App Clip（`hinata_go` 的 `run-prism-real-check.sh`，经真实 `URLSessionWebSocketTask`）：没人监听的设备每次读页面向 HA 每个实体问一次、不轮询；监听中的变化靠推送、平台不读 HA；机台断电时装在里面的 IO 立刻失去监听（模拟器进程还在上报，平台照常存储但不再当作实时）；IO 掉线后页面重读时问 HA，回来后恢复推送。平台不在 8787 端口时，给 `seed.ts` 传 `PLATFORM_ORIGIN`，`wrangler dev` 的 `APP_ORIGIN` 一并改掉。
 
 ## 注意
 

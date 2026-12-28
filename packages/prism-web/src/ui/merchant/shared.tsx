@@ -1,4 +1,4 @@
-import { formatApiDateTime } from "@prism/core";
+import { collectIdentityNames, formatApiDateTime, type ShopPermission } from "@prism/core";
 import {
   createContext,
   useCallback,
@@ -6,31 +6,74 @@ import {
   useEffect,
   useRef,
   useState,
-  type ReactNode,
   type FormEvent,
+  type InputHTMLAttributes,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
-import { X } from "lucide-react";
+import { Maximize2, Minimize2, X } from "lucide-react";
+import {
+  clampModalSize,
+  computeCenteredResize,
+  readStoredModalSize,
+  writeStoredModalSize,
+  type ModalSize,
+  type ResizeBounds,
+  type ResizeDirection,
+} from "./modal-resize";
 import { api, playerOperation } from "../../api";
 import { useI18n } from "../../i18n";
 import { shopApi } from "../BillingPages";
+import {
+  formatNumericValue,
+  isValidNumericDraft,
+  parseNumericDraft,
+} from "./number-input";
+import { TourModalBanner, useRegisterTourModal } from "./tour-context";
 
-export const MerchantContext = createContext({
+export type MerchantContextValue = {
+  shopCode: string;
+  shopId: string;
+  cashierEnabled: boolean;
+  privacyModeEnabled: boolean;
+  canWrite: boolean;
+  owner: boolean;
+  isOwner: boolean;
+  permissions: ReadonlySet<ShopPermission>;
+  can: (permission: ShopPermission) => boolean;
+  canAny: (...permissions: ShopPermission[]) => boolean;
+  timeZone: string;
+};
+
+const EMPTY_PERMISSIONS: ReadonlySet<ShopPermission> = new Set();
+
+export const MerchantContext = createContext<MerchantContextValue>({
   shopCode: "",
   shopId: "",
   cashierEnabled: false,
+  privacyModeEnabled: false,
   canWrite: false,
   owner: false,
+  isOwner: false,
+  permissions: EMPTY_PERMISSIONS,
+  can: () => false,
+  canAny: () => false,
   timeZone: "",
 });
 export const useMerchant = () => useContext(MerchantContext);
 export const button =
-  "focus-ring inline-flex whitespace-nowrap min-h-11 items-center justify-center gap-2 rounded-xl border border-ink/20 px-4 py-2 text-sm font-medium transition-colors hover:bg-ink/5 disabled:opacity-50";
-/** A borderless button for dense rows, where a full outline reads as a primary action. */
+  "focus-ring admin-btn-muted inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
+/** A borderless button for dense rows, where a full fill reads as a primary action. */
 export const buttonQuiet =
-  "focus-ring inline-flex whitespace-nowrap items-center gap-1.5 rounded-lg border border-transparent text-sm text-ink/65 transition-colors hover:bg-ink/5 hover:text-ink disabled:opacity-50";
-export const primary = `${button} border-transparent bg-primary text-primary-foreground hover:opacity-90`;
+  "focus-ring inline-flex whitespace-nowrap items-center gap-1.5 rounded-full border border-transparent px-3 py-1.5 text-[13px] text-[var(--admin-muted,rgb(var(--color-ink)/0.65))] transition-colors hover:bg-[var(--admin-surface-press,rgb(var(--color-ink)/0.06))] hover:text-[var(--admin-text,rgb(var(--color-ink)))] disabled:opacity-40";
+export const primary =
+  "focus-ring admin-btn-primary inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
+export const buttonSolid =
+  "focus-ring admin-btn-solid inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
+export const buttonDanger =
+  "focus-ring admin-btn-danger inline-flex whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-[13px] transition-colors disabled:opacity-40";
 export const input =
-  "focus-ring min-h-11 w-full rounded-lg border border-ink/20 bg-panel px-3 py-2 text-sm font-normal disabled:opacity-60";
+  "focus-ring admin-input min-h-10 w-full px-3 py-2 text-[13.5px] font-normal disabled:opacity-55";
 export const money = (value: number | null | undefined) =>
   value == null
     ? "—"
@@ -118,7 +161,7 @@ export function Field({
 }) {
   const { t } = useI18n();
   return (
-    <label className="grid min-w-0 gap-2 text-sm font-medium">
+    <label className="admin-field grid min-w-0 gap-1.5 text-[12.5px] font-medium text-[var(--admin-text-2,rgb(var(--color-ink)/0.8))]">
       {t(label)}
       {unit ? (
         <span className="relative block [&>input]:pr-16">
@@ -150,13 +193,46 @@ export function State({
     </p>
   );
 }
+const RESIZE_HANDLES: Array<{
+  dir: ResizeDirection;
+  cursor: string;
+  className: string;
+}> = [
+  { dir: "n", cursor: "ns-resize", className: "inset-x-5 top-0 h-1.5 cursor-ns-resize" },
+  { dir: "s", cursor: "ns-resize", className: "inset-x-5 bottom-0 h-1.5 cursor-ns-resize" },
+  { dir: "e", cursor: "ew-resize", className: "inset-y-5 right-0 w-1.5 cursor-ew-resize" },
+  { dir: "w", cursor: "ew-resize", className: "inset-y-5 left-0 w-1.5 cursor-ew-resize" },
+  { dir: "nw", cursor: "nwse-resize", className: "top-0 left-0 size-4 cursor-nwse-resize" },
+  { dir: "ne", cursor: "nesw-resize", className: "top-0 right-0 size-4 cursor-nesw-resize" },
+  { dir: "sw", cursor: "nesw-resize", className: "bottom-0 left-0 size-4 cursor-nesw-resize" },
+  { dir: "se", cursor: "nwse-resize", className: "bottom-0 right-0 size-5 cursor-nwse-resize" },
+];
+
+function viewportResizeBounds(minWidth: number, minHeight: number): ResizeBounds {
+  if (typeof window === "undefined") {
+    return { minWidth, minHeight, maxWidth: 1600, maxHeight: 1000 };
+  }
+  return {
+    minWidth,
+    minHeight,
+    maxWidth: Math.max(240, window.innerWidth - 24),
+    maxHeight: Math.max(200, window.innerHeight - 24),
+  };
+}
+
 export function Modal({
   title,
   children,
   close,
   dismissDisabled = false,
   wide = false,
+  lg = false,
   xl = false,
+  resizable = false,
+  flush = false,
+  resizeStorageKey,
+  minWidth = 440,
+  minHeight = 320,
 }: {
   title: string;
   children: ReactNode;
@@ -164,36 +240,269 @@ export function Modal({
   dismissDisabled?: boolean;
   /** Room for a multi-section form rather than a single short confirmation. */
   wide?: boolean;
-  /** A two-column layout: side content plus the form it controls. */
+  /** Balanced sidebar + form dialog for standard resource editing. */
+  lg?: boolean;
+  /** A wide multi-column workbench dialog (e.g. Bot broadcasts/replies or records). */
   xl?: boolean;
+  /** Enables dragging edges/corners and toggling maximize on desktop viewports. */
+  resizable?: boolean;
+  /** Removes default body padding so split workbenches can manage their own scroll panes. */
+  flush?: boolean;
+  /** Optional key for persisting user-resized dimensions in localStorage. */
+  resizeStorageKey?: string;
+  minWidth?: number;
+  minHeight?: number;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const { t } = useI18n();
+  useRegisterTourModal();
+
+  const [customSize, setCustomSize] = useState<ModalSize | null>(() => {
+    if (!resizable) return null;
+    const stored = readStoredModalSize(resizeStorageKey);
+    return stored ? clampModalSize(stored, viewportResizeBounds(minWidth, minHeight)) : null;
+  });
+  const [resizing, setResizing] = useState(false);
+  const [preMaxSize, setPreMaxSize] = useState<{ saved: boolean; size: ModalSize | null }>({
+    saved: false,
+    size: null,
+  });
+
+  const resizeSessionRef = useRef<{
+    pointerId: number;
+    dir: ResizeDirection;
+    startX: number;
+    startY: number;
+    startSize: ModalSize;
+    latestSize: ModalSize;
+  } | null>(null);
+
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
     return () => dialog.close();
   }, []);
+
+  useEffect(() => {
+    if (!resizable) {
+      setCustomSize(null);
+      setPreMaxSize({ saved: false, size: null });
+      return;
+    }
+    const stored = readStoredModalSize(resizeStorageKey);
+    setCustomSize(stored ? clampModalSize(stored, viewportResizeBounds(minWidth, minHeight)) : null);
+    setPreMaxSize({ saved: false, size: null });
+  }, [resizable, resizeStorageKey, minWidth, minHeight]);
+
+  useEffect(() => {
+    if (!resizable) return;
+    const onWindowResize = () => {
+      setCustomSize((prev) => (prev ? clampModalSize(prev, viewportResizeBounds(minWidth, minHeight)) : null));
+    };
+    window.addEventListener("resize", onWindowResize);
+    return () => window.removeEventListener("resize", onWindowResize);
+  }, [resizable, minWidth, minHeight]);
+
+  useEffect(() => {
+    return () => {
+      if (resizeSessionRef.current) {
+        resizeSessionRef.current = null;
+        document.body.style.cursor = "";
+      }
+    };
+  }, []);
+
+  const currentBounds = viewportResizeBounds(minWidth, minHeight);
+  const isMaximized =
+    resizable &&
+    customSize !== null &&
+    customSize.width >= currentBounds.maxWidth - 16 &&
+    customSize.height >= currentBounds.maxHeight - 16;
+
+  function toggleMaximize() {
+    if (!resizable) return;
+    const bounds = viewportResizeBounds(minWidth, minHeight);
+    if (isMaximized) {
+      const restored =
+        preMaxSize.saved && preMaxSize.size ? clampModalSize(preMaxSize.size, bounds) : null;
+      setCustomSize(restored);
+      setPreMaxSize({ saved: false, size: null });
+      writeStoredModalSize(resizeStorageKey, restored);
+      return;
+    }
+    setPreMaxSize({ saved: true, size: customSize });
+    const maximizedSize = { width: bounds.maxWidth, height: bounds.maxHeight };
+    setCustomSize(maximizedSize);
+    writeStoredModalSize(resizeStorageKey, maximizedSize);
+  }
+
+  function resetSize() {
+    if (!resizable) return;
+    setCustomSize(null);
+    setPreMaxSize({ saved: false, size: null });
+    writeStoredModalSize(resizeStorageKey, null);
+  }
+
+  function handlePointerDown(
+    event: ReactPointerEvent<HTMLDivElement>,
+    dir: ResizeDirection,
+    cursor: string,
+  ) {
+    if (!resizable || event.button !== 0) return;
+    const dialog = ref.current;
+    if (!dialog) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = dialog.getBoundingClientRect();
+    const startSize = { width: Math.round(rect.width), height: Math.round(rect.height) };
+    resizeSessionRef.current = {
+      pointerId: event.pointerId,
+      dir,
+      startX: event.clientX,
+      startY: event.clientY,
+      startSize,
+      latestSize: startSize,
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore capture failure in synthetic environments.
+    }
+    setResizing(true);
+    setPreMaxSize({ saved: false, size: null });
+    document.body.style.cursor = cursor;
+  }
+
+  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const session = resizeSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    const bounds = viewportResizeBounds(minWidth, minHeight);
+    const next = computeCenteredResize(
+      session.startSize,
+      event.clientX - session.startX,
+      event.clientY - session.startY,
+      session.dir,
+      bounds,
+    );
+    session.latestSize = next;
+    setCustomSize(next);
+  }
+
+  function finishPointerResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const session = resizeSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    resizeSessionRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release errors.
+    }
+    document.body.style.cursor = "";
+    setResizing(false);
+    setCustomSize(session.latestSize);
+    writeStoredModalSize(resizeStorageKey, session.latestSize);
+  }
+
+  const sizeClass = xl ? "max-w-7xl" : lg ? "max-w-4xl" : wide ? "max-w-2xl" : "max-w-xl";
+
   return (
     <dialog
       ref={ref}
       onCancel={event => { if (dismissDisabled) event.preventDefault(); else close(); }}
-      className={`m-auto max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl bg-panel p-0 text-ink backdrop:bg-black/35 ${xl ? "max-w-5xl" : wide ? "max-w-2xl" : "max-w-xl"}`}
+      data-resized={resizable && customSize ? "true" : undefined}
+      style={
+        resizable && customSize
+          ? {
+              width: `${customSize.width}px`,
+              height: `${customSize.height}px`,
+              maxWidth: "calc(100vw - 1.5rem)",
+              maxHeight: "calc(100dvh - 1.5rem)",
+            }
+          : undefined
+      }
+      className={
+        resizable
+          ? `admin-modal admin-modal-resizable m-auto max-h-[90dvh] p-0 text-ink ${
+              resizing || customSize ? "" : "transition-[max-width] duration-150"
+            } ${customSize ? "" : `w-[calc(100%-2rem)] ${sizeClass}`}`
+          : `admin-modal m-auto max-h-[90dvh] w-[calc(100%-2rem)] overflow-y-auto p-0 text-ink transition-[max-width] duration-150 ${sizeClass}`
+      }
       aria-label={t(title)}
     >
-      <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-ink/10 bg-panel px-5 py-4">
-        <h2 className="text-lg font-semibold">{t(title)}</h2>
-        <button
-          type="button"
-          className={button}
-          onClick={close}
-          disabled={dismissDisabled}
-          aria-label={t("关闭")}
-        >
-          <X size={18} />
-        </button>
+      <header className="admin-modal-header sticky top-0 z-10 flex shrink-0 items-center justify-between gap-4 px-6 py-4">
+        <h2 className="min-w-0 truncate text-[17px] font-medium tracking-[-0.01em]">{t(title)}</h2>
+        <div className="flex shrink-0 items-center gap-1">
+          {resizable && (
+            <button
+              type="button"
+              className="admin-icon-btn hidden sm:inline-flex"
+              onClick={toggleMaximize}
+              title={t(isMaximized ? "还原窗口大小" : "最大化窗口")}
+              aria-label={t(isMaximized ? "还原窗口大小" : "最大化窗口")}
+            >
+              {isMaximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+          )}
+          <button
+            type="button"
+            className="admin-icon-btn -mr-2"
+            onClick={close}
+            disabled={dismissDisabled}
+            aria-label={t("关闭")}
+          >
+            <X size={18} />
+          </button>
+        </div>
       </header>
-      <div className="p-5">{children}</div>
+      <div className="shrink-0">
+        <TourModalBanner />
+      </div>
+      <div
+        className={
+          resizable
+            ? `admin-modal-body min-h-0 flex-1 ${
+                flush ? "flex flex-col overflow-hidden p-0" : "overflow-y-auto p-6"
+              }`
+            : "p-6"
+        }
+      >
+        {children}
+      </div>
+      {resizable &&
+        RESIZE_HANDLES.map((handle) => (
+          <div
+            key={handle.dir}
+            role="presentation"
+            aria-hidden="true"
+            title={t("拖拽调整窗口大小（双击还原）")}
+            className={`admin-modal-resize-handle group absolute z-20 hidden touch-none select-none sm:block ${handle.className}`}
+            onPointerDown={(e) => handlePointerDown(e, handle.dir, handle.cursor)}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishPointerResize}
+            onPointerCancel={finishPointerResize}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              resetSize();
+            }}
+          >
+            {handle.dir === "se" && (
+              <svg
+                viewBox="0 0 12 12"
+                className="pointer-events-none absolute right-2 bottom-2 size-3 text-ink/30 transition-colors group-hover:text-ink/55"
+                aria-hidden="true"
+              >
+                <path
+                  d="M10 3L3 10M10 7L7 10"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            )}
+          </div>
+        ))}
     </dialog>
   );
 }
@@ -206,11 +515,17 @@ export function ActionForm({
   sticky = false,
   noValidate = false,
   submitDisabled = false,
+  hideSubmit = false,
+  onReset,
 }: {
   children: ReactNode;
   submit: (form: FormData) => Promise<unknown>;
   label?: string;
   done: () => void;
+  /** Leaves the button out while there is nothing to save. */
+  hideSubmit?: boolean;
+  /** Shows the resource page's save bar, which can also drop the changes, instead of a lone button. */
+  onReset?: () => void;
   /** Disable submit when the form has nothing valid to send. */
   submitDisabled?: boolean;
   /**
@@ -260,15 +575,24 @@ export function ActionForm({
     <form onSubmit={save} noValidate={noValidate || undefined}>
       <fieldset disabled={busy} className="grid gap-4">
         {children}
-        {!sticky && error && (
+        {!sticky && !(onReset && !hideSubmit) && error && (
           <p role="alert" className="text-sm text-coral">
             {error}
           </p>
         )}
-        <div
+        {!hideSubmit && onReset && (
+          <div className="rw-savebar">
+            <p role={error ? "alert" : "status"} className={`min-w-0 flex-1 text-[13px] ${error ? "text-coral" : "text-[var(--admin-muted)]"}`}>
+              {error || t("有修改还没有保存")}
+            </p>
+            <button type="button" className="focus-ring rw-btn rw-btn-quiet" onClick={onReset}>{t("放弃修改")}</button>
+            <button className="focus-ring rw-btn rw-btn-primary" disabled={submitDisabled}>{t(busy ? "保存中…" : label)}</button>
+          </div>
+        )}
+        {!hideSubmit && !onReset && <div
           className={
             sticky
-              ? "sticky bottom-0 -mx-5 -mb-5 mt-1 border-t border-ink/10 bg-panel px-5 py-4"
+              ? "sticky bottom-0 -mx-6 -mb-6 mt-2 border-t border-[var(--admin-outline-soft,rgb(var(--color-ink)/0.1))] bg-panel px-6 py-4"
               : undefined
           }
         >
@@ -280,7 +604,7 @@ export function ActionForm({
             </p>
           )}
           <button className={`${primary} justify-self-start`} disabled={submitDisabled}>{t(busy ? "处理中…" : label)}</button>
-        </div>
+        </div>}
       </fieldset>
     </form>
   );
@@ -294,23 +618,21 @@ export function Table({
 }) {
   const { t } = useI18n();
   return (
-    <div className="overflow-x-auto rounded border border-ink/10 bg-panel">
-      <table className="w-full min-w-[34rem] text-left text-sm tabular-nums">
-        <thead className="border-b border-ink/10 text-xs text-ink/60">
+    <div className="admin-table-wrap">
+      <table className="admin-table min-w-[34rem]">
+        <thead>
           <tr>
             {headers.map((h) => (
-              <th key={h} className="whitespace-nowrap px-4 py-3 font-medium">
-                {t(h)}
-              </th>
+              <th key={h}>{t(h)}</th>
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-ink/10">{children}</tbody>
+        <tbody>{children}</tbody>
       </table>
     </div>
   );
 }
-export const cell = "px-4 py-4";
+export const cell = "px-4 py-3 align-middle";
 /** Copy with visible feedback; `failed` keeps the value selectable when denied. */
 export function useCopy() {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
@@ -332,7 +654,7 @@ export function CopyValue({ label, value }: { label: string; value: string }) {
     <div className="grid gap-1">
       <span className="text-xs text-ink/60">{t(label)}</span>
       <div className="flex items-center gap-2">
-        <code className="min-w-0 flex-1 select-all break-all rounded border border-ink/10 bg-panel px-3 py-2 text-sm">
+        <code className="min-w-0 flex-1 select-all break-all rounded-xl border border-ink/10 bg-ink/[0.025] px-3 py-2 text-sm">
           {value}
         </code>
         <button className={button} type="button" onClick={() => copy(value)}>
@@ -342,16 +664,82 @@ export function CopyValue({ label, value }: { label: string; value: string }) {
     </div>
   );
 }
+export function NumberInput({
+  value,
+  onChange,
+  integer = false,
+  allowNegative = false,
+  onFocus,
+  onBlur,
+  inputMode,
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "onChange"> & {
+  value: number;
+  onChange: (value: number) => void;
+  integer?: boolean;
+  allowNegative?: boolean;
+}) {
+  const [raw, setRaw] = useState(() => formatNumericValue(value));
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setRaw(formatNumericValue(value));
+  }, [value]);
+  const resolvedInputMode =
+    inputMode ?? (allowNegative ? undefined : integer ? "numeric" : "decimal");
+  return (
+    <input
+      {...rest}
+      type="text"
+      inputMode={resolvedInputMode}
+      autoComplete="off"
+      spellCheck={false}
+      value={raw}
+      onFocus={(e) => {
+        focused.current = true;
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        focused.current = false;
+        setRaw(formatNumericValue(value));
+        onBlur?.(e);
+      }}
+      onChange={(e) => {
+        const next = e.target.value.trim();
+        if (!isValidNumericDraft(next, { integer, allowNegative })) return;
+        setRaw(next);
+        const parsed = parseNumericDraft(next, { integer, allowNegative });
+        if (parsed !== null) onChange(parsed);
+      }}
+    />
+  );
+}
 export type Player = {
   paymentMode?: "cashier";
   id: string;
   displayName: string;
+  /** Dynamically referenced display name resolved by the shop's `player.display_name_rule`. */
+  defaultName?: string;
   walletTotal: number;
   status: string;
   activeSessionId: string | null;
   hasUnpaidSession?: boolean;
-  identities?: { provider: string; subject: string; displayName?: string }[];
+  identities?: { provider: string; subject: string; names?: Record<string, string>; displayName?: string }[];
 };
+
+/** Format a player identity's flat scoped names for merchant UI display. */
+export function formatIdentityDisplayName(
+  identity: { names?: Record<string, string>; displayName?: string },
+  t: ReturnType<typeof useI18n>["t"],
+): string | undefined {
+  const flat = identity.names ?? (identity.displayName ? { default: identity.displayName } : undefined);
+  const { defaultName, extraNames } = collectIdentityNames(flat);
+  if (defaultName && extraNames.length === 0) return defaultName;
+  if (defaultName && extraNames.length === 1) return `${defaultName} / ${extraNames[0]}`;
+  if (defaultName && extraNames.length > 1) return `${defaultName} (${t("+{count} 个别名", { count: extraNames.length })})`;
+  if (extraNames.length === 1) return extraNames[0];
+  if (extraNames.length > 1) return `${extraNames[0]} (${t("+{count} 个别名", { count: extraNames.length - 1 })})`;
+  return undefined;
+}
 /**
  * Who is in the shop and where, as the server lists them: each person once, at
  * the resource they occupy or their most specific plan.
@@ -373,9 +761,11 @@ export type LivePlayer = {
   paymentMode?: "cashier";
   timeline?: import("@prism/core").BillTimeline;
   status: string;
-  identities?: { provider: string; subject: string; displayName?: string }[];
+  identities?: { provider: string; subject: string; names?: Record<string, string>; displayName?: string }[];
   playerId: string;
   displayName: string;
+  /** Dynamically referenced display name resolved by the shop's `player.display_name_rule`. */
+  defaultName?: string;
   walletTotal: number;
   stayDurationMinutes: number;
   estimatedTotal: number | null;

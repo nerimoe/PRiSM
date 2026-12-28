@@ -48,9 +48,10 @@ export function awaitingState(state: BoardState | null, caps: { power: boolean; 
   return !state || (caps.power && state.power === undefined) || (caps.climate && state.climate === undefined);
 }
 
-/** Who is watching Home Assistant for the shop: one entry per bot or HINATA IO the platform has handed the watch. */
+/** Who is watching Home Assistant for the shop: one entry per IoT node, bot, or HINATA IO the platform has handed the watch. */
 export type WatcherPhase = "watching" | "subscribing" | "starting" | "confirming" | "unreachable";
 export type BoardWatcher =
+  | { id: string; kind: "iot"; name: string; state: WatcherPhase }
   | { id: string; kind: "bot"; name: string; state: WatcherPhase }
   | { id: string; kind: "device"; deviceId: string; state: WatcherPhase };
 /**
@@ -66,7 +67,14 @@ export type BoardFrame =
   /** What one device shows now; a key that is absent was not part of it. */
   | { type: "state"; deviceId: string; power?: "on" | "off" | null; climate?: ClimateState | null }
   /** Who is watching, when the board connects and whenever that changes. */
-  | ({ type: "watchers" } & BoardWatchers);
+  | ({ type: "watchers" } & BoardWatchers)
+  /**
+   * Something the board lists changed and is to be read again: `occupancy` is who is on a resource
+   * and when it switches off, anything else is the list of resources (a node's connection, a game,
+   * a setting). It carries no values: the hub computes nothing about them. `deviceId` is the
+   * resource it is about, when there is one.
+   */
+  | { type: "changed"; what: string; deviceId?: string };
 
 const powerOf = (value: unknown): "on" | "off" | null => (value === "on" || value === "off" ? value : null);
 const phaseOf = (value: unknown): WatcherPhase =>
@@ -91,11 +99,18 @@ export function parseBoardFrame(raw: string): BoardFrame | null {
     return null;
   }
   if (!isRecord(frame)) return null;
+  if (frame.type === "changed") {
+    return {
+      type: "changed", what: typeof frame.what === "string" ? frame.what : "",
+      ...(typeof frame.deviceId === "string" && frame.deviceId ? { deviceId: frame.deviceId } : {}),
+    };
+  }
   if (frame.type === "watchers" && Array.isArray(frame.watchers) && typeof frame.limit === "number") {
     const watchers: BoardWatcher[] = [];
     for (const item of frame.watchers) {
       if (!isRecord(item) || typeof item.id !== "string") continue;
-      if (item.kind === "bot") watchers.push({ id: item.id, kind: "bot", name: typeof item.name === "string" ? item.name : "Bot", state: phaseOf(item.state) });
+      if (item.kind === "iot") watchers.push({ id: item.id, kind: "iot", name: typeof item.name === "string" ? item.name : "IoT", state: phaseOf(item.state) });
+      else if (item.kind === "bot") watchers.push({ id: item.id, kind: "bot", name: typeof item.name === "string" ? item.name : "Bot", state: phaseOf(item.state) });
       else if (item.kind === "device" && typeof item.deviceId === "string")
         watchers.push({ id: item.id, kind: "device", deviceId: item.deviceId, state: phaseOf(item.state) });
     }
@@ -131,8 +146,8 @@ export function parseBoardFrame(raw: string): BoardFrame | null {
  * hub has already decided what to say; there is nothing to decide here.
  */
 export function applyBoardFrame(states: BoardStates | null, frame: BoardFrame): BoardStates | null {
-  // Who is watching is not about any device's state; the board keeps it apart.
-  if (frame.type === "watchers") return states;
+  // Who is watching, and that something is to be read again, say nothing of any device's state.
+  if (frame.type === "watchers" || frame.type === "changed") return states;
   const next: BoardStates = { ...(states ?? {}) };
   if (frame.type === "states") {
     for (const [id, state] of Object.entries(frame.states)) next[id] = applyBoardState(next[id], state);
@@ -145,7 +160,7 @@ export function applyBoardFrame(states: BoardStates | null, frame: BoardFrame): 
 
 /** The devices whose values a frame says, so an older HTTP answer does not overwrite them. A label alone is not a value. */
 export function framedDevices(frame: BoardFrame): string[] {
-  if (frame.type === "watchers") return [];
+  if (frame.type === "watchers" || frame.type === "changed") return [];
   if (frame.type === "state") return [frame.deviceId];
   return Object.entries(frame.states)
     .filter(([, state]) => state.power !== undefined || state.climate !== undefined)

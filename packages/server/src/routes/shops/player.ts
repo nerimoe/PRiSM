@@ -1,15 +1,29 @@
+import { shopReads } from "../../events/shop-repositories.js";
+import { uploadPaymentProof, readPaymentProof } from "../../resources/payment-proof-uploads.js";
+import { PROOF_MAX_BYTES } from "../../resources/page-blocks/recharge.js";
+import { keepRefusedGiftPurchase, purchaseGiftCart, PROOF_MAX_FILES } from "../../resources/self-service-gifts.js";
+import { publishShopFacts, type ShopFact } from "../../events/shop-facts.js";
 import { z } from "zod";
 import { activityBill, refreshActivityBill } from "../../durable-objects/live-activity-billing.js";
 import { enforceRateLimits } from "../../middleware/rate-limit.js";
 import { isKnownLiveActivityBundle, type LiveActivityEnvironment } from "../../durable-objects/live-activity-push.js";
 import { Hono, type Context } from "hono";
-import { createD1Repositories } from "@prism/adapter-d1";
+import { HTTPException } from "hono/http-exception";
+import {
+  DEFAULT_PLATFORM_BINDING_POLICY,
+  isPlayerOptionKey,
+  isPlayerVisibleOption,
+  playerOptionsRegistry,
+  visiblePlayerOptionDefinitions,
+  type PlatformBindingPolicy,
+} from "@prism/core";
 import { withOperationLease } from "@prism/application";
 import type { AppBindings, TenantShop } from "../../bindings.js";
 import { jsonError } from "../../http.js";
-import { requireUser, staffPrincipal } from "../../middleware/auth.js";
-import { getShop, getShopDeps } from "../../middleware/tenant.js";
-import { checkShopLocation } from "../../middleware/geo.js";
+import { requireShopAnyPermission, requireUser } from "../../middleware/auth.js";
+import { getShop, getShopDeps, requestOrigin } from "../../middleware/tenant.js";
+import { publishShopErrorFact } from "../../events/shop-facts.js";
+import { checkResourceLocation } from "../../middleware/geo.js";
 import { can, loadResource, type Resource } from "../../resources/resource.js";
 import { createRuntimeBus } from "../../resources/capabilities/runtime.js";
 import { notice, requestLocale } from "../../notices.js";
@@ -27,10 +41,11 @@ import {
   toSessionView,
   toStoppedSessionView,
   toDeviceCommandView,
-  toBusinessItemOrderView,
   toBillingChangeView,
 } from "./views.js";
 import { logger } from "../../log.js";
+import { accountHasPlatformIdentity, shopBindingPolicy } from "../../resources/platform-identities.js";
+import { ACCOUNT_PROFILES_SQL } from "../../resources/account-profiles.js";
 
 const log = logger("player");
 
@@ -38,12 +53,9 @@ export async function hasPlatformBinding(
   c: Context<AppBindings>,
   shopId: string,
   userId: string,
+  policy: PlatformBindingPolicy = DEFAULT_PLATFORM_BINDING_POLICY,
 ): Promise<boolean> {
-  return !!(await c.env.DB.prepare(
-    "SELECT 1 FROM shop_platform_bindings WHERE shop_id = ? AND user_id = ? LIMIT 1",
-  )
-    .bind(shopId, userId)
-    .first());
+  return accountHasPlatformIdentity(c.env.DB, shopId, userId, policy);
 }
 
 export async function requireShopPlayer(
@@ -55,7 +67,7 @@ export async function requireShopPlayer(
 
   const playerIdHeader = c.req.header("X-PRiSM-Player-Id");
   if (playerIdHeader) {
-    const isStaff = await staffPrincipal(c, shop).then(() => true).catch(() => false);
+    const isStaff = await requireShopAnyPermission(c, shop, ["sessions.operate", "players.manage"]).then(() => true).catch(() => false);
     if (!isStaff && user.role !== "admin") {
       jsonError(403, "无权指定玩家身份", "FORBIDDEN");
     }
@@ -75,7 +87,7 @@ export async function requireShopPlayer(
 
   const find = () =>
     c.env.DB.prepare(
-      `SELECT p.id, p.status FROM shop_player_accounts a
+      `SELECT p.id, p.status FROM ${ACCOUNT_PROFILES_SQL} a
        JOIN players p ON p.shop_id = a.shop_id AND p.id = a.player_id
        WHERE a.shop_id = ? AND a.user_id = ?`,
     )
@@ -86,14 +98,14 @@ export async function requireShopPlayer(
   if (
     shop.identity_binding_required &&
     (!player || enforceBinding) &&
-    !(await hasPlatformBinding(c, shop.id, user.id))
+    !(await hasPlatformBinding(c, shop.id, user.id, shopBindingPolicy(shop)))
   ) {
     jsonError(403, "请先绑定平台身份", "PLATFORM_BINDING_REQUIRED");
   }
 
   if (!player) {
     const deps = getShopDeps(c);
-    const repos = createD1Repositories({
+    const repos = shopReads({
       db: c.env.DB,
       shopId: shop.id,
       id: crypto.randomUUID,
@@ -114,11 +126,7 @@ export async function requireShopPlayer(
           autoRegister: true,
           displayName: user.displayName || user.username || "玩家",
         });
-        await c.env.DB.prepare(
-          "INSERT INTO shop_player_accounts(shop_id, user_id, player_id, verified_at) VALUES (?, ?, ?, ?)",
-        )
-          .bind(shop.id, user.id, created.id, new Date().toISOString())
-          .run();
+        // Registering by the `web-account` identity is what links the account.
         return created;
       },
     );
@@ -160,6 +168,101 @@ playerRouter.get("/me", async (c) => {
   const summary = await deps.playerQueries.getPlayerSummary(player.id);
   return c.json(toPlayerSummaryView(summary));
 });
+
+function buildPlayerVisibleOptions(
+  shop: TenantShop,
+  row: { privacy_mode?: number | null } | null,
+): Record<string, boolean> {
+  const visible = visiblePlayerOptionDefinitions({
+    privacyModeEnabled: !!shop.privacy_mode_enabled,
+  });
+  const options: Record<string, boolean> = {};
+  for (const def of visible) {
+    if (def.key === "privacyMode") options.privacyMode = Boolean(row?.privacy_mode);
+  }
+  return options;
+}
+
+function assertPlayerOptionAccess(shop: TenantShop, key: string, action: "read" | "write"): "privacyMode" {
+  if (!isPlayerOptionKey(key)) {
+    jsonError(400, "未知的玩家选项", "INVALID_PLAYER_OPTION");
+  }
+  if (!playerOptionsRegistry[key].playerVisible) {
+    jsonError(
+      403,
+      action === "read" ? "无权读取该玩家选项" : "无权修改该玩家选项",
+      "PLAYER_OPTION_FORBIDDEN",
+    );
+  }
+  if (!isPlayerVisibleOption(key, { privacyModeEnabled: !!shop.privacy_mode_enabled })) {
+    jsonError(403, "店铺未启用隐私模式", "PRIVACY_MODE_DISABLED");
+  }
+  return key as "privacyMode";
+}
+
+// Player Options (only playerVisible options are exposed or editable)
+playerRouter.get("/options", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  const requested = c.req.query("key") ?? c.req.query("option");
+  if (requested !== undefined) {
+    assertPlayerOptionAccess(shop, requested, "read");
+  }
+  const row = await c.env.DB.prepare(
+    "SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?",
+  )
+    .bind(shop.id, player.id)
+    .first<{ privacy_mode: number }>();
+  return c.json({ options: buildPlayerVisibleOptions(shop, row) });
+});
+
+playerRouter.get("/options/:key", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  const key = assertPlayerOptionAccess(shop, c.req.param("key"), "read");
+  const row = await c.env.DB.prepare(
+    "SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?",
+  )
+    .bind(shop.id, player.id)
+    .first<{ privacy_mode: number }>();
+  return c.json({ key, value: Boolean(row?.privacy_mode) });
+});
+
+async function updatePlayerOptionsHandler(c: Context<AppBindings>) {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  const raw = await c.req.json<unknown>().catch(() => null);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    jsonError(400, "选项参数无效", "VALIDATION_FAILED");
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  for (const [key, value] of entries) {
+    assertPlayerOptionAccess(shop, key, "write");
+    if (typeof value !== "boolean") {
+      jsonError(400, "选项参数无效", "VALIDATION_FAILED");
+    }
+  }
+  const body = raw as Record<string, boolean>;
+  if (body.privacyMode !== undefined) {
+    await getShopDeps(c).repositories.events.commit({
+      id: crypto.randomUUID(),
+      name: "player.changed",
+      playerId: player.id,
+      occurredAt: new Date(),
+      via: { channel: "page", resourceId: null },
+      payload: { privacyMode: body.privacyMode },
+    }, [{ kind: "player_update", privacyMode: body.privacyMode }]);
+  }
+  const row = await c.env.DB.prepare(
+    "SELECT privacy_mode FROM players WHERE shop_id = ? AND id = ?",
+  )
+    .bind(shop.id, player.id)
+    .first<{ privacy_mode: number }>();
+  return c.json({ options: buildPlayerVisibleOptions(shop, row) });
+}
+
+playerRouter.put("/options", updatePlayerOptionsHandler);
+playerRouter.patch("/options", updatePlayerOptionsHandler);
 
 // Client billing inputs are restricted to the authenticated player's holdings.
 playerRouter.get("/billing-inputs", async (c) => {
@@ -272,7 +375,7 @@ playerRouter.post("/session/start", async (c) => {
   if (body.consent !== true) {
     jsonError(409, "请确认入场计费规则", "CHECKIN_CONSENT_REQUIRED");
   }
-  checkShopLocation(shop, "checkin", body.location);
+  await checkResourceLocation({ db: c.env.DB, shop, action: "checkin", deviceId: machine.id, location: body.location });
   const door = body.openDoor === true ? await loadResource(c.env.DB, shop.id, machine.id) : null;
   if (body.openDoor === true && (!door || !can(door, "door.open"))) {
     jsonError(409, "这里不支持此操作", "DEVICE_ACTION_UNSUPPORTED");
@@ -362,13 +465,31 @@ playerRouter.post("/checkout/confirm", async (c) => {
   const shop = getShop(c);
   const player = await requireShopPlayer(c, shop);
   const body = (await c.req.json<{ location?: unknown; operationId?: string }>().catch(() => ({}))) as { location?: unknown; operationId?: string };
-  checkShopLocation(shop, "checkout", body.location);
+  try {
+    await checkResourceLocation({ db: c.env.DB, shop, action: "checkout", location: body.location });
+  } catch (error) {
+    if (error instanceof HTTPException) {
+      const errBody = await error.res?.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
+      if (typeof errBody?.error?.code === "string") {
+        await publishShopErrorFact(
+          { db: c.env.DB, env: c.env, shopId: shop.id },
+          c.get("factOrigin") ?? requestOrigin(c, "page"),
+          {
+            name: "checkout.refused",
+            playerId: player.id,
+            code: errBody.error.code,
+            message: typeof errBody.error.message === "string" ? errBody.error.message : "",
+          },
+        );
+      }
+    }
+    throw error;
+  }
   const deps = getShopDeps(c);
 
   return runPlayerOperation(c, shop.id, "checkout/confirm", body, async () => {
     const result = await deps.playerCheckoutCommands.checkout({
       playerId: player.id,
-      closeSessionsBeforeBalanceCheck: false,
     });
     return c.json(toPlayerCheckoutResultView(result));
   });
@@ -398,33 +519,6 @@ playerRouter.post("/device-commands", async (c) => {
   // through the short-lived QR machine-session endpoint, not a tenant command
   // accepting arbitrary target identifiers.
   jsonError(409, "请扫描店内的二维码操作", "DEVICE_QR_REQUIRED");
-});
-
-// Purchase Business Item
-playerRouter.post("/business-items/:businessItemId/purchase", async (c) => {
-  const shop = getShop(c);
-  const player = await requireShopPlayer(c, shop);
-  const deps = getShopDeps(c);
-  const body = (await c.req.json<{ metadata?: Record<string, unknown> | null }>().catch(() => ({}))) as {
-    metadata?: Record<string, unknown> | null;
-  };
-  const result = await deps.businessItemOrderCommands.purchaseBusinessItem({
-    businessItemId: c.req.param("businessItemId"),
-    playerId: player.id,
-    metadata: body?.metadata ?? null,
-  });
-  return c.json({ order: toBusinessItemOrderView(result.order) }, 201);
-});
-
-// Business Item Orders
-playerRouter.get("/business-item-orders", async (c) => {
-  const shop = getShop(c);
-  const player = await requireShopPlayer(c, shop);
-  const deps = getShopDeps(c);
-  const orders = await deps.businessItemOrderCommands.listPlayerBusinessItemOrders({
-    playerId: player.id,
-  });
-  return c.json({ orders: orders.map(toBusinessItemOrderView) });
 });
 
 async function handleLiveActivityRoute(
@@ -569,3 +663,50 @@ async function handleLiveActivityRoute(
   // Any other `live-activity/*` path is a client bug; answering 200 would hide it.
   jsonError(404, "未知的实时活动操作");
 }
+
+const proofImageSchema = z.string().max(Math.ceil(PROOF_MAX_BYTES / 3) * 4 + 32)
+  .regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/)
+  .refine(value => { const encoded = value.split(",")[1]; if (!encoded || encoded.length % 4 !== 0) return false; return encoded.length * 3 / 4 - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0) <= PROOF_MAX_BYTES; });
+
+playerRouter.post("/proof-uploads", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  await enforceRateLimits(c, [{ key: `proof-upload:${shop.id}:${player.id}`, limit: 20 }]);
+  const { proof } = z.object({ proof: proofImageSchema }).parse(await c.req.json());
+  const key = await uploadPaymentProof(c.env.DB, shop.id, player.id, proof);
+  return c.json({ key }, 201);
+});
+
+playerRouter.get("/proof-uploads/:key", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  const key = z.string().uuid().parse(c.req.param("key"));
+  c.header("Cache-Control", "no-store");
+  return c.json({ proof: await readPaymentProof(c.env.DB, shop.id, player.id, key) });
+});
+
+playerRouter.post("/self-service-gifts", async (c) => {
+  const shop = getShop(c);
+  const player = await requireShopPlayer(c, shop);
+  await enforceRateLimits(c, [{ key: `gift-purchase:${shop.id}:${player.id}`, limit: 5 }]);
+  const body = z.object({
+    operationId: z.string().uuid(),
+    quote: z.string().min(1).max(200),
+    items: z.array(z.object({ presentId: z.string().min(1).max(200), quantity: z.number().int().min(1).max(99) })).min(1).max(100),
+    proofs: z.array(z.string().uuid()).min(1).max(PROOF_MAX_FILES).refine(keys => new Set(keys).size === keys.length),
+  }).parse(await c.req.json());
+  return runPlayerOperation(c, shop.id, "gift.purchase", body, async () => {
+    const input = { ...body, proofs: await Promise.all(body.proofs.map(key => readPaymentProof(c.env.DB, shop.id, player.id, key))) };
+    const publish = (fact: ShopFact) => publishShopFacts({ db: c.env.DB, env: c.env, shopId: shop.id }, requestOrigin(c, "page"), [fact]);
+    const order = await purchaseGiftCart(c.env, shop, player.id, input).catch(async (error: unknown) => {
+      // Recording the refusal must never replace what the player is told.
+      const refused = await keepRefusedGiftPurchase(c.env.DB, shop.id, player.id, input, error).catch((failure: unknown) => {
+        log.error("recording a refused purchase failed", { event: "refused_purchase_unrecorded", shopId: shop.id, playerId: player.id, error: failure });
+        return null;
+      });
+      if (refused) await publish({ name: "gift.purchase.refused", playerId: player.id, payload: { ...refused, timeZone: shop.time_zone } });
+      throw error;
+    });
+    return c.json({ order }, 201);
+  });
+});

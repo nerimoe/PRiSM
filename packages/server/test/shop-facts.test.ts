@@ -3,6 +3,8 @@ import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { splitD1MigrationStatements } from "@prism/storage-sql";
+import { fromOrigin } from "../src/events/event-origin.js";
+import { shopRepositories } from "../src/events/shop-repositories.js";
 import type { Env, PrismAppDependencies } from "../src/bindings.js";
 import { publishShopFacts, withOrigin, type FactOrigin } from "../src/events/shop-facts.js";
 import { announcementSubscriber, billingSubscriber, idleTimerSubscriber, shopChangedSubscriber } from "../src/events/subscribers.js";
@@ -18,6 +20,18 @@ const said = (frame: Record<string, any>, templates?: Record<string, string>) =>
 
 const migrations = resolve(import.meta.dir, "../../../migrations");
 
+/**
+ * The services as a caller calls them: what `withOrigin` hands out, each call made from where the
+ * caller's way in (`app.ts`, the shop hub) says it stands.
+ */
+function reached(base: PrismAppDependencies, runtime: Parameters<typeof withOrigin>[1], origin: FactOrigin): PrismAppDependencies {
+  const deps = withOrigin(base, runtime, origin);
+  return Object.fromEntries(Object.entries(deps).map(([key, service]) => [key, key === "repositories" || !service || typeof service !== "object" ? service
+    : Object.fromEntries(Object.entries(service).map(([name, call]) => [name, typeof call === "function"
+      ? (...args: unknown[]) => fromOrigin(origin, () => call.apply(service, args))
+      : call]))])) as unknown as PrismAppDependencies;
+}
+
 function fixture() {
   const sqlite = new Database(":memory:");
   for (const name of readdirSync(migrations).filter((s) => s.endsWith(".sql")).sort())
@@ -30,17 +44,27 @@ function fixture() {
     return { via, deferred, defer: (work) => { deferred.push(work); } };
   };
   const facts = () => sqlite.query(
-    "SELECT device_id, capability, kind, name, origin, player_id, staff_id, via, via_resource_id, payload_json FROM device_events ORDER BY rowid",
+    "SELECT device_id, capability, kind, name, origin, player_id, staff_id, via, via_resource_id, payload_json FROM shop_events ORDER BY rowid",
   ).all() as Array<Record<string, string | null>>;
-  return { sqlite, runtime, origin, facts };
+  const store = shopRepositories({ db, env: runtime.env, shopId: "shop" }).events;
+  /** Commits as the real services do, for the stubs that stand in for them. */
+  const commit: Commit = async (name, playerId, payload, staffId, resourceId) => {
+    await store.commit({ id: crypto.randomUUID(), name, playerId, ...(staffId ? { staffId } : {}), ...(resourceId ? { resourceId } : {}), occurredAt: new Date(), payload }, []);
+  };
+  return { sqlite, runtime, origin, facts, commit };
 }
 
-/** The services a caller reaches, answering as the real ones do. */
-function services(calls: string[]) {
-  const settlement = (playerId: string) => ({
-    playerSettlement: { playerId, sessionIds: ["s1", "s2"], subtotal: 3000, total: 2500, status: "settled", settledAt: new Date() },
-    settlements: [], sessionDetails: [],
-  });
+type Commit = (name: string, playerId: string, payload: Record<string, unknown>, staffId?: string, resourceId?: string) => Promise<void>;
+
+/** The services a caller reaches, answering as the real ones do: what moves a bill or a balance commits its event. */
+function services(calls: string[], commit: Commit = async () => {}) {
+  const settlement = async (playerId: string) => {
+    await commit("checkout.settled", playerId, { sessionIds: ["s1", "s2"], subtotal: 3000, total: 2500 });
+    return {
+      playerSettlement: { playerId, sessionIds: ["s1", "s2"], subtotal: 3000, total: 2500, status: "settled", settledAt: new Date() },
+      settlements: [], sessionDetails: [],
+    };
+  };
   const checkout = {
     async checkout(input: { playerId: string }) { calls.push("checkout"); return settlement(input.playerId); },
     async checkoutExternal(input: { playerId: string }) { return settlement(input.playerId); },
@@ -51,33 +75,49 @@ function services(calls: string[]) {
   };
   return {
     repositories: { marker: "shared" },
+    playerCommands: { async startSession() { return {}; } },
     resourceBilling: {
       async activate(input: { resourceId?: string; playerId: string }) {
         calls.push("activate");
-        return { created: input.playerId !== "already-in", session: { id: "s1", pricingConfigId: "plan" } };
+        const created = input.playerId !== "already-in";
+        // A plan that was already running starts nothing, and nothing is committed.
+        if (created) await commit("session.started", input.playerId, { sessionId: "s1", pricingConfigId: "plan" }, undefined, input.resourceId);
+        return { created, session: { id: "s1", pricingConfigId: "plan" } };
       },
       async planOf() { return "plan"; },
     },
     playerCheckoutCommands: checkout,
     staffCheckoutCommands: checkout,
-    staffOperations: { async checkoutAllActivePlayers() { return [settlement("p1"), settlement("p2")]; }, async listLivePlayers() { return []; } },
+    staffOperations: { async checkoutAllActivePlayers() { return [await settlement("p1"), await settlement("p2")]; }, async listLivePlayers() { return []; } },
     staffAssetCommands: {
-      async adjustWallet() { return { balanceBefore: 1000, balanceAfter: 1500 }; },
+      async adjustWallet(input: { staffId: string; playerId: string; amount: number; reason: string }) {
+        await commit("wallet.adjusted", input.playerId, { amount: input.amount, reason: input.reason, balanceBefore: 1000, balanceAfter: 1500 }, input.staffId);
+        return { balanceBefore: 1000, balanceAfter: 1500 };
+      },
       async adjustAssets() { return {}; },
       async grantAssets() { return {}; },
     },
     playerRedeemCommands: { async redeemCode() { return { grantedAssets: [{ assetName: "券", quantity: 2, assetCode: "t", assetType: "ticket" }] }; } },
-    businessItemOrderCommands: {
-      async purchaseBusinessItem(input: { playerId: string }) { return { order: { id: "o1", playerId: input.playerId }, assetLedgerEntries: [] }; },
-      async fulfillBusinessItemOrder(input: { orderId: string }) { return { id: input.orderId, playerId: "p3" }; },
-      async cancelBusinessItemOrder(input: { orderId: string }) { return { id: input.orderId, playerId: "p3" }; },
-      async listBusinessItemOrders() { calls.push("orders"); return []; },
-    },
     staffPlayerCommands: {
-      async createPlayer() { return { id: "p-new", status: "active" }; },
-      async updatePlayerStatus(input: { playerId: string; status: string }) { return { id: input.playerId, status: input.status }; },
-      async bindPlayerIdentity() { return {}; },
-      async deletePlayerIdentity() {},
+      async createPlayer() {
+        await commit("player.changed", "p-new", {});
+        return { id: "p-new", status: "active" };
+      },
+      async updatePlayerStatus(input: { playerId: string; status: string }) {
+        await commit("player.changed", input.playerId, { status: input.status });
+        return { id: input.playerId, status: input.status };
+      },
+      async bindPlayerIdentity(input: { playerId: string }) {
+        await commit("player.changed", input.playerId, {});
+        return {};
+      },
+      async deletePlayerIdentity(input: { playerId: string }) {
+        await commit("player.changed", input.playerId, {});
+      },
+      async deletePlayer(input: { playerId: string }) {
+        await commit("player.deleted", input.playerId, {});
+        return { playerId: input.playerId, displayName: input.playerId, deletedIdentities: [], clearedHoldings: 0 };
+      },
       async resolvePlayerIdentity() { return null; },
     },
     staffAssetDefinitionCommands: {
@@ -100,21 +140,25 @@ function services(calls: string[]) {
       async stopSessionByIdentity() { return { id: "s9", playerId: "p-chat" }; },
       async adjustWalletByIdentity() { return { balanceBefore: 0, balanceAfter: 500 }; },
       async adjustAssetsByIdentity() { return {}; },
-      async redeemByIdentity() { return { grantedAssets: [] }; },
+      async redeemByIdentity() {
+        await commit("gift.redeemed", "p-chat", { granted: [] });
+        return { grantedAssets: [] };
+      },
     },
   } as unknown as PrismAppDependencies;
 }
 
 describe("shop facts", () => {
   it("publishes what a service did from where its caller stands, and answers as before", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
+    const { sqlite, runtime, origin, facts, commit } = fixture();
     const calls: string[] = [];
-    const base = services(calls);
+    const base = services(calls, commit);
     const bot = origin({ channel: "bot", resourceId: "bot-1" });
-    const deps = withOrigin(base, runtime, bot);
+    const deps = reached(base, runtime, bot);
 
     // Everything that does not move a bill is the shared instance.
-    expect(deps.repositories).toBe(base.repositories);
+    expect(deps.repositories).toMatchObject({ marker: "shared" });
+    expect(deps.playerCommands).not.toBe(base.playerCommands);
     expect(await deps.resourceBilling.activate({ resourceId: "bot-1", playerId: "p1" } as never))
       .toEqual({ created: true, session: { id: "s1", pricingConfigId: "plan" } } as never);
     expect((await deps.playerCheckoutCommands.checkout({ playerId: "p1" })).playerSettlement.total).toBe(2500 as never);
@@ -141,9 +185,9 @@ describe("shop facts", () => {
   });
 
   it("says nothing when nothing happened, and one fact per player a sweep checked out", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
+    const { sqlite, runtime, origin, facts, commit } = fixture();
     const page = origin({ channel: "page", resourceId: null });
-    const deps = withOrigin(services([]), runtime, page);
+    const deps = reached(services([], commit), runtime, page);
     // The plan was already running: no visit started.
     await deps.resourceBilling.activate({ resourceId: "door", playerId: "already-in" } as never);
     expect(facts()).toEqual([]);
@@ -155,50 +199,40 @@ describe("shop facts", () => {
     sqlite.close();
   });
 
-  it("says an order, a player's standing and the shop's own rules changed, and nothing for a read", async () => {
-    const { sqlite, runtime, origin, facts } = fixture();
+  it("says a player's standing changed, and nothing for a read", async () => {
+    const { sqlite, runtime, origin, facts, commit } = fixture();
     const calls: string[] = [];
     const merchant = origin({ channel: "merchant", resourceId: null });
-    const deps = withOrigin(services(calls), runtime, merchant);
-    await deps.businessItemOrderCommands.purchaseBusinessItem({ playerId: "p1", businessItemId: "b1" } as never);
-    await deps.businessItemOrderCommands.cancelBusinessItemOrder({ orderId: "o2" });
+    const deps = reached(services(calls, commit), runtime, merchant);
     await deps.staffPlayerCommands.updatePlayerStatus({ playerId: "p4", status: "disabled" } as never);
     await deps.staffPlayerCommands.deletePlayerIdentity({ playerId: "p4", provider: "onebot", subject: "1" } as never);
-    await deps.staffPricingCommands.archivePricingConfig({ pricingConfigId: "plan" });
-    await deps.staffAssetDefinitionCommands.saveAssetDefinition({} as never);
-    await deps.businessItemOrderCommands.listBusinessItemOrders();
     await deps.staffPricingCommands.listPricingConfigs();
     await deps.staffAssetDefinitionCommands.listAssetDefinitions();
-    expect(calls).toEqual(["orders", "plans", "definitions"]);
+    expect(calls).toEqual(["plans", "definitions"]);
     expect(facts().map((row) => [row.name, row.player_id, row.via, JSON.parse(row.payload_json!)])).toEqual([
-      ["order.changed", "p1", "merchant", { orderId: "o1" }],
-      ["order.changed", "p3", "merchant", { orderId: "o2" }],
       ["player.changed", "p4", "merchant", { status: "disabled" }],
       ["player.changed", "p4", "merchant", {}],
-      // The shop's rules are nobody's in particular.
-      ["shop.changed", null, "merchant", { what: "pricing" }],
-      ["shop.changed", null, "merchant", { what: "assets" }],
     ]);
     await Promise.all(merchant.deferred);
     sqlite.close();
   });
 
-  it("never fails what was done when the fact cannot be written", async () => {
-    const { sqlite, runtime, origin } = fixture();
-    sqlite.run("DROP TABLE device_events");
+  it("never fails what was done when a fact cannot be written, and does nothing whose own event cannot be", async () => {
+    const { sqlite, runtime, origin, commit } = fixture();
+    sqlite.run("DROP TABLE shop_events");
     const merchant = origin({ channel: "merchant", resourceId: null });
     const errors: unknown[] = [];
     const original = console.error;
     console.error = (...args: unknown[]) => { errors.push(args); };
     try {
       await publishShopFacts(runtime, merchant, [{ name: "wallet.adjusted", playerId: "p1" }]);
-      expect((await withOrigin(services([]), runtime, merchant).playerCheckoutCommands.checkout({ playerId: "p1" })).playerSettlement.playerId)
-        .toBe("p1");
+      // A checkout is its event: nothing is settled without it.
+      await expect(reached(services([], commit), runtime, merchant).playerCheckoutCommands.checkout({ playerId: "p1" })).rejects.toThrow();
     } finally {
       console.error = original;
     }
-    // Both facts were lost, and said so; neither call failed.
-    expect(errors.filter((args) => ((args as unknown[])[0] as { event?: string }).event === "shop_fact_publish_failed")).toHaveLength(2);
+    // The fact was lost, and said so.
+    expect(errors.filter((args) => ((args as unknown[])[0] as { event?: string }).event === "shop_fact_publish_failed")).toHaveLength(1);
     sqlite.close();
   });
 
@@ -224,7 +258,7 @@ describe("shop facts", () => {
         } as never;
       },
     };
-    const deps = withOrigin({ ...base, playerCheckoutCommands: failing } as unknown as PrismAppDependencies, runtime, origin({ channel: "page", resourceId: null }));
+    const deps = reached({ ...base, playerCheckoutCommands: failing } as unknown as PrismAppDependencies, runtime, origin({ channel: "page", resourceId: null }));
     // The caller hears the same error; the refusal is a fact of its own.
     await expect(deps.playerCheckoutCommands.checkout({ playerId: "p1" } as never)).rejects.toBe(refusal);
     const [refused] = facts();
@@ -252,7 +286,8 @@ describe("shop facts", () => {
   it("tells a card bound without its number, and where a coin or a card came from", async () => {
     const { sqlite, runtime } = fixture();
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','m1','pub-m1','舞萌','')");
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     let seq = 0;
@@ -274,7 +309,7 @@ describe("shop facts", () => {
     expect(told.map((frame) => [frame.key, said(frame)])).toEqual([
       ["card.bound", "💳 <小明> 添加了一张 Aime 卡"],
       ["coin.auto.sent", "🪙 <小明> 刷卡后，舞萌 自动投了一枚币"],
-      ["coin.sent", "🪙 <小明> 在扫码页给 舞萌 投币"],
+      ["coin.sent", "🪙 <小明> 在扫码页给 舞萌 投币 1 枚"],
       ["card.consumed", "💳 <小明> 在 舞萌 刷卡"],
       ["card.consumed", "💳 <小明> 在 舞萌 虚拟刷卡"],
     ]);
@@ -287,7 +322,7 @@ describe("shop facts", () => {
     const { sqlite, runtime, origin, facts } = fixture();
     const base = services([]);
     const refusal = (code: string) => new PrismDomainError(code, code);
-    const deps = withOrigin({
+    const deps = reached({
       ...base,
       resourceBilling: { ...base.resourceBilling, async activate() { throw refusal("BILLING_DISABLED"); } },
       staffAssetCommands: { ...base.staffAssetCommands, async adjustWallet() { throw refusal("INSUFFICIENT_BALANCE"); } },
@@ -302,7 +337,7 @@ describe("shop facts", () => {
       ["redeem.refused", null, "p2", null, "REDEEM_CODE_USED"],
     ]);
     // Being asked to agree first is a step, not a refusal.
-    const consent = withOrigin({
+    const consent = reached({
       ...base,
       resourceBilling: { ...base.resourceBilling, async activate() { throw refusal("CHECKIN_CONSENT_REQUIRED"); } },
     } as unknown as PrismAppDependencies, runtime, origin({ channel: "page", resourceId: null }));
@@ -313,7 +348,8 @@ describe("shop facts", () => {
 
   it("tells a refused checkout why, and the bill as it stands when there is one", async () => {
     const { sqlite, runtime } = fixture();
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     const refused = (payload: Record<string, unknown>): Heard => ({
@@ -337,6 +373,7 @@ describe("shop facts", () => {
     const bill2 = said(told[1]!);
     expect(bill2.startsWith("⛔ 结账失败：余额不足\n玩家：<小明>\n")).toBe(true);
     expect(bill2).toContain("还差 5");
+    expect(JSON.stringify(told[1]!.markdownValues.bill)).toContain("原因：**余额不足**\\n玩家：");
     sqlite.close();
   });
 
@@ -344,7 +381,8 @@ describe("shop facts", () => {
     const { sqlite, runtime } = fixture();
     sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','A',0,0,80,'u')");
     sqlite.run(`INSERT INTO app_settings(shop_id,key,value_json,updated_at) VALUES ('shop','store.profile','{"timeZone":"Asia/Shanghai"}','2026-01-01')`);
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     const bill = {
@@ -368,6 +406,23 @@ describe("shop facts", () => {
     // Each bot renders its own words over it.
     expect(said(told[0]!, { "announce.checkout.settled.message": "{player} 付了 {amount}" })).toBe("<小明> 付了 25");
     expect(said(told[0]!, { "announce.checkout.settled.message": "收银台：\n{bill}" })).toBe(`收银台：\n${receipt}`);
+    // A bot that draws Markdown cards is handed the bill laid out as one, without a heading of its own.
+    const card = (announcementMessage(told[0] as Announcement, undefined, { markdown: true }) as Array<{ text?: string; player?: { displayName: string } }>)
+      .map((part) => part.text ?? `<${part.player?.displayName}>`).join("");
+    expect(card).toBe([
+      "玩家：<小明>",
+      "本次实付：**`25 余额`**（原价 `30 余额`）",
+      "",
+      "**计费明细**",
+      "- **畅玩** · `14:00–15:30`（1小时30分钟）· **`30 余额`**",
+      "",
+      "**优惠与调整**",
+      "- 会员折扣：`-5 余额`",
+      "",
+      "**余额变动**",
+      "- 扣款前余额：`100 余额`",
+      "- 扣款后余额：**`75 余额`**",
+    ].join("\n"));
     sqlite.close();
   });
 
@@ -375,7 +430,8 @@ describe("shop facts", () => {
     const { sqlite, runtime } = fixture();
     sqlite.run("INSERT INTO shops(id,public_id,name,latitude,longitude,radius_meters,created_by) VALUES ('shop','shop-code','A',0,0,80,'u')");
     sqlite.run("INSERT INTO machines(shop_id,id,public_id,name,hinata_url_encrypted) VALUES ('shop','m1','pub-m1','舞萌','')");
-    sqlite.run("INSERT INTO players(shop_id,id,display_name,status,created_at) VALUES ('shop','p1','小明','active','2026-01-01')");
+    sqlite.run("INSERT INTO players(shop_id,id,status,created_at) VALUES ('shop','p1','active','2026-01-01')");
+    sqlite.run("INSERT INTO player_identities(shop_id,player_id,provider,subject,names_json,created_at) VALUES ('shop','p1','onebot','10001','{\"default\":\"小明\"}','2026-01-01')");
     const told: Array<Record<string, any>> = [];
     const env = { DB: runtime.db, SHOP_HUB: { getByName: () => ({ async shopEvent(event: Record<string, any>) { told.push(event); } }) } } as unknown as Env;
     let seq = 0;
@@ -394,14 +450,14 @@ describe("shop facts", () => {
       heard("power.on.refused", { deviceId: "m1", capability: "power", playerId: null, payload: { code: "SOMETHING_NEW", message: "请先开机" } }),
     ]);
     expect(told.map((frame) => [frame.key, frame.via, frame.resourceName, frame.botId ?? null, said(frame)])).toEqual([
-      ["session.started", "page", "舞萌", null, "🚪 <小明> 在扫码页入场"],
+      ["session.started", "page", "舞萌", null, "🚪 <小明> 在扫码页入场（标准计费）"],
       // Without a bill to word, the amount alone.
       ["checkout.settled", "page", "", null, "🧾 <小明> 结账 25"],
       // Through a bot: that bot answered it already and is not told again.
-      ["wallet.adjusted", "bot", "", "bot-1", "💰 <小明> 余额调整 -5"],
+      ["wallet.adjusted", "bot", "", "bot-1", "💰 <小明> 余额调整 -5（后台调整）"],
       ["coin.refused", "page", "舞萌", null, "⛔ <小明> 在扫码页投币被拒绝：达到机台投币上限"],
       // A reason the platform has no word for is told in the refusal's own.
-      ["power.on.refused", "page", "舞萌", null, "⛔ 店员 在扫码页开机被拒绝：请先开机"],
+      ["power.on.refused", "page", "舞萌", null, "⛔ 玩家 在扫码页开机被拒绝：请先开机"],
     ]);
     sqlite.close();
   });
@@ -424,13 +480,13 @@ describe("shop facts", () => {
     };
     const coin = heard("coin", { kind: "result", capability: "hinata_io", deviceId: "m1", playerId: null, payload: { outcome: "ok", forPlayerId: "p2" } });
 
-    // A bill or balance moved, an order changed, and a request made for a player was taken by the hardware.
-    await billingSubscriber.run(context, [heard("checkout.settled", { payload: { sessionIds: ["s1"] } }), heard("order.changed", { playerId: "p3" }), coin]);
+    // A bill or balance moved, assets changed, and a request made for a player was taken by the hardware.
+    await billingSubscriber.run(context, [heard("checkout.settled", { payload: { sessionIds: ["s1"] } }), heard("assets.adjusted", { playerId: "p3" }), coin]);
     expect(hub.pages).toEqual([[{ player: "p1" }, "billing"], [{ player: "p3" }, "billing"], [{ player: "p2" }, "billing"]]);
 
     // The shop's rules changed: every page shows them.
     hub.pages.length = 0;
-    await shopChangedSubscriber.run(context, [heard("shop.changed", { playerId: null })]);
+    await shopChangedSubscriber.run(context, [heard("settings.updated", { playerId: null })]);
     expect(hub.pages).toEqual([[{ shop: true }, "shop"]]);
 
     // The idle timers hear only what moves them. A balance does not.

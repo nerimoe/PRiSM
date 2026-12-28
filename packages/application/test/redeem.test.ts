@@ -5,8 +5,8 @@ import {
   AssetHolding,
   AssetLedgerEntry,
   AssetRepository,
-  AssetTransaction,
   Present,
+  PresentClaim,
   RedeemCode,
   RedeemRecord,
   RedeemRepository,
@@ -14,51 +14,15 @@ import {
   yuanOf,
 } from "@prism/core";
 import { createAvailableAssetReader, createRedeemService } from "../src/index";
-
-class MemoryAssetRepository implements AssetRepository {
-  savedHoldings: AssetHolding[][] = [];
-  ledgerEntries: AssetLedgerEntry[] = [];
-  assetTransactions: AssetTransaction[] = [];
-
-  constructor(private readonly holdings: AssetHolding[]) {}
-
-  async listAssetHoldings(): Promise<AssetHolding[]> {
-    return this.holdings.map((holding) => ({ ...holding }));
-  }
-
-  async commitAssetTransaction({ transaction, holdingChanges, assetLedgerEntries }: Parameters<AssetRepository["commitAssetTransaction"]>[0]): Promise<void> {
-    const next = this.holdings
-      .filter((holding) => !holding.id || !holdingChanges.deleteIds.includes(holding.id))
-      .map((holding) => ({ ...holding }));
-    for (const holding of holdingChanges.upserts) {
-      const index = next.findIndex((existing) => existing.id === holding.id);
-      if (index >= 0) next[index] = { ...holding };
-      else next.push({ ...holding });
-    }
-    this.holdings.splice(0, this.holdings.length, ...next);
-    this.savedHoldings.push(next.map((holding) => ({ ...holding })));
-    this.assetTransactions.push({ ...transaction });
-    this.ledgerEntries.push(
-      ...assetLedgerEntries.map((entry) => ({ ...entry, transactionId: transaction.id })),
-    );
-  }
-
-  async listLedgerEntriesByPlayerId(): Promise<AssetLedgerEntry[]> {
-    return this.ledgerEntries.map((entry) => ({ ...entry }));
-  }
-
-  async listTransactionsByPlayerId(): Promise<AssetTransaction[]> {
-    return [];
-  }
-}
+import { MemoryAssetRepository } from "./memory-assets";
 
 class MemoryRedeemRepository implements RedeemRepository {
-  savedRecords: RedeemRecord[] = [];
+  savedClaims: PresentClaim[] = [];
 
   constructor(
     private readonly redeemCode: RedeemCode,
     private readonly present: Present,
-    private readonly records: RedeemRecord[] = [],
+    private readonly records: PresentClaim[] = [],
   ) {}
 
   async findRedeemCodeByCode(code: string): Promise<RedeemCode | null> {
@@ -85,36 +49,29 @@ class MemoryRedeemRepository implements RedeemRepository {
     return [this.redeemCode];
   }
 
-  async listRedeemRecords(): Promise<RedeemRecord[]> {
-    return [...this.records, ...this.savedRecords];
+  async listPresentClaims(): Promise<PresentClaim[]> {
+    return [...this.records, ...this.savedClaims];
   }
 
   async getRedemptionCounts(codeId: string, playerId: string, presentId: string) {
-    const records = await this.listRedeemRecords();
     return {
-      codeUses: records.filter((record) => record.codeId === codeId).length,
-      playerPresentUses: records.filter((record) => record.playerId === playerId && record.presentId === presentId).length,
+      codeUses: await this.countRedeemCodeUses(codeId),
+      playerPresentUses: await this.countPresentClaims(playerId, presentId),
     };
   }
 
   async countRedeemCodeUses(codeId: string): Promise<number> {
-    return (await this.listRedeemRecords()).filter(
-      (record) => record.codeId === codeId,
+    return (await this.listPresentClaims()).filter((claim) => claim.codeId === codeId).length;
+  }
+
+  async countPresentClaims(playerId: string, presentId: string): Promise<number> {
+    return (await this.listPresentClaims()).filter(
+      (claim) => claim.playerId === playerId && claim.presentId === presentId,
     ).length;
   }
 
-  async hasPlayerRedeemedPresent(
-    playerId: string,
-    presentId: string,
-  ): Promise<boolean> {
-    return (await this.listRedeemRecords()).some(
-      (record) =>
-        record.playerId === playerId && record.presentId === presentId,
-    );
-  }
-
-  async saveRedeemRecord(record: RedeemRecord): Promise<void> {
-    this.savedRecords.push(record);
+  async saveClaim(claim: PresentClaim): Promise<void> {
+    this.savedClaims.push(claim);
   }
 }
 
@@ -187,6 +144,7 @@ describe("createRedeemService", () => {
       },
     );
     const service = createRedeemService({
+      events: assets.alsoApplying({ claim: (claim) => redeems.saveClaim(claim) }),
       assets,
       assetDefinitions,
       availableAssets: createAvailableAssetReader({
@@ -222,17 +180,18 @@ describe("createRedeemService", () => {
         },
       ],
     ]);
-    expect(assets.assetTransactions).toEqual([
+    expect(assets.events).toEqual([
       {
         id: "asset-tx:gift.redeem:code-1:player-1",
+        name: "gift.redeemed",
         playerId: "player-1",
-        kind: "gift.redeem",
-        refId: "code-1",
-        createdAt: new Date("2026-06-07T10:00:00.000Z"),
-        metadata: {
+        occurredAt: new Date("2026-06-07T10:00:00.000Z"),
+        payload: {
           presentId: "present-1",
           presentName: "Top up gift",
-          grantCount: 1,
+          codeId: "code-1",
+          code: "PRISM-2026",
+          granted: [{ name: expect.any(String), quantity: 100 }],
         },
       },
     ]);
@@ -243,7 +202,6 @@ describe("createRedeemService", () => {
         delta: centsOf(100),
         reason: "gift.redeem",
         refId: "code-1",
-        transactionId: "asset-tx:gift.redeem:code-1:player-1",
       },
     ]);
     expect(result.grantedAssets).toEqual([
@@ -254,7 +212,7 @@ describe("createRedeemService", () => {
         quantity: centsOf(100),
       },
     ]);
-    expect(redeems.savedRecords).toEqual([result.redeemRecord]);
+    expect(redeems.savedClaims).toEqual([{ playerId: result.redeemRecord.playerId, presentId: result.redeemRecord.presentId, codeId: result.redeemRecord.codeId, claimedAt: result.redeemRecord.redeemedAt }]);
   });
 
   it("rejects redeeming a code whose present has been archived while keeping history intact", async () => {
@@ -287,6 +245,7 @@ describe("createRedeemService", () => {
       },
     );
     const service = createRedeemService({
+      events: assets.alsoApplying({ claim: (claim) => redeems.saveClaim(claim) }),
       assets,
       assetDefinitions,
       availableAssets: createAvailableAssetReader({
@@ -308,8 +267,8 @@ describe("createRedeemService", () => {
       code: "PRESENT_ARCHIVED",
     });
     expect(assets.savedHoldings).toEqual([]);
-    expect(assets.assetTransactions).toEqual([]);
-    expect(redeems.savedRecords).toEqual([]);
+    expect(assets.events).toEqual([]);
+    expect(redeems.savedClaims).toEqual([]);
   });
 
   it("rejects redeeming a present that would grant an archived asset definition", async () => {
@@ -351,6 +310,7 @@ describe("createRedeemService", () => {
       },
     );
     const service = createRedeemService({
+      events: assets.alsoApplying({ claim: (claim) => redeems.saveClaim(claim) }),
       assets,
       assetDefinitions,
       availableAssets: createAvailableAssetReader({
@@ -372,7 +332,7 @@ describe("createRedeemService", () => {
       code: "ASSET_DEFINITION_ARCHIVED",
     });
     expect(assets.savedHoldings).toEqual([]);
-    expect(assets.assetTransactions).toEqual([]);
-    expect(redeems.savedRecords).toEqual([]);
+    expect(assets.events).toEqual([]);
+    expect(redeems.savedClaims).toEqual([]);
   });
 });

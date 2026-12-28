@@ -10,6 +10,9 @@ import { createDeviceActionService } from "../src/resources/capabilities/actions
 import { listDeviceStates } from "../src/resources/capabilities/legacy-views.js";
 import { createD1DatabaseFromSqlite, platformSchema } from "../src/local-server.js";
 
+/** The bindings keeping cards needs of a Worker's. */
+const cardEnv = (DB: unknown) => ({ DB, URL_ENCRYPTION_KEY: KEY }) as unknown as Env;
+
 /** A cabinet's IO key 投币, and the coin that presses it. */
 const COIN_KEYS = [{ id: "coin", name: "投币", key: 32 }];
 const COIN = { method: "key", keyId: "coin", cap: null, afterSwipe: false };
@@ -101,7 +104,7 @@ describe("device action service", () => {
     const coin = { actor: { type: "player" as const, playerId: "p1" }, type: "coin" as const, via: { channel: "bot" as const, resourceId: "bot-1" } };
     await expect(service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "舞萌" } })).rejects.toThrow();
     await expect(service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "没有这台" } })).rejects.toThrow();
-    expect(sqlite.query("SELECT device_id, capability, kind, name, origin, player_id, via, via_resource_id, payload_json FROM device_events ORDER BY rowid").all()).toEqual([
+    expect(sqlite.query("SELECT device_id, capability, kind, name, origin, player_id, via, via_resource_id, payload_json FROM shop_events ORDER BY rowid").all()).toEqual([
       { device_id: "m1", capability: "coin", kind: "signal", name: "coin.refused", origin: "platform", player_id: "p1", via: "bot", via_resource_id: "bot-1",
         payload_json: JSON.stringify({ code: "DEVICE_COMMAND_REQUIRES_ACTIVE_SESSION" }) },
       { device_id: null, capability: "coin", kind: "signal", name: "coin.refused", origin: "platform", player_id: "p1", via: "bot", via_resource_id: "bot-1",
@@ -119,7 +122,7 @@ describe("device action service", () => {
     await service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "舞萌" }, via: { channel: "bot", resourceId: "bot-1" } });
     // A caller that does not say came through the API.
     await service.requestDeviceAction({ ...coin, target: { kind: "game_machine", ref: "中二" } });
-    expect(sqlite.query("SELECT device_id, kind, via, via_resource_id, payload_json FROM device_events ORDER BY device_id, occurred_at, kind").all()).toEqual([
+    expect(sqlite.query("SELECT device_id, kind, via, via_resource_id, payload_json FROM shop_events ORDER BY device_id, occurred_at, kind").all()).toEqual([
       { device_id: "m1", kind: "request", via: "bot", via_resource_id: "bot-1", payload_json: JSON.stringify({ deviceLabel: "舞萌" }) },
       { device_id: "m1", kind: "result", via: "bot", via_resource_id: "bot-1", payload_json: JSON.stringify({ outcome: "ok" }) },
       { device_id: "m2", kind: "request", via: "api", via_resource_id: null, payload_json: JSON.stringify({ deviceLabel: "中二" }) },
@@ -140,14 +143,14 @@ describe("device action service", () => {
   it("swipes only a card bound to the player and never stores the number", async () => {
     const { service, machine, operations, sqlite, db } = await fixture({ activeSession: true });
     // The player's card at this shop, kept encrypted.
-    await createCardStore(db, SHOP, KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: "12345678901234567890" }, source: "scan" });
+    await createCardStore(cardEnv(db), SHOP, KEY).bind({ playerId: "p1", card: { type: "aime", accessCode: "12345678901234567890" }, source: "scan" });
     await machine("m1", "舞萌", { hinata_io: { config: {}, secrets: { url: "https://io.test/m1" } } });
     const scan = { actor: { type: "player" as const, playerId: "p1" }, target: { kind: "game_machine" as const, ref: "舞萌" }, type: "aime.scan" as const };
     await expect(service.requestDeviceAction({ ...scan, payload: { subject: "99999999999999999999" } }))
       .rejects.toMatchObject({ code: "SCAN_IDENTITY_NOT_BOUND_TO_PLAYER" });
     await service.requestDeviceAction(scan);
     expect(operations().map((operation) => operation.action)).toEqual(["aime.scan"]);
-    const stored = JSON.stringify(sqlite.query("SELECT * FROM device_events").all()) + JSON.stringify(operations());
+    const stored = JSON.stringify(sqlite.query("SELECT * FROM shop_events").all()) + JSON.stringify(operations());
     expect(stored).not.toContain("12345678901234567890");
   });
 
@@ -164,57 +167,5 @@ describe("device action service", () => {
     expect(command).toMatchObject({ deviceId: null, status: "acked", executorKind: "home_assistant", payload: { deviceLabel: "所有设备" } });
     expect(ha.map((call) => call.body)).toEqual([{ entity_id: "switch.mai" }, { entity_id: "switch.chu" }]);
     expect(operations().map((operation) => [operation.device_id, operation.status])).toEqual([["m1", "succeeded"], ["m2", "succeeded"]]);
-  });
-});
-
-describe("legacy device registries", () => {
-  it("adopts registry devices once, keeps their Bot names and points their history at them", async () => {
-    const { sqlite, service, ha, db, fetcher } = await fixture();
-    const settings: Array<[string, unknown]> = [
-      ["devices.homeassistant", [{ id: "switch.wacca", name: "华卡", alias: ["wc"] }]],
-      ["devices.homeassistant_connection", { url: "https://ha.test", token: "ha-token" }],
-      ["devices.ttlock", [{ id: "front", name: "前门", aliases: [], lockId: 42 }]],
-    ];
-    for (const [key, value] of settings) {
-      sqlite.run("INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?,?,?,?)", [SHOP, key, JSON.stringify(value), NOW.toISOString()]);
-    }
-    // A command issued against the registry recorded the entity id as its device.
-    sqlite.run(
-      `INSERT INTO device_operations(shop_id, id, device_id, capability, action, status, counts_as_play, payload_json, requested_at)
-       VALUES (?, 'old', 'switch.wacca', 'power', 'power.on', 'succeeded', 1, '{}', ?)`,
-      [SHOP, NOW.toISOString()],
-    );
-
-    await service.requestDeviceAction({ actor: { type: "staff", staffId: "bot" }, target: { kind: "facility", ref: "wc" }, type: "power.on" });
-    expect(ha.map((call) => call.url)).toEqual(["https://ha.test/api/services/switch/turn_on"]);
-
-    const devices = sqlite.query<{ id: string; name: string; aliases_json: string; kind: string }, []>(
-      "SELECT id, name, aliases_json, kind FROM machines ORDER BY name",
-    ).all();
-    expect(devices.map((device) => [device.name, device.kind])).toEqual([["前门", "door"], ["华卡", "machine"]]);
-    const wacca = devices.find((device) => device.name === "华卡")!;
-    expect(JSON.parse(wacca.aliases_json)).toEqual(["switch.wacca", "wc"]);
-    expect(sqlite.query("SELECT device_id FROM device_operations WHERE id='old'").get()).toEqual({ device_id: wacca.id });
-    const keys = sqlite.query<{ key: string }, []>("SELECT key FROM app_settings ORDER BY key").all().map((row) => row.key);
-    // The registry is gone; its Home Assistant became one shop connection.
-    expect(keys.filter((key) => !key.startsWith("devices.ha_connection:"))).toEqual(["devices.homeassistant_connection"]);
-    expect(keys.filter((key) => key.startsWith("devices.ha_connection:"))).toHaveLength(1);
-
-    // The adopted device is an ordinary device everywhere, including the Bot's state listing.
-    const states = await listDeviceStates({ db, env: { DB: db, URL_ENCRYPTION_KEY: KEY } as unknown as Env, shopId: SHOP, fetcher, now: () => NOW });
-    expect(states.map((state) => [state.label, state.state, state.status])).toEqual([["华卡", "on", "online"]]);
-  });
-
-  it("leaves the registry alone until the platform key is available", async () => {
-    const { sqlite, db } = await fixture();
-    sqlite.run("INSERT INTO app_settings(shop_id, key, value_json, updated_at) VALUES (?,?,?,?)", [
-      SHOP, "devices.hinata_io", JSON.stringify([{ id: "io", name: "IO", url: "https://io.test", password: "pw", coinKey: 32, aliases: [] }]), NOW.toISOString(),
-    ]);
-    const { loadResources } = await import("../src/resources/resource.js");
-    expect(await loadResources(db, SHOP, undefined)).toEqual([]);
-    expect(sqlite.query("SELECT COUNT(*) AS n FROM app_settings").get()).toEqual({ n: 1 });
-    const adopted = await loadResources(db, SHOP, KEY);
-    // Its coin key becomes the IO's key 投币, which a coin of its own presses.
-    expect(adopted.map((device) => [device.name, [...device.capabilities.keys()]])).toEqual([["IO", ["coin", "hinata_io"]]]);
   });
 });

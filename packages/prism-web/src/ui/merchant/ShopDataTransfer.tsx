@@ -6,7 +6,6 @@ import {
   recoverInterruptedShopExport,
   uploadShopBackup,
   verifyShopBackup,
-  convertPrismNeoFile,
   type ExportInfo,
   type ShopBackupDigest,
 } from "../../shop-data-transfer";
@@ -28,7 +27,6 @@ const labels: Record<string, string> = {
   asset_definitions: "资产定义",
   pricing_configs: "计费方案",
   presents: "礼物",
-  business_items: "商品",
   pricing_config_versions: "历史规则版本",
   pricing_releases: "计费发布版本",
   pricing_release_heads: "当前计费发布版本",
@@ -41,6 +39,8 @@ const labels: Record<string, string> = {
   asset_transactions: "资产交易",
   asset_ledger_entries: "资产流水",
   redeem_codes: "兑换码",
+  present_claims: "礼物领取记录",
+  // Backups up to v9.
   redeem_records: "兑换记录",
   player_checkouts: "结账记录",
   checkout_timelines: "账单时间轴",
@@ -50,7 +50,6 @@ const labels: Record<string, string> = {
   settlement_adjustments: "费用调整",
   pricing_history_entries: "收费历史",
   pricing_cap_history_entries: "封顶历史",
-  business_item_orders: "商品订单",
   cashier_payments: "前台收款",
   staff_users: "员工资料",
   app_settings: "店铺设置",
@@ -58,8 +57,11 @@ const labels: Record<string, string> = {
   api_tokens: "接入凭据",
   machines: "资源",
   device_capabilities: "硬件能力与连接",
-  mahjong_seats: "麻将座位",
+  table_seats: "桌游座位",
+  mahjong_seats: "桌游座位",
   device_operations: "设备操作记录",
+  shop_events: "店铺事件",
+  // Backups up to v10.
   device_events: "设备事件",
   device_state: "设备状态",
   // Tables of v2 backups, converted on import.
@@ -67,12 +69,17 @@ const labels: Record<string, string> = {
   device_states: "设备状态记录",
   machine_connections: "设备连接记录",
   account_links: "账号关联",
+  identity_groups: "身份组",
+  shop_nodes: "直连节点",
+  self_service_gift_offers: "自助礼物上架",
+  self_service_gift_order_proofs: "自助礼物订单凭证",
+  pricing_changes: "调价记录",
+  resource_shop_stock: "小卖铺库存",
 };
 export function ShopDataTransfer() {
-  const { shopCode, timeZone } = useMerchant();
+  const { shopCode } = useMerchant();
   const { t, errorText } = useI18n();
   const [scope, setScope] = useState<"business" | "configuration">("business");
-  const [importSource, setImportSource] = useState<"prism" | "prism-neo">("prism");
   const [file, setFile] = useState<File>();
   const [jobId, setJobId] = useState("");
   const stagedImport = useRef<Awaited<
@@ -237,12 +244,7 @@ export function ShopDataTransfer() {
       if (!file) return;
       if (!pending) {
         setProgress(0);
-        const digest = await verifyShopBackup(
-          importSource === "prism-neo"
-            ? await convertPrismNeoFile(file, timeZone)
-            : file,
-          setProgress,
-        );
+        const digest = await verifyShopBackup(file, setProgress);
         setPending(digest);
       }
       setOverwriteConfirmed(false);
@@ -446,44 +448,17 @@ export function ShopDataTransfer() {
             "备份包含设备连接密钥、玩家身份和财务数据，请妥善保管。跨环境账号通过已验证的登录身份恢复关联，不复制 Passkey、OAuth 密钥或登录会话。",
           )}
         </p>
-        <Field label={t("备份来源")}>
-          <select
-            className={input}
-            value={importSource}
-            disabled={busy}
-            onChange={(event) => {
-              setImportSource(event.target.value as typeof importSource);
-              setFile(undefined);
-              setJobId("");
-              stagedImport.current = null;
-              setPending(null);
-              setServerErrors([]);
-              setFilename("");
-              setError("");
-              setSuccess(false);
-            }}
-          >
-            <option value="prism">{t("PRiSM 备份（v1／v2／v3 JSON）")}</option>
-            <option value="prism-neo">{t("prism-neo 导出（pg_dump 文本或 JSON 快照）")}</option>
-          </select>
-        </Field>
-        <Field label={importSource === "prism-neo" ? "备份文件（.sql 或 .json）" : "JSON 备份文件"}>
+        <Field label="JSON 备份文件">
           <input
             className={input}
             type="file"
-            // iOS filters unknown extensions like .sql out of the picker even
-            // with an explicit text/plain accept; only restrict PRiSM JSON.
-            accept={importSource === "prism-neo" ? undefined : ".json,application/json"}
+            accept=".json,application/json"
             disabled={busy}
             onChange={selectFile}
           />
         </Field>
         <p className="text-xs text-ink/60">
-          {t(
-            importSource === "prism-neo"
-              ? "支持 prism-neo 的 pg_dump 备份（.sql）或 CLI 导出的 JSON 快照，上传前在浏览器转换为 PRiSM 备份。只导入玩家、余额、计费规则和历史记录；店铺资料、时区、设置、资源、资源组、Bot 与店员保留不变。旧计费规则按本店时区换算，成为默认资源组的方案。"
-              : "支持 PRiSM v1／v2 JSON 备份，分片传输，无 10 MiB 文件大小限制。",
-          )}
+          {t("支持 PRiSM JSON 备份，分片传输，无 10 MiB 文件大小限制。")}
         </p>
         <button
           className={`${button} justify-self-start`}
@@ -540,15 +515,13 @@ export function ShopDataTransfer() {
             <div className="grid gap-4 p-5">
               <p>
                 {t(
-                  importSource === "prism-neo"
-                    ? "将替换玩家、余额、计费方案和历史记录；店铺资料、设置、资源、资源组、Bot 与店员保留。"
-                    : scope === "business"
-                      ? "业务备份将覆盖目标店铺现有数据，而不是追加。"
-                      : "将覆盖同编号配置并补充新配置，保留玩家和账单。",
+                  scope === "business"
+                    ? "业务备份将覆盖目标店铺现有数据，而不是追加。"
+                    : "将覆盖同编号配置并补充新配置，保留玩家和账单。",
                 )}
               </p>
               <p className="font-medium">
-                {source.name ?? "prism-neo"}
+                {source.name}
                 {source.publicId ? ` · ${source.publicId}` : ""}
               </p>
               <p className="break-all text-xs text-ink/60">{filename}</p>

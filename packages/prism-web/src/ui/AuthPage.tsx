@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
-import { useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Fingerprint, Loader2 } from "lucide-react";
 import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import { Api } from "../api";
@@ -11,13 +11,27 @@ export function AuthPage() {
   const { t, errorText } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
-  const { refresh } = useAuth();
+  const { user, loading, refresh } = useAuth();
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [munetBusy, setMunetBusy] = useState(false);
   const queryError = new URLSearchParams(location.search).get("error");
   const error = passkeyError || (queryError === "MuNET 授权已取消" ? null : queryError);
-  const redirectTo = new URLSearchParams(location.search).get("next") || "/cards";
+  const rawNext = new URLSearchParams(location.search).get("next");
+  const redirectTo =
+    rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.includes("\\")
+      ? rawNext
+      : "/cards";
+
+  useEffect(() => {
+    if (!loading && user && redirectTo.startsWith("/oauth/")) {
+      window.location.assign(redirectTo);
+    }
+  }, [loading, user, redirectTo]);
+
+  if (!loading && user) {
+    return redirectTo.startsWith("/oauth/") ? null : <Navigate to={redirectTo} replace />;
+  }
 
   const loginWithPasskey = async () => {
     setBusy(true);
@@ -26,7 +40,11 @@ export function AuthPage() {
       const response = await startAuthentication({ optionsJSON: await Api.passkeyOptions() });
       await Api.loginWithPasskey(response);
       await refresh();
-      navigate(redirectTo, { replace: true });
+      if (redirectTo.startsWith("/oauth/")) {
+        window.location.assign(redirectTo);
+      } else {
+        navigate(redirectTo, { replace: true });
+      }
     } catch (caught) {
       setPasskeyError(passkeyErrorMessage(caught));
     } finally {

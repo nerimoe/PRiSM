@@ -1,6 +1,15 @@
 import { centsOf, yuanOf } from "@prism/core";
 import { describe, expect, it } from "bun:test";
-import { PrismDomainError, redeemGift } from "../src/index";
+import {
+  formatGeneratedRedeemCode,
+  generateRedeemCodeToken,
+  normalizeCustomRedeemCode,
+  normalizeRedeemCodePrefix,
+  PrismDomainError,
+  REDEEM_CODE_ALPHABET,
+  claimPresent,
+  redeemGift,
+} from "../src/index";
 
 describe("redeemGift", () => {
   it("applies gift and per-item limits to repository counts as well as history records", () => {
@@ -405,5 +414,63 @@ describe("redeemGift", () => {
       });
       expect(result.assetLedgerEntries.map((e) => e.assetCode)).toEqual(["welcome"]);
     });
+  });
+
+  describe("redeem code formatting and validation helpers", () => {
+    it("generates uppercase grouped CDK tokens without ambiguous characters", () => {
+      const token = generateRedeemCodeToken();
+      expect(token).toMatch(/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}(?:-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}){2}$/);
+      for (const ch of token.replaceAll("-", "")) {
+        expect(REDEEM_CODE_ALPHABET.includes(ch)).toBe(true);
+      }
+    });
+
+    it("normalizes optional prefixes without adding leading hyphens", () => {
+      expect(normalizeRedeemCodePrefix("")).toBe("");
+      expect(normalizeRedeemCodePrefix("   ")).toBe("");
+      expect(normalizeRedeemCodePrefix("---")).toBe("");
+      expect(normalizeRedeemCodePrefix(" PRISM-- ")).toBe("PRISM");
+      expect(formatGeneratedRedeemCode(undefined, "A2B3-C4D5-E6F7")).toBe("A2B3-C4D5-E6F7");
+      expect(formatGeneratedRedeemCode("", "A2B3-C4D5-E6F7")).toBe("A2B3-C4D5-E6F7");
+      expect(formatGeneratedRedeemCode("PRISM-", "A2B3-C4D5-E6F7")).toBe("PRISM-A2B3-C4D5-E6F7");
+      expect(() => normalizeRedeemCodePrefix("PRISM VIP")).toThrow(
+        expect.objectContaining({ code: "INVALID_REDEEM_CODE_PREFIX" }),
+      );
+      expect(() => normalizeRedeemCodePrefix("A".repeat(25))).toThrow(
+        expect.objectContaining({ code: "INVALID_REDEEM_CODE_PREFIX" }),
+      );
+    });
+
+    it("validates custom redeem codes cleanly", () => {
+      expect(normalizeCustomRedeemCode(" WELCOME2026 ")).toBe("WELCOME2026");
+      for (const bad of ["", "   ", "HAS SPACE", "X".repeat(65)]) {
+        expect(() => normalizeCustomRedeemCode(bad)).toThrow(
+          expect.objectContaining({ code: "INVALID_REDEEM_CODE" }),
+        );
+      }
+    });
+  });
+});
+
+describe("claimPresent", () => {
+  const present = { id: "present-1", name: "Gift", status: "active" as const, oncePerPlayer: false, grants: [
+    { assetType: "currency", assetCode: "paid", amount: 5, mergeStrategy: "stack" as const, activeAt: null, expiresAt: null },
+    { assetType: "item", assetCode: "welcome", amount: 1, mergeStrategy: "stack" as const, activeAt: null, expiresAt: null, maxPerPlayer: 1 },
+  ] };
+  const claim = (priorClaims: number, oncePerPlayer = false) => claimPresent({
+    playerId: "player-1", present: { ...present, oncePerPlayer }, existingHoldings: [], priorClaims,
+    source: { reason: "gift.purchase", refId: "order-1" }, now: new Date("2026-06-07T10:00:00.000Z"), idFactory: () => crypto.randomUUID(),
+  });
+
+  it("gives a present without a code, for the reason its caller says", () => {
+    const result = claim(0);
+    expect(result.claim).toEqual({ playerId: "player-1", presentId: "present-1", codeId: null, claimedAt: new Date("2026-06-07T10:00:00.000Z") });
+    expect(result.assetLedgerEntries.map((entry) => [entry.assetCode, entry.reason, entry.refId]))
+      .toEqual([["paid", "gift.purchase", "order-1"], ["welcome", "gift.purchase", "order-1"]]);
+  });
+
+  it("counts earlier claims against each limit, however they came about", () => {
+    expect(claim(1).assetLedgerEntries.map((entry) => entry.assetCode)).toEqual(["paid"]);
+    expect(() => claim(1, true)).toThrow(expect.objectContaining({ code: "PRESENT_ONCE_PER_PLAYER_REDEEMED" }));
   });
 });

@@ -40,30 +40,26 @@ describe("sqliteSchema", () => {
       "app_settings",
       "asset_definitions",
       "asset_holdings",
-      "asset_ledger_entries",
-      "asset_transactions",
-      "business_item_orders",
-      "business_items",
-      "cashier_payments",
+      "bot_webhook_dedup",
       "cashier_profiles",
-      "checkout_report_states",
       "checkout_timelines",
       "device_capabilities",
-      "device_commands",
-      "device_events",
       "device_operations",
       "device_state",
-      "device_states",
       "ha_event_connections",
-      "machine_connections",
+      "identity_groups",
+      "node_presence",
       "operation_locks",
+      "payment_proof_uploads",
       "player_cards",
       "player_checkouts",
       "player_identities",
       "player_sessions",
       "players",
+      "present_claims",
       "presents",
       "pricing_cap_history_entries",
+      "pricing_changes",
       "pricing_config_versions",
       "pricing_configs",
       "pricing_effects",
@@ -72,14 +68,20 @@ describe("sqliteSchema", () => {
       "pricing_releases",
       "prism_data_migrations",
       "redeem_codes",
-      "redeem_records",
       "resource_occupancies",
+      "resource_shop_receipts",
+      "resource_shop_stock",
+      "self_service_gift_offers",
+      "self_service_gift_order_proofs",
       "session_pricing_releases",
       "sessions",
       "settlement_adjustments",
       "settlement_charge_items",
       "settlements",
+      "shop_events",
+      "shop_nodes",
       "staff_users",
+      "verified_payment_receipts",
     ]);
   });
 
@@ -128,10 +130,6 @@ describe("sqliteSchema", () => {
       "status",
       "config_json",
     ]);
-    expect(columns("business_items")).toContain("status");
-    expect(columns("business_items")).toContain("metadata_json");
-    expect(columns("business_item_orders")).toContain("business_item_id");
-    expect(columns("business_item_orders")).toContain("status");
     expect(columns("presents")).toContain("status");
     expect(columns("presents")).toContain("active_at");
     expect(columns("presents")).toContain("expires_at");
@@ -172,14 +170,6 @@ describe("sqliteSchema", () => {
       "metadata_json",
     ]);
 
-    expect(() => db.run(
-      "INSERT INTO device_commands (id, type, device_id, target_kind, executor_kind, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ["hinata-command", "coin", "machine-1", "game_machine", "hinata_io", "acked", "2026-08-15T00:00:00.000Z"],
-    )).not.toThrow();
-    expect(db.query<{ name: string }, []>(
-      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'device_states'",
-    ).all().map((row) => row.name)).toContain("idx_device_states_reported_at");
-
     // The device event tables are read by code and inferred by the backup format
     // from sqliteSchema, so their columns must match the D1 migration exactly.
     const runtime = new Database(":memory:");
@@ -187,7 +177,7 @@ describe("sqliteSchema", () => {
     const runtimeColumns = (table: string) =>
       runtime.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?) ORDER BY cid")
         .all(table).map((row) => row.name);
-    for (const table of ["device_capabilities", "device_events", "device_operations", "device_state", "ha_event_connections"]) {
+    for (const table of ["device_capabilities", "shop_events", "device_operations", "device_state", "ha_event_connections"]) {
       expect(runtimeColumns(table)).toEqual(columns(table));
     }
     runtime.close();
@@ -243,18 +233,15 @@ describe("sqliteSchema", () => {
         .get(tableName, columnName)?.type;
 
     expect(columnType("asset_holdings", "quantity")).toBe("INTEGER");
-    expect(columnType("asset_ledger_entries", "delta")).toBe("INTEGER");
     expect(columnType("pricing_effects", "value")).toBe("INTEGER");
     expect(columnType("settlements", "subtotal")).toBe("INTEGER");
     expect(columnType("settlements", "total")).toBe("INTEGER");
     expect(columnType("settlement_charge_items", "amount")).toBe("INTEGER");
     expect(columnType("settlement_adjustments", "amount")).toBe("INTEGER");
     expect(columnType("pricing_history_entries", "amount")).toBe("INTEGER");
-    expect(columnType("business_items", "price")).toBe("INTEGER");
-    expect(columnType("business_item_orders", "price")).toBe("INTEGER");
   });
 
-  it("persists sessions, asset holdings, ledger entries, redeem records, and device commands", () => {
+  it("persists sessions, asset holdings, redeem records, and device commands", () => {
     const db = new Database(":memory:");
     db.run("PRAGMA foreign_keys = ON");
     for (const statement of sqliteSchema) {
@@ -262,8 +249,8 @@ describe("sqliteSchema", () => {
     }
 
     db.run(
-      "INSERT INTO players (id, display_name, status, created_at) VALUES (?, ?, ?, ?)",
-      ["player-1", "Neri", "active", "2026-06-07T10:00:00.000Z"],
+      "INSERT INTO players (id, status, created_at) VALUES (?, ?, ?)",
+      ["player-1", "active", "2026-06-07T10:00:00.000Z"],
     );
     db.run(
       "INSERT INTO player_identities (player_id, provider, subject, created_at) VALUES (?, ?, ?, ?)",
@@ -282,39 +269,12 @@ describe("sqliteSchema", () => {
       ["holding-1", "player-1", "currency", "paid", 100],
     );
     db.run(
-      "INSERT INTO asset_transactions (id, player_id, kind, ref_id, created_at, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
-      ["asset-tx-1", "player-1", "gift.redeem", "code-1", "2026-06-07T10:05:00.000Z", JSON.stringify({ source: "test" })],
-    );
-    db.run(
-      "INSERT INTO asset_ledger_entries (id, player_id, transaction_id, asset_type, asset_code, delta, reason, ref_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ["ledger-1", "player-1", "asset-tx-1", "currency", "paid", 100, "gift.redeem", "code-1", "2026-06-07T10:05:00.000Z"],
-    );
-    db.run(
       "INSERT INTO redeem_codes (id, code, present_id, max_use_count) VALUES (?, ?, ?, ?)",
       ["code-1", "PRISM-2026", "present-1", 1],
     );
     db.run(
-      "INSERT INTO redeem_records (id, player_id, code_id, present_id, redeemed_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO present_claims (id, player_id, code_id, present_id, claimed_at) VALUES (?, ?, ?, ?, ?)",
       ["redeem-1", "player-1", "code-1", "present-1", "2026-06-07T10:06:00.000Z"],
-    );
-    db.run(
-      "INSERT INTO device_commands (id, type, device_id, target_kind, executor_kind, player_id, status, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      ["command-1", "coin", "machine-1", "game_machine", "machine_ws", "player-1", "pending", "2026-06-07T10:07:00.000Z"],
-    );
-    db.run(
-      "INSERT INTO device_states (device_id, type, target_kind, executor_kind, label, status, state, metadata_json, reported_at, reported_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "machine-1",
-        "power.on",
-        "facility",
-        "home_assistant",
-        "Cabinet 1",
-        "online",
-        "on",
-        JSON.stringify({ voltage: 220 }),
-        "2026-06-07T10:07:30.000Z",
-        "agent-1",
-      ],
     );
     db.run(
       "INSERT INTO settlements (id, session_id, subtotal, total, status, settled_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -356,43 +316,6 @@ describe("sqliteSchema", () => {
         }),
         "2026-06-07T10:00:00.000Z",
         "2026-06-07T10:00:00.000Z",
-      ],
-    );
-    db.run(
-      "INSERT INTO business_items (id, kind, name, status, price, asset_type, asset_code, active_at, expires_at, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "business-item-1",
-        "event.entry",
-        "Weekend event",
-        "active",
-        1200,
-        "ticket",
-        "weekend",
-        "2026-06-08T01:00:00.000Z",
-        "2026-06-09T01:00:00.000Z",
-        JSON.stringify({ capacity: 24 }),
-        "2026-06-07T10:00:00.000Z",
-        "2026-06-07T10:00:00.000Z",
-      ],
-    );
-    db.run(
-      "INSERT INTO business_item_orders (id, business_item_id, business_item_kind, business_item_name, player_id, session_id, status, price, asset_type, asset_code, metadata_json, created_at, updated_at, fulfilled_at, cancelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        "business-order-1",
-        "business-item-1",
-        "event.entry",
-        "Weekend event",
-        "player-1",
-        "session-1",
-        "paid",
-        1200,
-        "ticket",
-        "weekend",
-        JSON.stringify({ note: "test" }),
-        "2026-06-07T10:09:00.000Z",
-        "2026-06-07T10:09:00.000Z",
-        null,
-        null,
       ],
     );
     db.run(
@@ -439,22 +362,16 @@ describe("sqliteSchema", () => {
       ["store.profile", JSON.stringify({ name: "PRiSM Test", timeZone: "Asia/Tokyo" }), "2026-06-07T10:00:00.000Z"],
     );
 
-    expect(db.query("SELECT COUNT(*) AS count FROM asset_ledger_entries").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM staff_users WHERE role = 'owner'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM admin_sessions").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM api_tokens WHERE role = 'integration'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM app_settings WHERE key = 'store.profile'").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM asset_transactions").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM player_identities WHERE provider = 'qq'").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM device_commands").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM device_states WHERE status = 'online'").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM settlements").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM settlement_charge_items").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM settlement_adjustments").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM pricing_history_entries").get()).toEqual({ count: 1 });
     expect(db.query("SELECT COUNT(*) AS count FROM pricing_configs WHERE enabled = 1").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM business_items WHERE status = 'active'").get()).toEqual({ count: 1 });
-    expect(db.query("SELECT COUNT(*) AS count FROM business_item_orders WHERE status = 'paid'").get()).toEqual({ count: 1 });
   });
 });
 
@@ -470,7 +387,7 @@ for (const upgrade of ["d1", "sqlite"] as const) {
       db.run("PRAGMA foreign_keys=ON");
       for (const sql of sqliteSchema) db.run(sql);
       db.exec(readFileSync(resolve(import.meta.dir, "../../../migrations/0029_cashier.sql"), "utf8"));
-      db.run("INSERT INTO players(id,display_name,status,created_at) VALUES ('cashier','前台玩家','active','2026-01-01'),('balance','账号玩家','active','2026-01-01')");
+      db.run("INSERT INTO players(id,status,created_at) VALUES ('cashier','active','2026-01-01'),('balance','active','2026-01-01')");
       db.run("INSERT INTO cashier_profiles(player_id,card_kind,card_uid,created_at) VALUES ('cashier','type-a','AABBCCDD','2026-01-01')");
       db.run("INSERT INTO asset_definitions(type,code,name) VALUES ('currency','paid','余额')");
       db.run("INSERT INTO asset_holdings(id,player_id,asset_type,asset_code,quantity) VALUES ('paid','balance','currency','paid',12345)");

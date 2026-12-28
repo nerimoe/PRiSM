@@ -22,7 +22,7 @@ async function fixture(options: { climate?: boolean; legacy?: boolean } = {}) {
   sqlite.run(`CREATE TABLE app_settings(shop_id TEXT, key TEXT, value_json TEXT, updated_at TEXT, PRIMARY KEY(shop_id, key))`);
   // What the idle timers read when the hub takes stock: open bills and taken seats.
   sqlite.run(`CREATE TABLE sessions(shop_id TEXT, id TEXT, player_id TEXT, status TEXT)`);
-  sqlite.run(`CREATE TABLE mahjong_seats(shop_id TEXT, player_id TEXT, machine_id TEXT, session_id TEXT, entry_session_id TEXT, joined_at TEXT)`);
+  sqlite.run(`CREATE TABLE table_seats(shop_id TEXT, player_id TEXT, machine_id TEXT, session_id TEXT, entry_session_id TEXT, joined_at TEXT)`);
   for (const statement of deviceEventSchema) sqlite.run(statement);
   const db = createD1DatabaseFromSqlite(sqlite);
   const made = {
@@ -93,7 +93,7 @@ async function fixture(options: { climate?: boolean; legacy?: boolean } = {}) {
     "SELECT device_id, value_json, changed_at FROM device_state WHERE key='power' ORDER BY device_id",
   );
   const changes = (capability: string) => rows<{ name: string; payload_json: string }>(
-    `SELECT name, payload_json FROM device_events WHERE kind='change' AND capability='${capability}' ORDER BY occurred_at, id`,
+    `SELECT name, payload_json FROM shop_events WHERE kind='change' AND capability='${capability}' ORDER BY occurred_at, id`,
   );
   const watched = () => rows<{ connection_id: string }>("SELECT connection_id FROM ha_event_connections").map((row) => row.connection_id);
   const facts = async (deviceId: string) => readLiveState(db, SHOP, (await loadResource(db, SHOP, deviceId))!);
@@ -625,6 +625,27 @@ describe("ShopHub watchers", () => {
     expect(watched()).toEqual([connectionId]);
   });
 
+  it("goes live once the IO beats, when its very first snapshot is what showed the machine was off", async () => {
+    // The platform last saw the machine on. A new assignment's first, full snapshot says it is
+    // off: that report cannot vouch for the IO, so the watcher is held. It still delivered the
+    // connection and its full state, so the next heartbeat must be enough: asking the IO for a
+    // snapshot it has already sent would wait for ever.
+    const { hub, state, watched, connectionId } = await fixture();
+    await hub.relayOnline(SHOP, "m1", "chan-a");
+    await hub.haReport(SHOP, "m1", states(1, connectionId, [["switch.a", "on", NOON], ["switch.b", "on", NOON]]));
+    await hub.relayOnline(SHOP, "m1", "chan-a", { session: "restarted", restart: true });
+    const term = (state.get("watchers") as Record<string, { term: number }>).m1!.term;
+    expect(term).toBeGreaterThan(1);
+    await hub.haReport(SHOP, "m1", states(term, connectionId, [["switch.a", "off", "2026-10-21T10:00:00.000Z"], ["switch.b", "on", NOON]]));
+    // Held: not announced on the say-so of the report that revealed the power-off.
+    expect(watched()).toEqual([]);
+    expect((state.get("watchers") as Record<string, { held?: number }>).m1!.held).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await hub.haReport(SHOP, "m1", status(term, connectionId, true));
+    expect((state.get("watchers") as Record<string, { held?: number }>).m1!.held).toBeUndefined();
+    expect(watched()).toEqual([connectionId]);
+  });
+
   it("counts one power-off once, however many times it is reported", async () => {
     // The platform's own command and Home Assistant's report of the state change
     // are the same power-off arriving twice; it must not become two observations
@@ -860,9 +881,11 @@ describe("ShopHub device pages", () => {
   class PageSocket {
     /** Everything sent to it, in order. */
     readonly all: any[] = [];
-    /** What it was sent about devices. The board's watcher list is asserted on its own, in `watchers`. */
-    get sent() { return this.all.filter((frame) => frame.type !== "watchers"); }
+    /** What it was sent about devices. The board's watcher list and its word to read again are asserted on their own. */
+    get sent() { return this.all.filter((frame) => frame.type !== "watchers" && frame.type !== "changed"); }
     get watchers() { return this.all.filter((frame) => frame.type === "watchers"); }
+    /** What a board was told to read again, in order. */
+    get changed(): string[] { return this.all.filter((frame) => frame.type === "changed").map((frame) => frame.what); }
     attachment: unknown = null;
     tags: string[] = [];
     send(data: string) { this.all.push(JSON.parse(data)); }
@@ -1142,6 +1165,43 @@ describe("ShopHub device pages", () => {
     await hub.haReport(SHOP, "a", states(1, connectionId, [["switch.a", "on", NOON, NOON]]));
     await hub.haReport(SHOP, "a", states(1, connectionId, [["switch.a", "off", "2026-10-21T09:30:00.000Z", "2026-10-21T09:30:00.000Z"]], false));
     expect(board.sent.filter((frame) => frame.type === "state")).toEqual([{ type: "state", power: "off", deviceId: "m1" }]);
+  });
+
+  it("tells a board to read again what it lists, and computes none of it", async () => {
+    const { hub, sockets } = await fixture();
+    await openBoard(hub);
+    await open(hub, "m1");
+    const [board, pageSocket] = sockets as PageSocket[];
+    const before = pageSocket!.all.length;
+    // A node connected or fell silent: only boards list nodes.
+    await hub.boardsChanged("nodes");
+    expect(board!.changed).toEqual(["nodes"]);
+    expect(pageSocket!.all).toHaveLength(before);
+    // What a resource or the shop shows is on the boards as well as on its pages.
+    await hub.pagesChanged({ device: "m1" }, "link");
+    await hub.pagesChanged({ shop: true }, "shop");
+    expect(board!.changed).toEqual(["nodes", "link", "shop"]);
+    // A player's bill is on no board.
+    await hub.pagesChanged({ player: "p1" }, "billing");
+    expect(board!.changed).toEqual(["nodes", "link", "shop"]);
+    // What moves an idle timer moves who is on a resource and when it switches off.
+    await hub.idleEvents(SHOP, [{ kind: "sessions" }]);
+    expect(board!.changed).toEqual(["nodes", "link", "shop", "occupancy"]);
+    // Nothing a board is told to read again carries a value: at most which resource it is about.
+    const changed = board!.all.filter((frame) => frame.type === "changed");
+    expect(changed).toEqual([
+      { type: "changed", what: "nodes" },
+      { type: "changed", what: "link", deviceId: "m1" },
+      { type: "changed", what: "shop" },
+      { type: "changed", what: "occupancy" },
+    ]);
+    // A node's change names the resource the node belongs to, when it has one.
+    await hub.boardsChanged("nodes", "m1");
+    await hub.boardsChanged("tasks", "m1");
+    expect(board!.all.filter((frame) => frame.type === "changed").slice(4)).toEqual([
+      { type: "changed", what: "nodes", deviceId: "m1" },
+      { type: "changed", what: "tasks", deviceId: "m1" },
+    ]);
   });
 
   it("keeps boards, device pages and bots apart", async () => {

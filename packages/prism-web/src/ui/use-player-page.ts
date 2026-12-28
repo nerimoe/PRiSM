@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Page } from "@prism/page-protocol";
 import { api, ApiError } from "../api";
 import { useI18n } from "../i18n";
 import { useAuth } from "./AuthContext";
 import { operationLocation } from "./BillingPages";
 import { pageReport } from "./page-report";
 import {
-  ACTION_RETRY, FRESH_READ_MS, openPageChannel, pageChannelUrl, READ_RETRY, RECHECK_MS, StillRunning, withRetries,
-  type ActionAnswer, type Page,
+  actionRetry, FRESH_READ_MS, openPageChannel, operationKey, pageChannelUrl, pendingOperations, READ_RETRY, RECHECK_MS, StillRunning, withRetries,
+  type ActionAnswer,
 } from "./player-page";
 
 /**
@@ -14,8 +15,8 @@ import {
  * opens, when told it changed, on coming back to the foreground, and every minute
  * while visible in case a push was lost. An action answers with the page too.
  */
-export function usePlayerPage(ticket: string, onExpired: () => void) {
-  const { user, setActiveShop, setBillingActive } = useAuth();
+export function usePlayerPage(ticket: string, onExpired: (notice?: import("../api").Notice) => void) {
+  const { user, setActiveShop, setBillingActive, setAccountMenu } = useAuth();
   const { locale } = useI18n();
   const [page, setPage] = useState<Page | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -25,7 +26,7 @@ export function usePlayerPage(ticket: string, onExpired: () => void) {
   const [cardAsks, setCardAsks] = useState(0);
   const live = useRef({ reading: false, again: false, stopped: false, answers: 0, readAt: 0, opened: false, timer: undefined as ReturnType<typeof setTimeout> | undefined });
   /** Operation ids of what got no answer, so pressing again cannot do it twice. */
-  const unanswered = useRef(new Map<string, string>());
+  const unanswered = useMemo(() => pendingOperations(`ticket:${ticket}`), [ticket]);
 
   const read = useCallback(async (): Promise<void> => {
     const state = live.current;
@@ -55,10 +56,10 @@ export function usePlayerPage(ticket: string, onExpired: () => void) {
     } catch (caught) {
       if (state.stopped) return;
       setSlow(false);
-      if (caught instanceof ApiError && caught.sessionExpired) return onExpired();
+      if (caught instanceof ApiError && caught.sessionExpired) return onExpired(caught.notice ?? undefined);
       if (!state.opened) {
         pageReport.openFailed();
-        setFailure(caught instanceof TypeError ? "网络连接失败，请检查网络后重试" : "这台机台暂时不可用，请稍后重试");
+        setFailure(caught instanceof ApiError && caught.notice ? caught.notice.body : caught instanceof TypeError ? "网络连接失败，请检查网络后重试" : "这台机台暂时不可用，请稍后重试");
       }
       // A page already showing stays as it is; the next read tries again.
     } finally {
@@ -80,33 +81,34 @@ export function usePlayerPage(ticket: string, onExpired: () => void) {
   /** Does what the page offered and shows the page it answers with. Throws only what the page cannot answer. */
   const act = useCallback(async (action: string, payload: Record<string, unknown> | undefined, needsLocation: boolean): Promise<ActionAnswer> => {
     const location = await operationLocation(needsLocation);
-    const key = `${action}:${JSON.stringify(payload ?? null)}`;
-    const operationId = unanswered.current.get(key) ?? crypto.randomUUID();
-    unanswered.current.set(key, operationId);
+    const key = operationKey(action, payload);
+    const operationId = unanswered.take(key);
     try {
       const answer = await withRetries(
         async (signal) => {
           const result = await api<ActionAnswer>("/api/v1/devices/session/action", {
             method: "POST", signal, body: JSON.stringify({ ticket, operationId, action, payload, location }),
           });
-          if (result.notices.some((notice) => notice.code === "OPERATION_PENDING")) throw new StillRunning();
+          const pending = result.notices.find((notice) => notice.code === "OPERATION_PENDING");
+          if (pending) throw new StillRunning(pending);
           return result;
         },
-        { ...ACTION_RETRY, onRetry: () => setSlow(true) },
+        { ...actionRetry(payload), onRetry: () => setSlow(true) },
       );
-      unanswered.current.delete(key);
+      unanswered.settle(key);
       live.current.answers += 1;
       live.current.readAt = Date.now();
       setPage(answer.page);
       return answer;
     } catch (caught) {
-      if (caught instanceof ApiError) unanswered.current.delete(key);
-      if (caught instanceof ApiError && caught.sessionExpired) onExpired();
+      unanswered.settleOnError(key, caught);
+      if (caught instanceof TypeError) throw new ApiError("网络连接失败", 0, "DEVICE_RESULT_UNKNOWN");
+      if (caught instanceof ApiError && caught.sessionExpired) onExpired(caught.notice ?? undefined);
       throw caught;
     } finally {
       setSlow(false);
     }
-  }, [ticket, onExpired]);
+  }, [ticket, onExpired, unanswered]);
 
   useEffect(() => {
     const state = live.current;
@@ -119,19 +121,30 @@ export function usePlayerPage(ticket: string, onExpired: () => void) {
     };
   }, [read, locale]);
 
+  // The account sheet asks the page under it to read again (e.g. after a redeem or a lost binding).
+  useEffect(() => {
+    const again = () => void read();
+    window.addEventListener("prism:shop-refresh", again);
+    return () => window.removeEventListener("prism:shop-refresh", again);
+  }, [read]);
+
   // Signing in happens on this page, and changes everything on it.
   const askedToSignIn = !!page?.blocks.some((block) => block.kind === "signin");
   useEffect(() => {
     if (user && askedToSignIn) void read();
   }, [user, askedToSignIn, read]);
 
+  useEffect(() => () => setActiveShop(""), [setActiveShop]);
+
   const shopCode = page?.shopCode;
   const billingActive = page?.billingActive;
+  const accountMenu = page?.accountMenu ?? null;
   useEffect(() => {
     if (!shopCode) return;
     setActiveShop(shopCode);
     setBillingActive(shopCode, !!billingActive);
-  }, [shopCode, billingActive, setActiveShop, setBillingActive]);
+    setAccountMenu(shopCode, accountMenu);
+  }, [shopCode, billingActive, accountMenu, setActiveShop, setBillingActive, setAccountMenu]);
 
   // Pushes need an account, so a stranger's page gets none until signed in.
   const connect = !!page && !askedToSignIn && typeof WebSocket !== "undefined";

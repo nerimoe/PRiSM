@@ -1,4 +1,5 @@
 import app from "./app.js";
+import { applyAllDuePricingChanges } from "./pricing-changes.js";
 import {
   deploymentControl,
   isDeploymentMaintenance,
@@ -6,7 +7,7 @@ import {
 } from "./deployment-gate.js";
 import { dispatchToRelay, relayGateway } from "./gateway/machine-relay-gateway.js";
 import { purgeExpiredPlatformState } from "./tasks/cron-handlers.js";
-import { isAssetEligiblePath } from "./routes/web-assets.js";
+import { fetchWebAsset, isAssetEligiblePath } from "./routes/web-assets.js";
 import type { Env } from "./bindings.js";
 import { logger, requestLine } from "./log.js";
 
@@ -40,7 +41,7 @@ async function handle(
     ["GET", "HEAD"].includes(request.method) &&
     isAssetEligiblePath(path)
   ) {
-    const asset = await env.ASSETS.fetch(request);
+    const asset = await fetchWebAsset(env.ASSETS, request);
     assetResponses.add(asset);
     return asset;
   }
@@ -84,6 +85,9 @@ export const worker = {
   ): Promise<void> {
     if (await isDeploymentMaintenance(env)) return;
     await purgeExpiredPlatformState(env);
+    // Scheduled price changes apply before anyone enters anyway; the sweep
+    // puts them in place for shops nobody visits around the moment.
+    await applyAllDuePricingChanges(env);
   },
 
   /** Every request the Worker answers itself gets one line (`log.ts`); Cloudflare's own per-call records are off. */
