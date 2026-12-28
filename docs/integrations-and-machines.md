@@ -520,6 +520,8 @@ IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报�
 
 ### 店铺 Hub：谁替店里盯着 Home Assistant，以及设备状态的两种模式
 
+> 平台自己拨出去的连接（米家推送，以及以后不依赖店内监听者的 Home Assistant 监听）由单独部署的平台网关持有，见 [gateway.md](gateway.md)。网关已经写好，但还没有接进这里描述的监听者机制，下面说的仍是现在的行为。
+
 每家店有一个 `ShopHub` Durable Object（binding `SHOP_HUB`，迁移 tag `shop-hub-v1`，名字是店铺 ID），它从店里**在线的独立 IoT 硬件节点、Bot 和直连 HINATA IO 中按优先级（IoT 节点 > Bot > 稳定 IO > 普通 IO）挑最多两个**（默认两个，平台管理员可按店铺调整，见下），让它们用只读令牌订阅 Home Assistant（`subscribe_entities`），把状态变化经已有的连接报回来。HA 不必暴露到公网（监听者在局域网里也行），节点连进来的 WebSocket 照常可以休眠。Bot 的 WebSocket、玩家资源页和商户看板的 WebSocket 都进这个对象；只有边缘节点直连走每节点一个的 `MachineRelay`。
 
 #### 两种模式（按 Home Assistant 连接）
