@@ -1830,6 +1830,36 @@ async function resolveStaffTargetByPrismId(
   };
 }
 
+/**
+ * Whether a player has a visit a checkout would settle: one still running, or one ended and not paid.
+ * `undefined` when it could not be read; a card then offers neither checkout nor entry.
+ */
+export async function playerInShop(
+  db: BotCommandContext["env"]["DB"],
+  shopId: string,
+  playerId: string,
+): Promise<boolean | undefined> {
+  try {
+    const row = await db
+      .prepare("SELECT 1 FROM sessions WHERE shop_id = ? AND player_id = ? AND (status = 'active' OR payment_status = 'unpaid') LIMIT 1")
+      .bind(shopId, playerId)
+      .first();
+    return Boolean(row);
+  } catch (error) {
+    log.warn("could not read whether a player is in the shop", { event: "bot_player_in_shop_failed", shopId, playerId, error });
+    return undefined;
+  }
+}
+
+/** A staff card offers checkout or entry only when it knows where the player is; a reply that left that unsaid has it looked up. */
+async function withInShop(db: BotCommandContext["env"]["DB"], shopId: string, says: Say[]): Promise<Say[]> {
+  return Promise.all(says.map(async (say) => {
+    if (!say.staffPlayer || say.staffPlayer.inShop !== undefined) return say;
+    const inShop = await playerInShop(db, shopId, say.staffPlayer.playerId);
+    return inShop === undefined ? say : { ...say, staffPlayer: { ...say.staffPlayer, inShop } };
+  }));
+}
+
 /** Resolve the `StaffPlayerRef` for a target `ChatIdentity` (used to attach deep-link metadata for staff). */
 async function resolveStaffPlayerRef(
   db: BotCommandContext["env"]["DB"],
@@ -2050,7 +2080,7 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
         says[says.length - 1] = { ...says[says.length - 1]!, staffPlayer: targetRef };
       }
     }
-    return { says, outcome: { status: "answered" } };
+    return { says: await withInShop(input.env.DB, input.shop.id, says), outcome: { status: "answered" } };
   } catch (error) {
     const refusal = await refusalOf(error);
     if (!refusal || refusal.status >= 500) {
@@ -2084,8 +2114,12 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
     } else if (refusal.code.startsWith("LOCATION_")) {
       if (webUrl) errorActions.push({ id: "err_checkin", label: "前往网页校验", url: webUrl, style: "primary" });
     }
+    // Staff refused while acting for a player still need that player's card: what was refused is often what they do next by hand.
+    const refusedFor = staff && ctx.onBehalf
+      ? resolvedTargetPlayer ?? await resolveStaffPlayerRef(input.env.DB, input.shop.id, who).catch(() => null)
+      : null;
     return {
-      says: answer(
+      says: await withInShop(input.env.DB, input.shop.id, answer(
         ctx,
         "error",
         errorReply(input.name, effectiveArgs, refusal, checkInUrl),
@@ -2093,8 +2127,9 @@ export async function judgeBotCommand(input: BotCommandInput): Promise<{ says: S
         {
           markdown: errorMarkdown(input.name, effectiveArgs, refusal, checkInUrl, { shopName: input.shop.name }),
           ...(errorActions.length ? { actions: errorActions } : {}),
+          ...(refusedFor ? { staffPlayer: refusedFor } : {}),
         },
-      ),
+      )),
       outcome: refusal.status >= 500 ? { status: "failed", code: refusal.code } : { status: "refused", code: refusal.code },
     };
   } finally {

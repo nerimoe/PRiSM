@@ -537,14 +537,10 @@ export function buildQqStaffPlayerRows(
     groups.filter((buttons) => buttons.length > 0).map((buttons) => ({ buttons }));
 
   if (options.mode === "broadcast") {
-    const handle =
-      player.inShop === true
-        ? [logoutBtn, freeCheckoutBtn]
-        : player.inShop === false
-          ? [loginBtn, historyBtn]
-          : options.announcementKey === "checkout.refused"
-            ? [freeCheckoutBtn, historyBtn]
-            : [];
+    // A refused checkout is by a player still in the shop, even when that could not be read. Checking out
+    // again is offered beside the waiver: they often pay staff directly and leave before it is settled.
+    const inShop = player.inShop ?? (options.announcementKey === "checkout.refused" ? true : undefined);
+    const handle = inShop === true ? [logoutBtn, freeCheckoutBtn] : inShop === false ? [loginBtn, historyBtn] : [];
     return toRows([[overviewBtn("玩家概览"), ...webBtns], handle]);
   }
 
