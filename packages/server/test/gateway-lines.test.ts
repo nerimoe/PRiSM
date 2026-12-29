@@ -62,9 +62,9 @@ describe("reading what the gateway hands back", () => {
       { type: "frame", at: 8, frame: publish("somewhere/else", { a: 1 }) },
     ]));
     expect(reading.changes).toEqual([
-      { kind: "property", did: "11", siid: 2, piid: 1, value: false },
-      { kind: "state", did: "11", state: "offline" },
-      { kind: "property", did: "12", siid: 2, piid: 1, value: 3 },
+      { at: 3, kind: "property", did: "11", siid: 2, piid: 1, value: false },
+      { at: 4, kind: "state", did: "11", state: "offline" },
+      { at: 5, kind: "property", did: "12", siid: 2, piid: 1, value: 3 },
     ]);
     expect(reading).toMatchObject({ readAll: true, down: false, tokenRefused: false, subscriptionsRefused: 0 });
     expect(reading.replies.map(hex)).toEqual([hex(pubackPacket(5)), hex(pubrecPacket(6)), hex(pubcompPacket(6))]);
@@ -164,7 +164,7 @@ describe("through the gateway's keeper", () => {
     await until(() => deliveries.some((delivery) => readMijiaDelivery(delivery).changes.length > 0));
 
     const readings = deliveries.map(readMijiaDelivery);
-    expect(readings.flatMap((reading) => reading.changes)).toEqual([{ kind: "property", did: "12", siid: 2, piid: 1, value: true }]);
+    expect(readings.flatMap((reading) => reading.changes)).toEqual([{ at: expect.any(Number), kind: "property", did: "12", siid: 2, piid: 1, value: true }]);
     expect(readings.some((reading) => reading.readAll)).toBe(true);
     expect(readings.reduce((sum, reading) => sum + reading.subscriptionsRefused, 0)).toBe(0);
     expect(deliveries.every((delivery) => delivery.tag === "shop-1/account-1")).toBe(true);

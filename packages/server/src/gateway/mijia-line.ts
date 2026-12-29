@@ -54,7 +54,9 @@ export function mijiaRecipe(input: {
   };
 }
 
-export type MijiaChange =
+/** `at` is when the gateway heard it, in ms. */
+export type MijiaChange = { at: number } & MijiaSaid;
+type MijiaSaid =
   | { kind: "property"; did: string; siid: number; piid: number; value: unknown }
   /** As the broker says it; `online` and `offline` are the values Xiaomi's integration reads. */
   | { kind: "state"; did: string; state: string };
@@ -63,6 +65,8 @@ export type MijiaReading = {
   changes: MijiaChange[];
   /** The connection is newly up, or frames were left out: what was pushed meanwhile is unknown, so read every property once. */
   readAll: boolean;
+  /** When the first of the events was heard, in ms; null for a delivery without any. */
+  since: number | null;
   /** The connection ended or could not be made; the gateway is trying again. */
   down: boolean;
   /** The broker refused the token: get a new one and open the connection again. */
@@ -76,7 +80,7 @@ export type MijiaReading = {
 const utf8 = new TextDecoder();
 
 export function readMijiaDelivery(delivery: Delivery): MijiaReading {
-  const reading: MijiaReading = { changes: [], readAll: delivery.dropped > 0, down: false, tokenRefused: false, subscriptionsRefused: 0, replies: [] };
+  const reading: MijiaReading = { changes: [], readAll: delivery.dropped > 0, since: delivery.events[0]?.at ?? null, down: false, tokenRefused: false, subscriptionsRefused: 0, replies: [] };
   for (const event of delivery.events) {
     if (event.type === "open") {
       reading.readAll = true;
@@ -102,13 +106,13 @@ export function readMijiaDelivery(delivery: Delivery): MijiaReading {
       if (packet.qos === 1) reading.replies.push(pubackPacket(packet.packetId!));
       if (packet.qos === 2) reading.replies.push(pubrecPacket(packet.packetId!));
       const change = readPush(packet.topic, packet.payload);
-      if (change) reading.changes.push(change);
+      if (change) reading.changes.push({ at: event.at, ...change });
     }
   }
   return reading;
 }
 
-function readPush(topic: string, payload: Uint8Array): MijiaChange | null {
+function readPush(topic: string, payload: Uint8Array): MijiaSaid | null {
   const parts = topic.split("/");
   if (parts[0] !== "device" || !parts[1]) return null;
   let message: unknown;

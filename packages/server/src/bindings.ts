@@ -121,6 +121,10 @@ export type Env = {
   LIVE_BILLING?: DurableObjectNamespace<any>;
   MACHINE_RELAY?: DurableObjectNamespace<any>;
   SHOP_HUB?: DurableObjectNamespace<any>;
+  /** The platform gateway's object, kept by its own Worker (docs/gateway.md); absent where it is not deployed. */
+  PLATFORM_GATEWAY?: DurableObjectNamespace<any>;
+  /** Which of the gateway's owners this Worker is, such as `beta`. */
+  PLATFORM_GATEWAY_OWNER?: string;
   EXTRA_ALLOWED_ORIGINS?: string;
   ANDROID_CERT_FINGERPRINTS?: string;
   PRISM_DEPLOY_GUARD?: string;

@@ -334,6 +334,18 @@ Home Assistant 的地址和令牌是**店铺级**的：一个 Home Assistant 一
 - 旧绑定（url、令牌、实体都在能力密钥 `binding` 里）照常工作，在下次读取店铺设备列表时**自动迁到连接上**：按「地址 + 令牌」生成固定的连接 ID，只在能力行未被改动时改写，所以重复执行或并发执行结果相同；备份正在导出、店铺只读时迁移失败，下次再试。
 - 后台接口（店长、管理员；令牌永不返回）：`GET /api/v1/merchant/ha-connections?shopId=` 列出连接与使用它的能力数；`PATCH /ha-connections/:id?shopId=` 改 `url` / `token`；`DELETE` 仅限无设备使用（否则 `HA_CONNECTION_IN_USE`）；`GET /ha-connections/:id/entities?shopId=` 实时读取 HA 的 `switch`、`input_boolean`、`climate` 实体，供设备编辑器选择。
 
+#### 米家账号
+
+电源和空调也可以直接绑到米家账号上，不经过 Home Assistant。平台以小米官方 Home Assistant 集成的身份登录，目前只支持中国大陆区账号。
+
+- **存储**：每个账号是 `app_settings` 的一行 `devices.mijia_account:<id>`，`id` 以 `mi_` 开头，由小米账号的 openId 算出，所以同一个账号重新登录后设备绑定不变。令牌用平台密钥加密。能力配置里仍是 `connectionId` 和 `entityId`：开关是 `<did>/<siid>/<piid>`（排插每一路一个），空调是 `<did>`，另有 `mijia` 记下它的开关、模式、温度、风速、室温各在哪个属性。这份对应在绑定时从 miot-spec.org 查一次，之后不再查。
+- **登录**：小米只允许跳回 `http://homeassistant.local:8123`，那里没有东西，所以要店家把地址栏的网址贴回来。`POST /api/v1/merchant/mijia-accounts/sign-in?shopId=` 返回 `{ url, ticket }`，`ticket` 是加密的、30 分钟有效、只能由同一个人在同一家店用；`POST /mijia-accounts?shopId=` 收 `{ ticket, address }`。贴成了授权页自己的网址返回 `MIJIA_NOT_CONFIRMED`，来自另一次登录返回 `MIJIA_OTHER_SIGN_IN`。
+- **其它接口**：`GET /mijia-accounts` 列出账号；`GET /mijia-accounts/:id/devices` 列出能绑的开关和空调；`DELETE` 仅限没有设备使用（否则 `MIJIA_ACCOUNT_IN_USE`）。令牌永不返回。
+- **续期**：令牌有效 3 天，剩不到 36 小时时由每小时的定时任务续。每次续期两个令牌都会换新，所以只有店铺 Hub 续，一次一个；别处发现令牌失效时请 Hub 续（`mijiaRenew`）。小米不肯再续而令牌也用不了时，账号标为 `signInNeeded`，编辑器提示重新登录。
+- **实时状态**：Hub 为每个有设备在用的账号让网关保持一条连接，只订阅用到的属性和设备上下线。连接打开后读一次全量，存好才算实时，之后推送直接写 `device_state`，与监听者的上报走同一段代码：播报、闲置计时、玩家页和看板的推送都一样，来源记为 `mijia`。连接断开就退出实时；读全量失败每分钟重试。
+- **兜底**：每小时的定时任务问网关一次它保持着哪些连接，没打开的重新打开并先退出实时，属于已删除店铺的关掉。网关整个停掉而没有通知时，最多要等到这时才发现。
+- **备份**：账号随店铺备份导出，但不带令牌，恢复后要重新登录：两家店用同一份令牌会互相把对方续掉。
+
 #### 只读账号（实时状态用）
 
 店里负责盯 Home Assistant 的游戏机拿到的令牌**不能开关任何东西**。Home Assistant 没有按实体的权限，但内置用户组 `system-read-only` 只能读、不能控制（调用实体服务时检查控制权限，没有就拒绝）。
@@ -520,7 +532,7 @@ IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报�
 
 ### 店铺 Hub：谁替店里盯着 Home Assistant，以及设备状态的两种模式
 
-> 平台自己拨出去的连接（米家推送，以及以后不依赖店内监听者的 Home Assistant 监听）由单独部署的平台网关持有，见 [gateway.md](gateway.md)。网关已经写好，但还没有接进这里描述的监听者机制，下面说的仍是现在的行为。
+> 米家账号不用监听者：它的连接由平台网关持有，见 [米家账号](#米家账号)。这一节说的监听者只管 Home Assistant。
 
 每家店有一个 `ShopHub` Durable Object（binding `SHOP_HUB`，迁移 tag `shop-hub-v1`，名字是店铺 ID），它从店里**在线的独立 IoT 硬件节点、Bot 和直连 HINATA IO 中按优先级（IoT 节点 > Bot > 稳定 IO > 普通 IO）挑最多两个**（默认两个，平台管理员可按店铺调整，见下），让它们用只读令牌订阅 Home Assistant（`subscribe_entities`），把状态变化经已有的连接报回来。HA 不必暴露到公网（监听者在局域网里也行），节点连进来的 WebSocket 照常可以休眠。Bot 的 WebSocket、玩家资源页和商户看板的 WebSocket 都进这个对象；只有边缘节点直连走每节点一个的 `MachineRelay`。
 

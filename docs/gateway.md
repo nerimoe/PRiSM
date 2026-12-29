@@ -2,7 +2,7 @@
 
 平台要主动拨出去、对方才会推送的连接（小米的 MQTT 推送、店铺的 Home Assistant），都由一个常驻的 Durable Object 持有。这个对象叫平台网关，单独部署成一个 Worker（`prism-gateway`），正式和 beta 的 Worker 都绑定到它。
 
-目前只完成了网关本身和 Worker 一侧的协议模块。**还没有任何功能在用它**：米家登录、把收到的变化交给 `ShopHub`、Home Assistant 监听改走网关，都还没做，见文末。
+米家账号的实时状态走它，见 [米家账号](integrations-and-machines.md#米家账号)。**网关还没有部署**，Home Assistant 监听也还没有改走它，见文末。
 
 ## 为什么单独成一个 Worker
 
@@ -76,9 +76,17 @@ bun run --cwd packages/gateway deploy
 - 网关**不随 main 或 stable 自动部署**，要手动执行。每次部署都会让所有连接断开重连一次，挑闭店时段。
 - Cloudflare 默认会让正在运行的对象在发布后最多再跑 300 秒旧代码，之后重置。没有关闭前的回调，所以网关里的状态都是即时写入存储的。
 - 交回目标写在 `packages/gateway/wrangler.jsonc` 的 `services` 里，一个环境一条，名字是 `OWNER_<环境>`，指向该环境 Worker 导出的 `GatewayInbox`。现在只列了 beta；某个环境的 Worker 导出这个入口之后才能加进来。
-- 平台这边还**没有**加 `script_name` 绑定。要等网关先部署，否则平台的部署会因为找不到 `prism-gateway` 而失败。
+- 平台默认**不**带 `script_name` 绑定：绑定指向的 Worker 不存在时，平台自己的部署会失败。构建环境里设了 `PLATFORM_GATEWAY_OWNER`（如 `beta`）才由 `scripts/generate-wrangler-config.ts` 加上 `PLATFORM_GATEWAY` 绑定，并把这个名字写进同名变量。没有绑定时米家设备照样能开关，只是不实时：每次读取都去问小米。
 
 网关被不同版本的 Worker 同时调用，所以契约只能加不能改：先部署能同时接受新旧两种调用的网关，再发 beta，再发正式，旧的等正式也升完再删。类不要改名或删除。
+
+### 第一次部署的顺序
+
+网关要绑定平台的 `GatewayInbox`，平台又要绑定网关，所以分三步：
+
+1. 先发平台（它导出 `GatewayInbox`，还没有网关绑定）。
+2. 再发网关。它的 `services` 里只能列已经导出 `GatewayInbox` 的环境，现在是 beta（`OWNER_BETA`）；加正式时加一条 `OWNER_<名字>`。
+3. 在平台的构建变量里设 `PLATFORM_GATEWAY_OWNER`（与 `OWNER_` 后面的名字相同，小写），重新发平台。已经登录的米家账号在下一次整点检查（每小时 17 分）时连上，保存一次设备会立即连上。
 
 要试网关的新代码而不影响正式，得另外部署一个 Worker 让 beta 临时绑过去：同一个 Worker 里的所有实例跑的是同一份代码，换个实例名字没有用。那个 Worker 醒着的时候同样计时长，用完要关。
 
@@ -114,7 +122,5 @@ bun run --cwd packages/gateway deploy
 
 ## 还没做的
 
-1. 平台 Worker 导出 `GatewayInbox`，按 `tag` 把交回的批次分给米家或 Home Assistant 的处理逻辑。
-2. 米家：OAuth 登录、令牌存储与续期、设备与资源能力的对应、读全量、和现有状态比对后上报 `ShopHub`。
-3. Home Assistant：把网关当作一个监听者接进 `ShopHub` 现有的任期和租约。
-4. Bun 自部署：`Keeper` 和 `dial-standard.ts` 已经能在 Bun 上跑，但还没有接进对象宿主。
+1. Home Assistant 改走网关。平台控制 HA 时本来就要从外网访问它，所以网关能连到的范围与控制相同，不需要店内的监听者。换过去以后，监听者的挑选、租约、任期、名额、让位和去重，以及「非实时时现场去问」这条读取路径，都可以删掉。
+2. Bun 自部署：`Keeper` 和 `dial-standard.ts` 已经能在 Bun 上跑，但还没有接进对象宿主，所以自部署时米家设备是非实时的。

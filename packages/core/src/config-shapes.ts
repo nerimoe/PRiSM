@@ -14,7 +14,7 @@ const omit = { log: "omit" } as const;
 const asset = { assetType: show, assetCode: show, quantity: show } as const;
 const button = { id: show, name: show, mode: show, key: show, nodeId: show, pin: show, pulseMs: show, activeLow: show } as const;
 const wording = { id: show, name: show, to: show, templates: show, buttons: show, ignorePrivacyMode: show } as const;
-const haEntity = { connectionId: show, entityId: show } as const;
+const haEntity = { connectionId: show, entityId: show, mijia: omit } as const;
 
 /** The settings of each capability. */
 export const capabilityShapes = {
@@ -251,6 +251,14 @@ export const haConnectionRule = {
   },
 } as const;
 
+/** A Mijia account, kept as a setting of its own for each. */
+export const mijiaAccountRule = {
+  log: "show",
+  fields: {
+    id: omit, name: show, uuid: omit, redirect: omit, accessToken: mask, refreshToken: mask, expiresAt: omit, signInNeeded: show, updatedAt: omit,
+  },
+} as const;
+
 /** Where each resource asks a player to be. */
 export const locationRule = { log: "show", fields: { rssiThreshold: show, resources: show } } as const;
 
@@ -265,6 +273,7 @@ const declared: Partial<Record<ConfigEntity, (key: RowKey) => LooseRule | undefi
   shop_bot: () => ({ log: "show", fields: shopBotShape }),
   shop_setting: (key) => (settingRules as Readonly<Record<string, LooseRule>>)[key?.key ?? ""],
   ha_connection: () => haConnectionRule,
+  mijia_account: () => mijiaAccountRule,
   location_settings: () => locationRule,
 };
 

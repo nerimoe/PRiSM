@@ -1406,6 +1406,8 @@ export const internalEventCatalog: Readonly<Record<string, InternalEventEntry>> 
   "identity_group.created": { label: "添加身份组", logCategory: "shop" },
   "identity_group.updated": { label: "修改身份组", logCategory: "shop" },
   "identity_group.deleted": { label: "删除身份组", logCategory: "shop" },
+  "mijia_account.signed_in": { label: "登录米家账号", logCategory: "shop" },
+  "mijia_account.deleted": { label: "移除米家账号", logCategory: "shop" },
   "ha_connection.deleted": { label: "删除 Home Assistant 连接", logCategory: "shop" },
   "seat.changed": { label: "上下桌", logCategory: "session" },
 };

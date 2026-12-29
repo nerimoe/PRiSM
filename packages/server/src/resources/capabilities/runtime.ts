@@ -24,6 +24,7 @@ import { coinKeyOf, doorConfigOf, hinataConfigOf, hostConfigOf, programLabel, ke
 import { isRecord } from "../../hardware/aimeio-relay.js";
 import { agentNodeId, resolveNodeChannel } from "../nodes.js";
 import { deviceRead, type HubCalls } from "../../durable-objects/shop-hub-client.js";
+import { commandMijia, mijiaTarget } from "./mijia-devices.js";
 import { climateSetting, deviceView, haBinding, readAfterAction, readClimate, readPower, type DeviceView } from "./device-state.js";
 import { createShopTTLockClient, hasTTLockCredentials, mergeDoorSummary } from "./ttlock-service.js";
 
@@ -59,6 +60,8 @@ function keepRunner(runtime: DeviceRuntime): ActionRunner {
 
 function powerRunner(runtime: DeviceRuntime, service: "turn_on" | "turn_off"): ActionRunner {
   return async ({ device }) => {
+    const mijia = mijiaTarget(device, "power");
+    if (mijia) return relayOutcome(await commandMijia(runtime, mijia, service));
     const binding = await haBinding(runtime, device);
     if (!binding) return { outcome: "failed", message: "电源未配置" };
     return relayOutcome(await callHomeAssistantPower({
@@ -78,10 +81,12 @@ function climateRunner(
   data: (payload: Record<string, unknown>) => Record<string, unknown> | null,
 ): ActionRunner {
   return async ({ device, payload }) => {
-    const binding = await haBinding(runtime, device, "climate");
-    if (!binding) return { outcome: "failed", message: "空调未配置" };
     const body = data(payload);
     if (!body) return { outcome: "failed", message: "空调操作缺少参数" };
+    const mijia = mijiaTarget(device, "climate");
+    if (mijia) return relayOutcome(await commandMijia(runtime, mijia, service, body));
+    const binding = await haBinding(runtime, device, "climate");
+    if (!binding) return { outcome: "failed", message: "空调未配置" };
     return relayOutcome(await callHomeAssistantService({
       baseUrl: binding.url,
       accessToken: binding.token,
