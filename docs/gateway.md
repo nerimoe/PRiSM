@@ -101,7 +101,7 @@ bun run --cwd packages/gateway deploy
 - 在 Cloudflare 上：两个 Worker 通过 `script_name` 拿到同一个实例并调通 RPC；Durable Object 能连上 `cn-ha.mqtt.io.mi.com:8883`，用假令牌收到的应答（CONNACK，原因 `0x87`）和从本机连完全一样。
 - 在本地的 Workers 运行时里（`wrangler dev`）：TCP 和 WebSocket 两种连接、跨读取的包重组、被拒后换配方、`$seq` 编号、带字节帧的交回、重启后不靠任何调用只靠 alarm 重连。
 - 用真实的米家账号（中国大陆区），从本机用 `Keeper` 连：只订阅开关属性，0 级订阅全部获准；插座开关一次各推来一条，没有夹带功率读数；连接保持了 15 分钟，其中 14 分钟没有推送。
-- 用同一个账号，从 Cloudflare 的 Durable Object 里用网关的拨号代码连：登录和订阅都获准；每分钟一次 alarm、期间没有任何调用，对象 20 分钟没有被回收，连接没有断。
+- 用同一个账号，从 Cloudflare 的 Durable Object 里用网关的拨号代码连：登录和订阅都获准；每分钟一次 alarm，对象 110 分钟没有被回收（前 20 分钟没有任何调用），连接没有断；108 分钟没有推送之后开关一次插座，两条推送都送到。
 - 令牌续期：访问令牌 3 天有效，续期时访问令牌和续期令牌都会换新，两个都要存；刚续期后旧的访问令牌仍能调接口。
 - 单元测试：`packages/gateway/test/keeper.test.ts` 和 `packages/server/test/gateway-lines.test.ts`，对着本地真实的 TCP 和 WebSocket 服务跑。
 
@@ -109,7 +109,7 @@ bun run --cwd packages/gateway deploy
 
 - 米家设备上下线消息的取值；令牌真正过期时的表现。
 - 真实的 Home Assistant 对这种订阅的应答。
-- 网关在 Cloudflare 上保持连接超过 20 分钟；米家的推送送到 Cloudflare 上的对象。
+- 网关在 Cloudflare 上连续保持连接几天。
 - 一个对象能挂多少条连接。
 
 ## 还没做的
