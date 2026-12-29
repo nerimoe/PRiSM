@@ -6,7 +6,10 @@ import { deviceEventSchema } from "@prism/storage-sql";
 import type { AppBindings, Env } from "../src/bindings.js";
 import { decryptSecret, encryptSecret } from "../src/crypto.js";
 import { ShopHub } from "../src/durable-objects/shop-hub.js";
-import { checkGatewayLines, takeDelivery } from "../src/gateway/gateway-inbox.js";
+import { takeDelivery } from "../src/gateway/gateway-inbox.js";
+import { checkLines, readLineHost, setLineHost } from "../src/gateway/line-host.js";
+import { parseLineHeard } from "../src/gateway/line-wire.js";
+import { readLine } from "../src/gateway/lines.js";
 import { lineId, lineTag } from "../src/gateway/platform-gateway.js";
 import { mijiaClimate, mijiaSwitches, newMijiaSignIn, readPastedAddress } from "../src/hardware/mijia.js";
 import { createD1DatabaseFromSqlite } from "../src/local-server.js";
@@ -99,12 +102,13 @@ beforeEach(() => {
 });
 afterEach(() => restore());
 
-async function fixture(options: { account?: Partial<StoredMijiaAccount>; bound?: boolean } = {}) {
+async function fixture(options: { account?: Partial<StoredMijiaAccount>; bound?: boolean; host?: "clients" | "gateway"; ha?: boolean } = {}) {
   const sqlite = new Database(":memory:");
   sqlite.exec(`
     CREATE TABLE shops(id TEXT PRIMARY KEY, public_id TEXT NOT NULL, name TEXT NOT NULL, latitude REAL NOT NULL DEFAULT 0, longitude REAL NOT NULL DEFAULT 0,
       radius_meters INTEGER NOT NULL DEFAULT 80, hero_data TEXT, hero_hash TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE app_settings(shop_id TEXT,key TEXT,value_json TEXT,updated_at TEXT,PRIMARY KEY(shop_id,key));
+    CREATE TABLE platform_settings(key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE machines(shop_id TEXT NOT NULL,id TEXT NOT NULL,public_id TEXT NOT NULL,name TEXT NOT NULL, hinata_url_encrypted TEXT NOT NULL DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 1,kind TEXT NOT NULL DEFAULT 'machine',aliases_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,resource_group_id TEXT,pricing_config_override_id TEXT,capacity INTEGER NOT NULL DEFAULT 0,occupancy_minutes INTEGER NOT NULL DEFAULT 15,PRIMARY KEY(shop_id,id));
@@ -130,15 +134,24 @@ async function fixture(options: { account?: Partial<StoredMijiaAccount>; bound?:
     bind("m1", "power", { connectionId: "mi_1", entityId: "plug/2/1" });
     bind("m2", "climate", { connectionId: "mi_1", entityId: "ac", mijia: cooler.climate });
   }
+  if (options.ha) {
+    sqlite.run("INSERT INTO app_settings VALUES (?,'devices.ha_connection:ha_1',?,'2026-12-29')", [SHOP, JSON.stringify({
+      id: "ha_1", url: "https://ha.example", internalUrl: "http://ha.local:8123", token: await encryptSecret("control", KEY), readToken: await encryptSecret("reader", KEY), readAccess: "ready", updatedAt: "",
+    })]);
+    bind("m3", "power", { connectionId: "ha_1", entityId: "switch.x" });
+  }
+  sqlite.run("INSERT INTO platform_settings VALUES ('lines.host', ?, '')", [JSON.stringify({ host: options.host ?? "gateway", drained: options.host === "clients" })]);
   const db = createD1DatabaseFromSqlite(sqlite);
   const opened: Array<{ id: string; recipe: Recipe; restart?: boolean }> = [];
   const closed: string[] = [];
   let lines: any[] = [];
+  let calls = 0, broken = false;
+  const called = () => { calls += 1; if (broken) throw new Error("no answer"); };
   const gateway = {
-    async open(id: string, recipe: Recipe, how: { restart?: boolean } = {}) { opened.push({ id, recipe, ...how }); return {}; },
-    async close(id: string) { closed.push(id); return true; },
-    async send() { return true; },
-    async list() { return lines; },
+    async open(id: string, recipe: Recipe, how: { restart?: boolean } = {}) { called(); opened.push({ id, recipe, ...how }); return {}; },
+    async close(id: string) { called(); closed.push(id); return true; },
+    async send() { called(); return true; },
+    async list(owner?: string) { called(); return lines.filter((line) => !owner || !line.owner || line.owner === owner); },
   };
   const env = {
     DB: db, URL_ENCRYPTION_KEY: KEY, SESSION_SECRET: "s", APP_ORIGIN: "https://prism.test",
@@ -188,7 +201,7 @@ async function fixture(options: { account?: Partial<StoredMijiaAccount>; bound?:
   }), env);
   return {
     sqlite, db, env, hub, state, opened, closed, board, save, bind, deliver, set, presence, changes, send, device,
-    setLines: (next: any[]) => { lines = next; }, alarm: () => alarm,
+    setLines: (next: any[]) => { lines = next; }, calls: () => calls, breakGateway: (value: boolean) => { broken = value; }, alarm: () => alarm,
     live: async (id: string) => readLiveState(db, SHOP, await device(id)),
     stored: async () => (await getMijiaAccount(db, SHOP, "mi_1"))!,
   };
@@ -329,17 +342,17 @@ describe("a Mijia account in the shop hub", () => {
     const f = await fixture({ account: { expiresAt: new Date(Date.now() + 3600_000).toISOString() } });
     const line = { id: lineId("beta", SHOP, "mi_1"), tag: lineTag(SHOP, "mi_1"), state: "open" };
     // Nothing told the hub about the account yet: the gateway was deployed after it was signed in to.
-    await checkGatewayLines(f.env);
+    await checkLines(f.env);
     expect(cloud.renewals).toBe(1);
     expect(f.opened.at(-1)).toMatchObject({ restart: true });
     await f.deliver([{ type: "open" }]);
     f.setLines([line, { ...line, id: "beta/gone/mi_9", tag: lineTag("gone", "mi_9") }]);
     const opened = f.opened.length;
-    await checkGatewayLines(f.env);
+    await checkLines(f.env);
     expect(f.opened).toHaveLength(opened);
     expect(f.closed).toEqual(["beta/gone/mi_9"]);
     f.setLines([]);
-    await checkGatewayLines(f.env);
+    await checkLines(f.env);
     expect((await f.live("m1")).watching).toBe(false);
     expect(f.opened.at(-1)).toMatchObject({ id: line.id, restart: true });
     expect(cloud.renewals).toBe(1);
@@ -407,5 +420,206 @@ describe("the shop's Mijia accounts", () => {
   it("leaves a backup without its tokens, to be signed in to again", async () => {
     const saved = withoutMijiaTokens({ ...(await account()) });
     expect(saved).toMatchObject({ id: "mi_1", accessToken: "", refreshToken: "", signInNeeded: true });
+  });
+});
+
+/** The same shop with the clients keeping its lines: a relay that takes whatever it is handed. */
+async function clients(options: Parameters<typeof fixture>[0] = {}) {
+  const f = await fixture({ host: "clients", ...options });
+  const handed: Array<{ channel: string; kind: "lines" | "watch"; body: any }> = [];
+  (f.env as any).MACHINE_RELAY = { getByName: (channel: string) => ({
+    async keepLines(body: unknown) { handed.push({ channel, kind: "lines", body }); return { ok: true }; },
+    async watchHa(body: unknown) { handed.push({ channel, kind: "watch", body }); return { ok: true }; },
+  }) };
+  const online = (id: string, how: Record<string, unknown> = { lines: true }) => f.hub.relayOnline(SHOP, id, `chan-${id}`, { session: `s-${id}`, ...how } as any);
+  const held = (channel: string) => handed.filter((one) => one.channel === `chan-${channel}`).at(-1)?.body;
+  let clock = Date.now();
+  /** As the relay does with `line.heard`. */
+  const hear = async (id: string, line: string, events: Array<Record<string, unknown>>, term = held(id)?.term) => {
+    const heard = readLine(line, { id: line, dropped: 0, events: events.map((event) => ({ at: (clock += 1000), ...event })) } as Delivery);
+    if (heard) await f.hub.lineHeard(SHOP, line, heard, { machineId: id, term });
+  };
+  const entities = (event: Record<string, unknown>) => ({ type: "frame", frame: JSON.stringify({ id: 1, type: "event", event }) });
+  return { ...f, handed, online, held, hear, entities };
+}
+
+describe("lines kept by the clients in a shop", () => {
+  it("gives a Mijia account to one client only, and never touches the gateway", async () => {
+    const f = await clients();
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    await f.online("node:launcher", { lines: true, kind: "launcher", deviceId: "m2" });
+    expect(f.handed.map((one) => [one.channel, one.kind])).toEqual([["chan-m1", "lines"]]);
+    const [line] = f.held("m1").lines;
+    expect(line).toMatchObject({ id: "mi_1", recipe: { transport: { kind: "tcp", host: "cn-ha.mqtt.io.mi.com", framing: "mqtt" } } });
+    expect(atob(line.recipe.opening[0].send.b64.replaceAll("-", "+").replaceAll("_", "/"))).toContain("access-1");
+    expect(line.recipe.owner).toBeUndefined();
+
+    await f.hear("m1", "mi_1", [{ type: "open" }]);
+    expect(await f.live("m1")).toMatchObject({ watching: true, power: "off" });
+    await f.hear("m1", "mi_1", [f.set("plug", 2, 1, true)]);
+    expect((await f.live("m1")).power).toBe("on");
+    expect(f.changes().at(-1)).toMatchObject({ switched: { from: "off", to: "on" } });
+    // Somebody else's word, or word of an assignment that is over, is not taken.
+    await f.hear("node:launcher", "mi_1", [f.set("plug", 2, 1, false)], 1);
+    await f.hear("m1", "mi_1", [f.set("plug", 2, 1, false)], 99);
+    expect((await f.live("m1")).power).toBe("on");
+    expect(f.opened).toEqual([]);
+    expect(f.closed).toEqual([]);
+    expect(f.calls()).toBe(0);
+  });
+
+  it("moves the account to another client when the first leaves", async () => {
+    const f = await clients();
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    await f.hear("m1", "mi_1", [{ type: "open" }]);
+    await f.online("node:launcher", { lines: true, kind: "launcher", deviceId: "m2" });
+    await f.hub.relayOffline(SHOP, "m1", { session: "s-m1" });
+    expect((await f.live("m1")).watching).toBe(false);
+    expect(f.held("node:launcher").lines.map((one: any) => one.id)).toEqual(["mi_1"]);
+    await f.hear("node:launcher", "mi_1", [{ type: "open" }]);
+    expect((await f.live("m1")).watching).toBe(true);
+  });
+
+  it("hands out a new token when the broker refuses the old", async () => {
+    const f = await clients();
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    const before = f.held("m1").term;
+    await f.hear("m1", "mi_1", [{ type: "refused", step: 1, reason: "", frame: new Uint8Array([0x20, 3, 0, 0x87, 0]) }]);
+    expect(f.held("m1").term).toBeGreaterThan(before);
+    expect(atob(f.held("m1").lines[0].recipe.opening[0].send.b64.replaceAll("-", "+").replaceAll("_", "/"))).toContain("access-2");
+  });
+
+  it("gives a client that knows no recipes only the Home Assistant, in the words it knows", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    await f.online("old", {});
+    expect(f.handed.at(-1)).toMatchObject({ channel: "chan-old", kind: "watch", body: { connections: [{ id: "ha_1", token: "reader", entities: ["switch.x"] }] } });
+    await f.online("node:launcher", { lines: true, kind: "launcher", deviceId: "m2" });
+    expect(f.held("node:launcher").lines.map((one: any) => one.id)).toEqual(["ha_1", "mi_1"]);
+    expect(f.held("node:launcher").lines[0].recipe.transport).toEqual({ kind: "websocket", urls: ["ws://ha.local:8123/api/websocket", "wss://ha.example/api/websocket"] });
+  });
+
+  it("adds a client for the account when the shop's slots are taken by ones that cannot", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    await f.online("old-1", {});
+    await f.online("old-2", {});
+    await f.online("new", { lines: true });
+    expect(f.held("new").lines.map((one: any) => one.id)).toContain("mi_1");
+    expect(f.held("old-1")).not.toBeNull();
+  });
+
+  it("follows Home Assistant's states and differences, and leaves out what nobody is shown", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    await f.online("m2");
+    await f.hear("m1", "ha_1", [{ type: "open" }]);
+    expect((await f.live("m3")).watching).toBe(false);
+    await f.hear("m1", "ha_1", [f.entities({ a: { "switch.x": { s: "off", a: { friendly_name: "X" }, lc: 1_800_000_000 } } })]);
+    expect(await f.live("m3")).toMatchObject({ watching: true, power: "off" });
+    expect(readLine("ha_1", { id: "ha_1", dropped: 0, events: [{ at: 1, ...f.entities({ c: { "switch.x": { "+": { a: { current_power: 5 }, lu: 1_800_000_050 } } } }) }] } as Delivery)).toBeNull();
+    const on = f.entities({ c: { "switch.x": { "+": { s: "on", lc: 1_800_000_100 } } } });
+    await f.hear("m1", "ha_1", [on]);
+    expect((await f.live("m3")).power).toBe("on");
+    await f.hear("m1", "ha_1", [f.entities({ c: { "switch.x": { "+": { s: "off", lc: 1_800_000_200 } } } })]);
+    // The second client is slower: the old news it brings changes nothing.
+    await f.hear("m2", "ha_1", [{ type: "open" }]);
+    await f.hear("m2", "ha_1", [f.entities({ a: { "switch.x": { s: "on", a: {}, lc: 1_800_000_100 } } })]);
+    expect((await f.live("m3")).power).toBe("off");
+    expect(f.changes().filter((change) => change.switched)).toHaveLength(2);
+  });
+
+  it("treats a Launcher as going dark with its machine", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    await f.online("node:launcher", { lines: true, kind: "launcher", deviceId: "m3" });
+    await f.online("spare", { lines: true });
+    await f.hub.poweredOff(SHOP, "m3");
+    expect((f.state.get("watchers") as any)["node:launcher"].held).toBeGreaterThan(0);
+  });
+});
+
+describe("changing who keeps the lines", () => {
+  it("empties the gateway before the clients take over, and does not call it again", async () => {
+    const f = await clients({ ha: true, host: "gateway" });
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    expect(f.opened.map((one) => one.id).sort()).toEqual(["beta/shop-1/ha_1", "beta/shop-1/mi_1"]);
+    expect(f.handed).toEqual([]);
+    f.setLines([{ id: "prod/other/mi_9", owner: "prod", tag: "", state: "open" }]);
+    const { setting, failed } = await setLineHost(f.env, "clients");
+    expect(failed).toBe(0);
+    expect(setting).toMatchObject({ host: "clients", drained: true, others: 1 });
+    expect(f.closed.sort()).toEqual(["beta/shop-1/ha_1", "beta/shop-1/mi_1"]);
+    expect(f.held("m1").lines.map((one: any) => one.id)).toEqual(["ha_1", "mi_1"]);
+
+    const calls = f.calls();
+    await checkLines(f.env);
+    await f.hub.refresh(SHOP);
+    await f.hub.mijiaRenew(SHOP, "mi_1", "access-1");
+    await readLineHost(f.db);
+    expect(f.calls()).toBe(calls);
+
+    await setLineHost(f.env, "gateway");
+    expect(f.held("m1")).toBeNull();
+    expect(f.opened.slice(2).map((one) => [one.id, one.restart]).sort()).toEqual([["beta/shop-1/ha_1", true], ["beta/shop-1/mi_1", true]]);
+  });
+
+  it("goes on trying to empty a gateway that did not answer", async () => {
+    const f = await clients({ host: "gateway" });
+    await f.hub.refresh(SHOP);
+    f.breakGateway(true);
+    expect((await setLineHost(f.env, "clients")).setting.drained).toBe(false);
+    f.breakGateway(false);
+    f.setLines([{ id: "beta/shop-1/mi_1", owner: "beta", tag: lineTag(SHOP, "mi_1"), state: "open" }]);
+    await checkLines(f.env);
+    expect(f.closed).toContain("beta/shop-1/mi_1");
+    // Still listed by this stand-in, so it is asked once more; then it is empty and left alone.
+    f.setLines([]);
+    await checkLines(f.env);
+    expect((await readLineHost(f.db)).drained).toBe(true);
+    const calls = f.calls();
+    await checkLines(f.env);
+    expect(f.calls()).toBe(calls);
+  });
+
+  it("tells a shop that missed the change at the hourly check", async () => {
+    const f = await clients({ host: "gateway" });
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    f.sqlite.run("UPDATE platform_settings SET value_json = '{\"host\":\"clients\",\"drained\":true}'");
+    await checkLines(f.env);
+    expect(f.held("m1").lines.map((one: any) => one.id)).toEqual(["mi_1"]);
+  });
+
+  it("follows a Home Assistant on the gateway from its first states", async () => {
+    const f = await clients({ ha: true, host: "gateway" });
+    await f.hub.refresh(SHOP);
+    const deliver = (events: unknown[], dropped = 0) => takeDelivery(f.env, { id: "beta/shop-1/ha_1", tag: lineTag(SHOP, "ha_1"), dropped, events } as Delivery);
+    await deliver([{ type: "open", at: 1 }, { at: 2, ...f.entities({ a: { "switch.x": { s: "on", a: {}, lc: 1_800_000_000 } } }) }]);
+    expect(await f.live("m3")).toMatchObject({ watching: true, power: "on" });
+    // A save elsewhere forgets what was applied; the state is still known.
+    await f.hub.refresh(SHOP);
+    expect(await f.live("m3")).toMatchObject({ watching: true, power: "on" });
+    // Some of what was heard was lost: connect again.
+    await deliver([{ at: 3, ...f.entities({ c: {} }) }], 4);
+    expect((await f.live("m3")).watching).toBe(false);
+    expect(f.opened.at(-1)).toMatchObject({ id: "beta/shop-1/ha_1", restart: true });
+  });
+});
+
+describe("what a client sends", () => {
+  it("is moved to the platform's clock and read back into bytes", () => {
+    const heard = parseLineHeard({ jsonrpc: "2.0", method: "line.heard", params: { term: 3, line: "mi_1", now: 1_000_000, dropped: 0, events: [
+      { type: "open", at: 995_000 }, { type: "frame", at: 999_000, frame: { b64: "kAMAAQA" } }, { type: "frame", at: 999_500, frame: "text" }, { type: "nonsense", at: 1 },
+    ] } }, 5_000_000);
+    expect(heard).toEqual({ term: 3, delivery: { id: "mi_1", dropped: 0, events: [
+      { type: "open", at: 4_995_000 }, { type: "frame", at: 4_999_000, frame: new Uint8Array([0x90, 3, 0, 1, 0]) }, { type: "frame", at: 4_999_500, frame: "text" },
+    ] } });
+    expect(parseLineHeard({ method: "line.heard", params: { term: 3 } })).toBeNull();
   });
 });

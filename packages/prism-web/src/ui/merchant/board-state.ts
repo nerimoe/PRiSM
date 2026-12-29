@@ -48,17 +48,18 @@ export function awaitingState(state: BoardState | null, caps: { power: boolean; 
   return !state || (caps.power && state.power === undefined) || (caps.climate && state.climate === undefined);
 }
 
-/** Who is watching Home Assistant for the shop: one entry per IoT node, bot, or HINATA IO the platform has handed the watch. */
+/** Who keeps the shop's connections to Home Assistant and Mijia: one entry per IoT node, bot, Launcher or HINATA IO the platform has handed the watch. */
 export type WatcherPhase = "watching" | "subscribing" | "starting" | "confirming" | "unreachable";
 export type BoardWatcher =
   | { id: string; kind: "iot"; name: string; state: WatcherPhase }
   | { id: string; kind: "bot"; name: string; state: WatcherPhase }
-  | { id: string; kind: "device"; deviceId: string; state: WatcherPhase };
+  | { id: string; kind: "device" | "launcher"; deviceId: string; state: WatcherPhase };
 /**
  * `limit` is the shop's number of slots, which the platform administrator sets up to `max`; `standby` is how many
  * more are online and waiting for one.
  */
-export type BoardWatchers = { limit: number; max: number; watchers: BoardWatcher[]; standby: number };
+/** `host`: whether the clients in the shop keep the connections, or the platform itself does. */
+export type BoardWatchers = { host: "clients" | "gateway"; limit: number; max: number; watchers: BoardWatcher[]; standby: number };
 
 /** A frame the shop hub pushes to the board. */
 export type BoardFrame =
@@ -111,11 +112,12 @@ export function parseBoardFrame(raw: string): BoardFrame | null {
       if (!isRecord(item) || typeof item.id !== "string") continue;
       if (item.kind === "iot") watchers.push({ id: item.id, kind: "iot", name: typeof item.name === "string" ? item.name : "IoT", state: phaseOf(item.state) });
       else if (item.kind === "bot") watchers.push({ id: item.id, kind: "bot", name: typeof item.name === "string" ? item.name : "Bot", state: phaseOf(item.state) });
-      else if (item.kind === "device" && typeof item.deviceId === "string")
-        watchers.push({ id: item.id, kind: "device", deviceId: item.deviceId, state: phaseOf(item.state) });
+      else if ((item.kind === "device" || item.kind === "launcher") && typeof item.deviceId === "string")
+        watchers.push({ id: item.id, kind: item.kind, deviceId: item.deviceId, state: phaseOf(item.state) });
     }
     return {
       type: "watchers",
+      host: frame.host === "gateway" ? "gateway" : "clients",
       limit: frame.limit,
       max: typeof frame.max === "number" ? frame.max : Math.max(frame.limit, 1),
       watchers,

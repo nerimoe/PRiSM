@@ -220,6 +220,16 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
   - 停止监听：`{ "jsonrpc": "2.0", "method": "ha.unwatch", "params": {} }`
 - IoT 节点上报状态变化与快照沿用 `ha.states` / `ha.status`（与 HINATA IO 相同结构）。
 
+### 3.6 替平台保持连接（`line.keep`）
+
+客户端在 hello 里声明 `line.keep` 后，平台会把整条连接的配方交给它：启动器在 `node.hello` 的 `features`，HINATA IO 在 `CLIENT_HELLO` 的 `body.features`。客户端不需要认识米家或 Home Assistant 的协议。
+
+- **分配**：`{ "jsonrpc": "2.0", "method": "line.keep", "params": { "term": 4, "lines": [{ "id": "mi_…", "recipe": { … } }] } }`；HINATA IO 收到的是 `{ "action": "LINE_KEEP", "body": { … } }`。每次都是完整的一份，之前的全部作废。`line.drop`／`LINE_DROP` 收回。与平台的连接断开时客户端自己停掉全部连接。
+- **配方**与网关用的 `Recipe` 相同（`packages/gateway/src/contract.ts`），只有三处不同：没有 `owner` 和 `tag`；WebSocket 的地址是 `urls`，按顺序尝试，店内地址在前；字节写成 `{ "b64": "…" }`（URL 安全、无填充）。
+- **上报**：`{ "jsonrpc": "2.0", "method": "line.heard", "params": { "term": 4, "line": "mi_…", "now": 1798534118500, "events": [ … ], "dropped": 0 } }`。事件是 `open`、`frame`、`closed`、`refused`，含义见 [gateway.md](gateway.md#接口)，时间是毫秒。`now` 是发送时客户端自己的时钟，平台用它校正时间，所以机台的时钟不准也没关系。最多积压 200 个事件，超出时丢最老的帧并计入 `dropped`。
+- **健康**：心跳的 `ha` 数组里每条连接一项 `{ connection, term, connected, error }`，与旧的监听相同，也用来续租。没有任务时是空数组；不带这个字段的心跳不影响任务。
+- 客户端的实现是 `clients/prism-launcher/src/lines.rs`，HINATA IO 有同样的一份。`prism-agent` 不声明这个能力。
+
 ### Launcher 更新检查、源配置与手动/离线更新
 
 - **平台中转端点（`/node/launcher/*`）**：节点携带 `Authorization: Bearer <launcher_token>` 访问 `GET /node/launcher/update.json` 与 `GET /node/launcher/download/<version>/prism-launcher.exe`。服务端校验启用的 `launcher` 节点令牌后代理官方 GitHub Release 清单（改写 `url` 指向平台自身下载端点并保留可选 `signature`）并流式转发 EXE 资产，支持 Cloudflare Cache API 缓存与 `Range` / `If-Range` 断点续传；服务端可通过 `LAUNCHER_UPDATE_REPO` 和 `LAUNCHER_UPDATE_MIRROR_PREFIX` 环境变量覆写上游仓库与镜像前缀。

@@ -9,6 +9,8 @@ import type { AwaitSpec, Awaited } from "../resources/capabilities/bus.js";
 import { cabinetChanges, coinGate, coinLimit, isCabinetBooks, type CabinetBooks } from "../resources/capabilities/cabinet.js";
 import { hasSeveralGames, playing, runningGame } from "../resources/playing.js";
 import { can, coinConfigOf, hinataConfigOf, hostConfigOf, loadResource, programLabel } from "../resources/resource.js";
+import type { ClientLines } from "../gateway/line-wire.js";
+import { readLine } from "../gateway/lines.js";
 import { boardsChanged, cardRead, pagesChanged, shopHub } from "./shop-hub-client.js";
 import { writeNodePresence, type NodePresence } from "../resources/node-presence.js";
 import { createCardStore, reportedCard, withoutCardNumber } from "../resources/cards.js";
@@ -30,6 +32,7 @@ import {
   encodeNodeCommand,
   encodeNodeConfig,
   encodeNodeHaWatch,
+  encodeNodeLines,
   parseNodeMessage,
   type IotNodeConfig,
   type NodeCallReply,
@@ -124,6 +127,8 @@ type Attachment = ClientCapabilities & {
   kind?: NodeKind;
   e2ee?: boolean;
   ha?: boolean;
+  /** It follows recipes for lines (`gateway/lines.ts`). */
+  lines?: boolean;
   session?: string;
   /** Last time this socket said anything, ms. */
   seenAt?: number;
@@ -901,8 +906,17 @@ export class MachineRelay extends BaseDurableObject<Env> {
         ...previous,
         ...(inbound.hello.version ? { version: inbound.hello.version } : {}),
         ...(inbound.hello.model ? { model: inbound.hello.model } : {}),
+        ...(inbound.hello.features.includes("line.keep") ? { ha: true, lines: true } : {}),
         seenAt: Date.now(),
       } satisfies Attachment);
+      const channel = await this.channel();
+      if (kind !== "agent" && inbound.hello.features.includes("line.keep") && channel?.channel && previous.session) {
+        await this.ctx.storage.put(HA_SESSION_KEY, previous.session);
+        const key = watcherKeyOf(channel);
+        await shopHub(this.env, channel.shopId)
+          ?.relayOnline(channel.shopId, key, channel.channel, { session: previous.session, kind, ...await this.offered(channel, true) })
+          .catch((error) => log.error(`could not register node ${key} with the shop hub`, { shopId: channel.shopId, key, error }));
+      }
       return;
     }
 
@@ -949,7 +963,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
           await this.beatToHub(ws, channel.shopId, key, channel.channel, inbound.heartbeat.ha, {
             session: previous.session,
             kind,
-            ...(channel.label ? { label: channel.label } : {}),
+            ...await this.offered(channel, previous.lines === true),
           });
         }
       }
@@ -1086,6 +1100,19 @@ export class MachineRelay extends BaseDurableObject<Env> {
       return;
     }
 
+    // What was heard on a line this node keeps. What says nothing of a device stops here.
+    if (inbound.kind === "line_heard") {
+      const channel = await this.channel();
+      const key = channel ? watcherKeyOf(channel) : "";
+      const heard = readLine(inbound.delivery.id, inbound.delivery);
+      if (heard && channel && key) {
+        await shopHub(this.env, channel.shopId)
+          ?.lineHeard(channel.shopId, inbound.delivery.id, heard, { machineId: key, term: inbound.term })
+          .catch((error) => log.error(`could not pass on what node ${key} heard`, { shopId: channel.shopId, key, error }));
+      }
+      return;
+    }
+
     // Unified HA state report (`hinata_io` and `iot`).
     if (inbound.kind === "ha_report") {
       const channel = await this.channel();
@@ -1101,13 +1128,15 @@ export class MachineRelay extends BaseDurableObject<Env> {
     // HINATA IO protocol events below.
     if (inbound.kind === "io_hello") {
       const { hello } = inbound;
-      const ha = hello.features.includes("ha.watch");
+      const lines = hello.features.includes("line.keep");
+      const ha = lines || hello.features.includes("ha.watch");
       const previous = ws.deserializeAttachment() as Attachment;
       const session = previous.session ?? crypto.randomUUID();
       ws.serializeAttachment({
         ...previous,
         e2ee: hello.e2ee,
         ha,
+        lines,
         session,
         ...(hello.ioVersion ? { version: hello.ioVersion } : {}),
         ...(hello.game ? { startedFor: hello.game } : {}),
@@ -1122,7 +1151,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       if (ha && channel?.channel && key) {
         await this.ctx.storage.put(HA_SESSION_KEY, session);
         await shopHub(this.env, channel.shopId)
-          ?.relayOnline(channel.shopId, key, channel.channel, { session })
+          ?.relayOnline(channel.shopId, key, channel.channel, { session, ...(lines ? { lines } : {}) })
           .catch((error) => log.error(`could not tell the shop hub machine ${key} is online`, { shopId: channel.shopId, machineId: key, error }));
       }
       return;
@@ -1137,7 +1166,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       const channel = await this.channel();
       const key = channel ? watcherKeyOf(channel) : "";
       if (channel?.channel && key && attachment?.ha) {
-        await this.beatToHub(ws, channel.shopId, key, channel.channel, inbound.ha, { session: attachment.session });
+        await this.beatToHub(ws, channel.shopId, key, channel.channel, inbound.ha, { session: attachment.session, ...(attachment.lines ? { lines: true } : {}) });
       } else if (channel?.channel && key && inbound.ha.length) {
         // An IO that never said it watches reports a watch all the same: pass on what it says.
         for (const health of inbound.ha) {
@@ -1469,16 +1498,32 @@ export class MachineRelay extends BaseDurableObject<Env> {
     return this.liveAgents().filter((ws) => (ws.deserializeAttachment() as Attachment | null)?.ha === true);
   }
 
+  /** What the shop hub is told of a `launcher` or `iot` node besides its kind. */
+  private async offered(channel: Channel, lines: boolean): Promise<{ label?: string; lines?: boolean; deviceId?: string }> {
+    // A Launcher goes dark with the machine it runs on; an IoT controller has its own supply.
+    const deviceId = channelKind(channel) === "launcher" ? await this.resolveMachineId(channel) : null;
+    return { ...(channel.label ? { label: channel.label } : {}), ...(lines ? { lines } : {}), ...(deviceId ? { deviceId } : {}) };
+  }
+
+  /** Hand this node the lines it is to keep, or with `null` take them away. */
+  async keepLines(lines: ClientLines | null, session?: string): Promise<{ ok: boolean }> {
+    return this.assign((kind) => encodeNodeLines(kind, lines), session);
+  }
+
   /**
    * Hand this node the Home Assistant watch for the shop, or take it away with
    * `null`. Uses the node's wire adapter (`HA_WATCH` for HINATA IO, JSON-RPC
    * `ha.watch` for IoT/newer nodes).
    */
   async watchHa(watch: HaWatch | null, session?: string): Promise<{ ok: boolean }> {
+    return this.assign((kind) => encodeNodeHaWatch(kind, watch), session);
+  }
+
+  private async assign(encode: (kind: NodeKind) => string, session?: string): Promise<{ ok: boolean }> {
     const socket = this.watchers().find((ws) => !session || (ws.deserializeAttachment() as Attachment | null)?.session === session);
     if (!socket) return { ok: false };
     try {
-      socket.send(encodeNodeHaWatch(this.socketKind(socket), watch));
+      socket.send(encode(this.socketKind(socket)));
       // Its watch changed hands: what it says at its next beat is news to the hub again.
       const attachment = (socket.deserializeAttachment() ?? {}) as Attachment;
       if (attachment.standbyToldAt !== undefined) {
@@ -1507,7 +1552,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     key: string,
     channel: string,
     health: readonly HaConnectionHealth[],
-    options: { session?: string; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+    options: { session?: string; kind?: "iot" | "hinata_io" | "launcher"; label?: string; lines?: boolean; deviceId?: string },
   ): Promise<void> {
     const now = Date.now();
     const toldAt = ((ws.deserializeAttachment() ?? {}) as Attachment).standbyToldAt;

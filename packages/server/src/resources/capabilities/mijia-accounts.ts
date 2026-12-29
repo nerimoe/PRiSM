@@ -68,13 +68,6 @@ export async function getMijiaAccount(db: D1DatabaseLike, shopId: string, id: st
   return row ? parse(row.value_json) : null;
 }
 
-/** Every shop with an account, for the hourly check. */
-export async function shopsWithMijia(db: D1DatabaseLike): Promise<string[]> {
-  const rows = await db.prepare("SELECT DISTINCT shop_id FROM app_settings WHERE key LIKE ?")
-    .bind(`${MIJIA_ACCOUNT_PREFIX}%`).all<{ shop_id: string }>();
-  return rows.results.map((row) => row.shop_id);
-}
-
 /** The row of an account someone just signed in to. The same Xiaomi account gets the same id, so signing in again keeps its devices. */
 export async function newMijiaAccount(
   input: { openId: string; name: string; signIn: MijiaSignIn; tokens: MijiaTokens },
