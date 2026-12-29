@@ -5,7 +5,7 @@
 import { configRule } from "./config-shapes";
 import { keptValue, MASKED, type LooseRule } from "./effects/shape";
 
-export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "shop_bot" | "api_token" | "ha_connection" | "location_settings"
+export type ConfigEntity = "resource" | "capability" | "resource_group" | "node" | "shop_bot" | "api_token" | "ha_connection" | "mijia_account" | "location_settings"
   | "pricing_plan" | "pricing_effect" | "asset_definition" | "present" | "redeem_code" | "gift_offer" | "shop" | "billing_settings" | "identity_group" | "member" | "shop_setting";
 
 /** A row's columns as stored. A column left out of `after` is not touched. */
@@ -114,6 +114,10 @@ export const configEntities: Readonly<Record<ConfigEntity, { label: string; fiel
   ha_connection: {
     label: "Home Assistant 连接",
     fields: { value_json: { label: "连接", log: "show", json: 1, contents: "declared" } },
+  },
+  mijia_account: {
+    label: "米家账号",
+    fields: { value_json: { label: "账号", log: "show", json: 1, contents: "declared" } },
   },
   location_settings: {
     label: "定位验证设置",

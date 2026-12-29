@@ -5,6 +5,9 @@
  * bot or a HINATA IO) has it subscribed (`ha_event_connections` has a row) every
  * change arrives as an event and `device_state` is current: the connection is
  * *live*, and readers take the stored value without asking Home Assistant.
+ * A Mijia account is a connection too, kept open by the platform gateway
+ * instead of a watcher; everything below holds for it, with Xiaomi's cloud in
+ * the place of Home Assistant.
  * Otherwise nothing is known and a reader that needs the state asks Home
  * Assistant itself, recording nothing. Only the shop hub moves a connection
  * between the two, after the full state of a new watcher is stored, so a row
@@ -34,6 +37,7 @@ import { getHomeAssistantEntity, getHomeAssistantEntityState } from "../../hardw
 import { listResources, readSecret, type Resource } from "../resource.js";
 import type { HaEntityConfig } from "./catalog.js";
 import { openHaConnection } from "./ha-connections.js";
+import { askMijia, mijiaTarget } from "./mijia-devices.js";
 import type { DeviceRuntime } from "./runtime.js";
 
 export type { ClimateState };
@@ -240,6 +244,11 @@ export async function haBinding(
 }
 
 async function askPower(runtime: DeviceRuntime, device: Resource): Promise<"on" | "off" | null> {
+  const mijia = mijiaTarget(device, "power");
+  if (mijia) {
+    const { state } = await askMijia(runtime, mijia);
+    return state === "on" || state === "off" ? state : null;
+  }
   const binding = await haBinding(runtime, device);
   if (!binding) return null;
   const state = await getHomeAssistantEntityState({
@@ -253,6 +262,11 @@ async function askPower(runtime: DeviceRuntime, device: Resource): Promise<"on" 
 }
 
 async function askClimate(runtime: DeviceRuntime, device: Resource): Promise<ClimateState | null> {
+  const mijia = mijiaTarget(device, "climate");
+  if (mijia) {
+    const { state, attributes } = await askMijia(runtime, mijia);
+    return state === "unknown" ? null : climateState(state, attributes);
+  }
   const binding = await haBinding(runtime, device, "climate");
   if (!binding) return null;
   const entity = await getHomeAssistantEntity({

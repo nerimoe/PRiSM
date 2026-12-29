@@ -50,6 +50,7 @@ import {
   type CapabilityId,
 } from "./resource-capabilities";
 import { RotateTokenConfirm } from "./RotateTokenConfirm";
+import { NEW_MIJIA, isMijia, useMijiaAccounts } from "./MijiaFields";
 import { HaEntityFields, NEW_CONNECTION, haBody, useHaConnections, type HaDraft } from "./HaEntityFields";
 import { idlePath, useIdleSettings } from "./IdlePowerSettings";
 import { GamePrograms, gameName } from "./GamePrograms";
@@ -248,6 +249,7 @@ export function ResourceEditor({
   ];
 
   const ha = useHaConnections(shopId);
+  const mijia = useMijiaAccounts(shopId);
   const idle = useIdleSettings(shopId);
   const ownIdle = value ? idle.settings?.devices[value.id] : undefined;
   const [idleExclude, setIdleExclude] = useState(false);
@@ -257,8 +259,10 @@ export function ResourceEditor({
   const [power, setPower] = useState<HaDraft>(() => draftOf(value?.homeAssistant));
   const [ac, setAc] = useState<HaDraft>(() => draftOf(value?.climate));
   useEffect(() => {
-    const list = ha.connections;
-    if (!list?.length) return;
+    // Both lists first, so that a shop with only a Mijia account starts on it.
+    if (!ha.connections || !mijia.accounts) return;
+    const list: Array<{ id: string; url?: string }> = [...ha.connections, ...mijia.accounts];
+    if (!list.length) return;
     const settle = (draft: HaDraft): HaDraft => {
       if (draft.connection !== NEW_CONNECTION || draft.token) return draft;
       const url = draft.url.trim().replace(/\/+$/, "");
@@ -267,7 +271,7 @@ export function ResourceEditor({
     };
     setPower(settle);
     setAc(settle);
-  }, [ha.connections]);
+  }, [ha.connections, mijia.accounts]);
   const acSharesPowerToken =
     caps.power && ac.connection === NEW_CONNECTION && power.connection === NEW_CONNECTION &&
     !!ac.url.trim() && ac.url.trim() === power.url.trim() && (!!value?.homeAssistant || !!power.token.trim());
@@ -410,12 +414,16 @@ export function ResourceEditor({
   /** Why a capability's own configuration is not complete yet. */
   const missingConfig = (id: CapabilityId): string | null => {
     if (id === "power") {
+      if (power.connection === NEW_MIJIA) return t("请先登录米家账号");
+      if (isMijia(power.connection)) return power.entityId ? null : t("请选择米家设备");
       if (power.connection === NEW_CONNECTION && !power.url.trim()) return t("请填写 Home Assistant 地址");
       if (!power.entityId.trim()) return t("请填写电源实体");
       if (power.connection === NEW_CONNECTION && !value?.homeAssistant && !power.token.trim())
         return t("请填写长期访问令牌");
     }
     if (id === "climate") {
+      if (ac.connection === NEW_MIJIA) return t("请先登录米家账号");
+      if (isMijia(ac.connection)) return ac.entityId ? null : t("请选择米家设备");
       if (ac.connection === NEW_CONNECTION && !ac.url.trim()) return t("请填写 Home Assistant 地址");
       if (!/^climate\.[a-z0-9_]+$/.test(ac.entityId.trim()))
         return t("请填写 climate. 开头的空调实体");
@@ -1117,6 +1125,8 @@ export function ResourceEditor({
             <HaEntityFields
               shopId={shopId}
               connections={ha.connections ?? []}
+              mijia={mijia}
+              capability="power"
               draft={power}
               change={setPower}
               domains={POWER_DOMAINS}
@@ -1138,6 +1148,8 @@ export function ResourceEditor({
             <HaEntityFields
               shopId={shopId}
               connections={ha.connections ?? []}
+              mijia={mijia}
+              capability="climate"
               draft={ac}
               change={setAc}
               domains={CLIMATE_DOMAINS}
@@ -1149,7 +1161,7 @@ export function ResourceEditor({
             {acSharesPowerToken && !value?.climate && (
               <Hint>{t("与电源控制是同一个 Home Assistant，令牌可以留空，沿用电源的令牌。")}</Hint>
             )}
-            <Hint>{t("可选的模式、风速和温度范围以空调实体自己上报的为准。")}</Hint>
+            <Hint>{t("可选的模式、风速和温度范围以空调自己支持的为准。")}</Hint>
           </div>
           <label className="bill-entry !mb-0 flex cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-sm font-medium">
             <span>{t("从不自动关机")}</span>
@@ -2046,8 +2058,8 @@ const capabilityList = [
 ] as const satisfies readonly CapabilityId[];
 
 const capabilityMeta: Record<CapabilityId, { icon: LucideIcon; label: string; description: string; seats?: true }> = {
-  power: { icon: Power, label: "电源控制", description: "通过 Home Assistant 读取并开关电源。" },
-  climate: { icon: AirVent, label: "空调", description: "通过 Home Assistant 控制空调。" },
+  power: { icon: Power, label: "电源控制", description: "通过 Home Assistant 或米家读取并开关电源。" },
+  climate: { icon: AirVent, label: "空调", description: "通过 Home Assistant 或米家控制空调。" },
   hinata_io: { icon: CreditCard, label: "刷卡 · HINATA IO", description: "读取卡片与卡簿，记录谁在玩。" },
   keys: { icon: Keyboard, label: "机台按键", description: "配置键盘按键（优先 Launcher、回落 IO）或 IoT GPIO 脉冲按键。" },
   coin: { icon: Coins, label: "投币", description: "绑定一个机台按键作为投币触发，配置上限、自动投币与硬件回报。" },

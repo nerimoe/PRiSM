@@ -6,6 +6,14 @@ import { createRuntimeBus } from "../resources/capabilities/runtime.js";
 import { listHaConnections } from "../resources/capabilities/ha-connections.js";
 import { provisionReadAccess } from "../resources/capabilities/ha-read-access.js";
 import { DEFAULT_WATCHERS, MAX_WATCHERS, readWatcherLimit } from "../resources/capabilities/ha-watchers.js";
+import {
+  isMijiaConnection, didOf, listMijiaAccounts, mijiaRenewalDue, mijiaState, mijiaToken, openMijiaAccount, propertiesOf, propertyKey,
+  type MijiaBinding, type OpenMijiaAccount,
+} from "../resources/capabilities/mijia-accounts.js";
+import { DEVICE_OFFLINE, MijiaError, readMijiaProperties } from "../hardware/mijia.js";
+import { mijiaRecipe, type MijiaReading } from "../gateway/mijia-line.js";
+import { lineId, lineTag, platformGateway } from "../gateway/platform-gateway.js";
+import type { HaEntityConfig } from "../resources/capabilities/catalog.js";
 import { loadResource } from "../resources/resource.js";
 import { announcementFrame, announcementMessage, idleReminderMessage, isPrivacyActiveForAnnouncement, maintenanceMessage, type Announcement } from "../resources/shop-events.js";
 import { deliverQqOfficialIdleReminders } from "../resources/qq-bot/index.js";
@@ -275,6 +283,27 @@ const superseded = (previous: WatchedState, item: HaEntityState, stamp: number |
 };
 
 type StateWrite = Parameters<DeviceBus["reportMany"]>[0][number];
+/**
+ * What the hub keeps of one Mijia account whose connection the platform gateway
+ * holds. There is no watcher and no lease: the gateway says when the connection
+ * opens and ends, and the hourly check covers a gateway that says nothing.
+ */
+type MijiaLine = {
+  /** What was asked to be told; another one means subscribing again. */
+  subscribed: string;
+  bindings: MijiaBinding[];
+  /** Connected, and every property read since. */
+  live: boolean;
+  /** The last value of each property, by `propertyKey`: an air conditioner's state is made of several. */
+  values: Record<string, unknown>;
+  /** Devices that are not online. */
+  offline: string[];
+  /** Connected, but the properties could not be read: when to try again, in ms. */
+  retryAt?: number;
+};
+type MijiaLines = Record<string, MijiaLine>;
+const MIJIA_RETRY_MS = 60_000;
+
 /** `reportMany` is one batch; a snapshot of a large shop is split to stay within D1's limits. */
 const WRITE_CHUNK = 40;
 
@@ -451,7 +480,7 @@ export class ShopHub extends BaseDurableObject<Env> {
   private readDevice(shopId: string, device: Resource): Promise<DeviceState> {
     const pending = this.reading.get(device.id);
     if (pending) return pending;
-    const read = readDeviceState({ db: this.env.DB, env: this.env, shopId }, device);
+    const read = readDeviceState({ db: this.env.DB, env: this.env, shopId, hub: this }, device);
     this.reading.set(device.id, read);
     const forget = () => {
       if (this.reading.get(device.id) === read) this.reading.delete(device.id);
@@ -1420,6 +1449,8 @@ export class ShopHub extends BaseDurableObject<Env> {
     await this.ctx.storage.put("states", {});
     const watchers = await this.load<Watchers>("watchers", {});
     const watch = await this.buildWatch(shopId);
+    // A shop on Mijia alone has nothing for a watcher.
+    await this.syncMijia(shopId);
     if (!watch) {
       await this.release(watchers);
       return;
@@ -1746,6 +1777,7 @@ export class ShopHub extends BaseDurableObject<Env> {
       // Settling sets the alarm for the timers; `schedule()` below sets it again for everything.
       if (shopId) await this.idleEvents(shopId, []);
     }
+    await this.retryMijia();
     // Also retries a slot that was open because every IO had just failed.
     await this.fill();
     await this.schedule();
@@ -2002,7 +2034,8 @@ export class ShopHub extends BaseDurableObject<Env> {
     const excess = Object.keys(watchers).filter((key) => !kept.has(key));
     if (!excess.length) return false;
     const now = Date.now();
-    const announced = await this.load<string[]>("eventConnections", []);
+    // No watcher carries a Mijia account.
+    const announced = (await this.load<string[]>("eventConnections", [])).filter((id) => !isMijiaConnection(id));
     const covered = announced.every((connection) =>
       [...kept].some((key) => {
         const link = watchers[key]?.links[connection];
@@ -2052,6 +2085,272 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (!watch || !(await this.reassign(watcher, watch, true))) return;
     await this.ctx.storage.put("watchers", watchers);
     await this.publish(watchers);
+  }
+
+  /** Mijia work shares the queue of the watchers' reports: both write what a device shows. */
+  private mijiaWork<T>(work: () => Promise<T>): Promise<T> {
+    const turn = this.reports.then(work);
+    this.reports = turn.catch(() => undefined);
+    return turn;
+  }
+
+  private mijiaToken(shopId: string, accountId: string, rejected?: string): Promise<OpenMijiaAccount | null> {
+    const run = this.renewals.then(() => {
+      const key = this.env.URL_ENCRYPTION_KEY;
+      return key ? mijiaToken(this.env.DB, shopId, accountId, key, rejected === undefined ? {} : { rejected }) : null;
+    });
+    this.renewals = run.catch(() => undefined);
+    return run;
+  }
+  private renewals: Promise<unknown> = Promise.resolve();
+
+  /**
+   * A new token for an account whose token was rejected. It has its own queue,
+   * not the reports': a power-off made while a report is handled may need one.
+   */
+  async mijiaRenew(shopId: string, accountId: string, rejected?: string): Promise<string | null> {
+    const open = await this.mijiaToken(shopId, accountId, rejected);
+    if (open) {
+      // The connection that is open stays; the new token is for the next time it has to connect.
+      const line = (await this.load<MijiaLines>("mijia", {}))[accountId];
+      if (line) await this.openMijia(shopId, open, line, false);
+    }
+    return open?.accessToken ?? null;
+  }
+
+  /** Have the gateway keep this account's connection. False when it could not be asked. */
+  private async openMijia(shopId: string, { account, accessToken }: OpenMijiaAccount, line: MijiaLine, restart: boolean): Promise<boolean> {
+    const gateway = platformGateway(this.env);
+    if (!gateway) return false;
+    try {
+      await gateway.api.open(lineId(gateway.owner, shopId, account.id), mijiaRecipe({
+        owner: gateway.owner,
+        tag: lineTag(shopId, account.id),
+        region: "cn",
+        clientUuid: account.uuid,
+        accessToken,
+        properties: [...new Map(line.bindings.flatMap(propertiesOf).map((at) => [propertyKey(at), at])).values()],
+        devices: [...new Set(line.bindings.map((binding) => didOf(binding.entityId)))],
+      }), { restart });
+      return true;
+    } catch (error) {
+      log.error("could not have the gateway open a Mijia connection", { shopId, accountId: account.id, error });
+      return false;
+    }
+  }
+
+  private async closeMijia(shopId: string, accountId: string) {
+    const gateway = platformGateway(this.env);
+    await gateway?.api.close(lineId(gateway.owner, shopId, accountId))
+      .catch((error) => log.error("could not have the gateway close a Mijia connection", { shopId, accountId, error }));
+  }
+
+  /**
+   * Bring the gateway in line with the shop: a connection for each account some
+   * enabled device is on, subscribed to what those devices show, and none for
+   * the others. An account that stays as it was is only read again, because
+   * `refresh` forgot what was applied.
+   */
+  private syncMijia(shopId: string): Promise<void> {
+    return this.mijiaWork(async () => {
+      if (!platformGateway(this.env)) return;
+      const rows = (await this.env.DB.prepare(
+        `SELECT c.capability, c.config_json FROM device_capabilities c JOIN machines m ON m.shop_id = c.shop_id AND m.id = c.device_id
+         WHERE c.shop_id = ? AND c.capability IN ('power', 'climate') AND m.enabled = 1
+         ORDER BY c.device_id, c.capability`,
+      ).bind(shopId).all<{ capability: "power" | "climate"; config_json: string }>()).results;
+      const before = await this.load<MijiaLines>("mijia", {});
+      const wanted = new Map<string, MijiaBinding[]>();
+      for (const row of rows) {
+        const config = JSON.parse(row.config_json) as HaEntityConfig;
+        if (!isMijiaConnection(config.connectionId) || !config.entityId) continue;
+        const list = wanted.get(config.connectionId) ?? [];
+        // Resources on the same switch show the same thing.
+        if (!list.some((one) => one.capability === row.capability && one.entityId === config.entityId))
+          list.push({ capability: row.capability, entityId: config.entityId, ...(config.mijia ? { climate: config.mijia } : {}) });
+        wanted.set(config.connectionId, list);
+      }
+      if (!wanted.size && !Object.keys(before).length) return;
+      const accounts = new Map((await listMijiaAccounts(this.env.DB, shopId)).map((account) => [account.id, account]));
+      const lines: MijiaLines = {};
+      const read: string[] = [];
+      for (const [id, bindings] of wanted) {
+        const account = accounts.get(id);
+        if (!account || account.signInNeeded) continue;
+        // Signing in again makes another client of it, which has to connect as itself.
+        const subscribed = JSON.stringify([account.uuid, [...new Set(bindings.flatMap(propertiesOf).map(propertyKey))].sort()]);
+        const old = before[id];
+        const line: MijiaLine = old && old.subscribed === subscribed
+          ? { ...old, bindings }
+          : { subscribed, bindings, live: false, values: {}, offline: [] };
+        const open = await this.mijiaToken(shopId, id).catch(() => openMijiaAccount(account, this.env.URL_ENCRYPTION_KEY));
+        if (!open) continue;
+        // Kept as not subscribed when the gateway could not be asked, so the next check asks again.
+        if (!(await this.openMijia(shopId, open, line, old?.subscribed !== subscribed))) line.subscribed = "";
+        lines[id] = line;
+        if (line.live) read.push(id);
+      }
+      await this.ctx.storage.put("mijia", lines);
+      for (const id of Object.keys(before)) if (!lines[id]) await this.closeMijia(shopId, id);
+      for (const id of read) await this.readMijia(shopId, id, null);
+      await this.settleMijia();
+    });
+  }
+
+  /** After a line changed: say which connections are live, and wake for one still to be read. */
+  private async settleMijia() {
+    await this.publish(await this.load<Watchers>("watchers", {}));
+    await this.schedule();
+  }
+
+  /** What the gateway heard on an account's connection. */
+  async mijiaHeard(shopId: string, accountId: string, reading: MijiaReading): Promise<void> {
+    await this.rememberShop(shopId);
+    return this.mijiaWork(async () => {
+      const line = (await this.load<MijiaLines>("mijia", {}))[accountId];
+      if (!line) {
+        // The account or its last device is gone and the gateway was not told.
+        await this.closeMijia(shopId, accountId);
+        return;
+      }
+      if (reading.down) {
+        await this.putMijia(accountId, (one) => { one.live = false; delete one.retryAt; });
+        await this.settleMijia();
+        if (reading.tokenRefused) await this.reviveMijia(shopId, accountId);
+        return;
+      }
+      const wasLive = line.live;
+      if (reading.readAll) await this.readMijia(shopId, accountId, reading.since);
+      await this.takeMijiaChanges(shopId, accountId, reading, wasLive);
+      await this.settleMijia();
+    });
+  }
+
+  /** The broker refused the token: connect with a new one, or give up until someone signs in again. */
+  private async reviveMijia(shopId: string, accountId: string) {
+    const account = (await listMijiaAccounts(this.env.DB, shopId)).find((one) => one.id === accountId) ?? null;
+    const used = await openMijiaAccount(account, this.env.URL_ENCRYPTION_KEY);
+    const line = (await this.load<MijiaLines>("mijia", {}))[accountId];
+    try {
+      const open = await this.mijiaToken(shopId, accountId, used?.accessToken);
+      if (open && line) {
+        await this.openMijia(shopId, open, line, true);
+        return;
+      }
+    } catch (error) {
+      // Xiaomi cannot be reached: the gateway goes on trying, and its next refusal comes back here.
+      log.warn("could not renew a refused Mijia token", { shopId, accountId, error });
+      return;
+    }
+    log.warn("a Mijia account has to sign in again", { shopId, accountId });
+    await this.closeMijia(shopId, accountId);
+  }
+
+  private async putMijia(accountId: string, change: (line: MijiaLine) => void): Promise<MijiaLine | null> {
+    const lines = await this.load<MijiaLines>("mijia", {});
+    const line = lines[accountId];
+    if (!line) return null;
+    change(line);
+    await this.ctx.storage.put("mijia", lines);
+    return line;
+  }
+
+  /**
+   * Read every property and store what the devices show; the account is live
+   * from then on. `since` is when the connection opened: what was pushed after
+   * it is applied after this, so an order by time holds. Null for a read of our
+   * own, which counts as older than any push still on its way.
+   */
+  private async readMijia(shopId: string, accountId: string, since: number | null): Promise<void> {
+    const line = (await this.load<MijiaLines>("mijia", {}))[accountId];
+    if (!line) return;
+    const properties = [...new Map(line.bindings.flatMap(propertiesOf).map((at) => [propertyKey(at), at])).values()];
+    const at = since ?? Date.now() - 10_000;
+    try {
+      let open = await this.mijiaToken(shopId, accountId);
+      if (!open) throw new MijiaError("the account has to sign in again", true);
+      const read = await readMijiaProperties(open.accessToken, properties).catch(async (error) => {
+        if (!(error instanceof MijiaError) || !error.unauthorized) throw error;
+        open = await this.mijiaToken(shopId, accountId, open!.accessToken);
+        if (!open) throw error;
+        return readMijiaProperties(open.accessToken, properties);
+      });
+      const offline = [...new Set(read.filter((item) => item.code === DEVICE_OFFLINE).map((item) => item.did))];
+      const values = Object.fromEntries(read.filter((item) => item.code === 0).map((item) => [propertyKey(item), item.value]));
+      const stamp = new Date(at).toISOString();
+      const applied = await this.apply(accountId, line.bindings.map((binding) => ({
+        entity_id: binding.entityId, last_changed: null, last_updated: stamp, ...mijiaState(binding, values, offline.includes(didOf(binding.entityId))),
+      })), false, "mijia");
+      if (applied === "failed") throw new Error("the state could not be stored");
+      await this.putMijia(accountId, (one) => { one.live = true; one.values = values; one.offline = offline; delete one.retryAt; });
+    } catch (error) {
+      log.warn("could not read a Mijia account's devices", { shopId, accountId, error });
+      await this.putMijia(accountId, (one) => { one.live = false; one.retryAt = Date.now() + MIJIA_RETRY_MS; });
+    }
+  }
+
+  /** Apply what was pushed, in order. `announce`: it was live already, so a switch that moved is news. */
+  private async takeMijiaChanges(shopId: string, accountId: string, reading: MijiaReading, announce: boolean): Promise<void> {
+    if (!reading.changes.length) return;
+    let back: number | null = null;
+    const reports: HaEntityState[] = [];
+    await this.putMijia(accountId, (line) => {
+      for (const change of reading.changes) {
+        const offline = new Set(line.offline);
+        if (change.kind === "property") {
+          line.values[propertyKey(change)] = change.value;
+          // It spoke, so it is online, whatever was said before.
+          offline.delete(change.did);
+        } else if (change.state === "offline") offline.add(change.did);
+        else if (change.state === "online" && offline.delete(change.did)) back = change.at;
+        line.offline = [...offline];
+        // What it was before it went away is not what it is now; the read below says.
+        if (change.kind === "state" && change.state !== "offline") continue;
+        const at = new Date(change.at).toISOString();
+        for (const binding of line.bindings) {
+          if (didOf(binding.entityId) !== change.did) continue;
+          if (change.kind === "property" && !propertiesOf(binding).some((one) => propertyKey(one) === propertyKey(change))) continue;
+          reports.push({ entity_id: binding.entityId, last_changed: at, last_updated: at, ...mijiaState(binding, line.values, offline.has(change.did)) });
+        }
+      }
+    });
+    const stored = await this.apply(accountId, reports, announce, "mijia");
+    // What was pushed is lost to storage, or a device that was away may have changed meanwhile: read it all.
+    if (stored === "failed" || back !== null) await this.readMijia(shopId, accountId, stored === "failed" ? null : back);
+  }
+
+  /** Accounts whose devices could not be read when their connection opened. */
+  private async retryMijia(): Promise<void> {
+    const shopId = await this.shopId();
+    const now = Date.now();
+    if (!shopId || !Object.values(await this.load<MijiaLines>("mijia", {})).some((line) => line.retryAt !== undefined && line.retryAt <= now)) return;
+    await this.mijiaWork(async () => {
+      for (const [id, line] of Object.entries(await this.load<MijiaLines>("mijia", {})))
+        if (line.retryAt !== undefined && line.retryAt <= now) await this.readMijia(shopId, id, null);
+      await this.settleMijia();
+    });
+  }
+
+  /**
+   * The hourly check. `open` are this shop's accounts the gateway has open, or
+   * null when it could not be asked, which says nothing about them.
+   */
+  async mijiaCheck(shopId: string, open: readonly string[] | null): Promise<void> {
+    await this.rememberShop(shopId);
+    const before = await this.load<MijiaLines>("mijia", {});
+    for (const account of await listMijiaAccounts(this.env.DB, shopId)) {
+      if (!account.signInNeeded && mijiaRenewalDue(account)) await this.mijiaRenew(shopId, account.id).catch((error) => log.warn("could not renew a Mijia token", { shopId, accountId: account.id, error }));
+    }
+    if (!open) return;
+    const missing = Object.entries(before).filter(([id, line]) => !open.includes(id) || !line.subscribed);
+    const accounts = await listMijiaAccounts(this.env.DB, shopId);
+    const never = accounts.some((account) => !account.signInNeeded && !before[account.id]);
+    if (!missing.length && !never) return;
+    await this.mijiaWork(async () => {
+      for (const [id] of missing) await this.putMijia(id, (line) => { line.live = false; line.subscribed = ""; });
+      await this.settleMijia();
+    });
+    await this.syncMijia(shopId);
   }
 
   private async buildWatch(shopId: string): Promise<Omit<HaWatch, "term"> | null> {
@@ -2124,7 +2423,7 @@ export class ShopHub extends BaseDurableObject<Env> {
    * second watcher saw the same event, or saw it later), changes nothing. False
    * when the facts could not be stored.
    */
-  private async apply(connectionId: string, reported: HaEntityState[], announcePower: boolean): Promise<"stored" | "failed" | "power-off"> {
+  private async apply(connectionId: string, reported: HaEntityState[], announcePower: boolean, channel: "ha" | "mijia" = "ha"): Promise<"stored" | "failed" | "power-off"> {
     const shopId = await this.shopId();
     if (!shopId) return "stored";
     const states = await this.load<Record<string, WatchedState>>("states", {});
@@ -2186,11 +2485,11 @@ export class ShopHub extends BaseDurableObject<Env> {
       }
     }
     if (writes.length) {
-      const bus = createRuntimeBus({ db: this.env.DB, env: this.env, shopId, hub: this, via: { channel: "ha", resourceId: null } });
+      const bus = createRuntimeBus({ db: this.env.DB, env: this.env, shopId, hub: this, via: { channel, resourceId: null } });
       try {
         for (let start = 0; start < writes.length; start += WRITE_CHUNK) await bus.reportMany(writes.slice(start, start + WRITE_CHUNK));
       } catch (error) {
-        log.error(`could not write ${writes.length} Home Assistant state changes`, { shopId, writes: writes.length, error });
+        log.error(`could not write ${writes.length} state changes`, { shopId, writes: writes.length, error });
         return "failed";
       }
     }
@@ -2218,8 +2517,9 @@ export class ShopHub extends BaseDurableObject<Env> {
   }
 
   /**
-   * Make `ha_event_connections` match the watchers: a connection is in it when a
-   * live watcher has it subscribed and has delivered its full state. Called after
+   * Make `ha_event_connections` match the watchers and the Mijia lines: a
+   * connection is in it when a live watcher has it subscribed and has delivered
+   * its full state, or the gateway has it open and it was read. Called after
    * every change; the table is only written, and pages only told, when the set
    * moved. A failed write is retried by the next call.
    */
@@ -2238,6 +2538,7 @@ export class ShopHub extends BaseDurableObject<Env> {
       if (watcher.held) continue;
       for (const [id, link] of Object.entries(watcher.links)) if (link.connected && link.snapshot) live.add(id);
     }
+    for (const [id, line] of Object.entries(await this.load<MijiaLines>("mijia", {}))) if (line.live) live.add(id);
     const previous = new Set(await this.load<string[]>("eventConnections", []));
     const add = [...live].filter((id) => !previous.has(id));
     const remove = [...previous].filter((id) => !live.has(id));
@@ -2273,7 +2574,8 @@ export class ShopHub extends BaseDurableObject<Env> {
     const closing = Object.values(observations)
       .filter((entry) => entry.result === undefined)
       .map((entry) => entry.startedAt + OBSERVE_MS);
-    const due = [...Object.values(watchers).map((watcher) => watcher.leaseUntil), idle?.wakeAt ?? undefined, ...retry, ...closing]
+    const unread = Object.values(await this.load<MijiaLines>("mijia", {})).map((line) => line.retryAt);
+    const due = [...unread, ...Object.values(watchers).map((watcher) => watcher.leaseUntil), idle?.wakeAt ?? undefined, ...retry, ...closing]
       .filter((at): at is number => typeof at === "number")
       .reduce<number | null>((earliest, at) => (earliest === null || at < earliest ? at : earliest), null);
     const getAlarm = this.ctx.storage.getAlarm?.bind(this.ctx.storage);

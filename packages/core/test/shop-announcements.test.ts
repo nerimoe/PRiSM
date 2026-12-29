@@ -192,7 +192,7 @@ describe("shop announcement catalog", () => {
 
   it("names every source a device event can record", () => {
     expect(shopAnnouncementSources.map((source) => source.channel).sort())
-      .toEqual(["api", "bot", "ha", "merchant", "page", "relay", "system"]);
+      .toEqual(["api", "bot", "ha", "merchant", "mijia", "page", "relay", "system"]);
     expect(isShopAnnouncementSource("page")).toBe(true);
     expect(isShopAnnouncementSource("phone")).toBe(false);
   });

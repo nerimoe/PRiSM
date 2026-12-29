@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
 import { useI18n } from "../../i18n";
+import { MijiaDeviceField, MijiaSignIn, NEW_MIJIA, isMijia, type MijiaAccount } from "./MijiaFields";
 import { Field, button, input } from "./shared";
 
 /** A shop Home Assistant connection as the board sees it; tokens never come back. */
@@ -15,10 +16,10 @@ export type HaConnection = {
 
 export const NEW_CONNECTION = "new";
 
-/** What a power or air-conditioner binding is being edited to. */
+/** What a power or air-conditioner binding is being edited to. `connection` may also be a Mijia account's id, or `NEW_MIJIA`. */
 export type HaDraft = { connection: string; url: string; token: string; entityId: string };
 
-/** The body the device save expects for one Home Assistant entity. */
+/** The body the device save expects for one Home Assistant entity or Mijia device. */
 export function haBody(draft: HaDraft) {
   return draft.connection === NEW_CONNECTION
     ? { url: draft.url.trim(), entityId: draft.entityId.trim(), ...(draft.token.trim() ? { token: draft.token.trim() } : {}) }
@@ -41,12 +42,14 @@ export function useHaConnections(shopId: string) {
 }
 
 /**
- * Choose which of the shop's Home Assistants an entity lives on, or add one, and
- * pick the entity from the list that Home Assistant reports.
+ * Choose which of the shop's Home Assistants or Mijia accounts a device lives
+ * on, or add one, and pick the device from the list it reports.
  */
 export function HaEntityFields({
   shopId,
   connections,
+  mijia,
+  capability,
   draft,
   change,
   domains,
@@ -57,6 +60,8 @@ export function HaEntityFields({
 }: {
   shopId: string;
   connections: HaConnection[];
+  mijia: { accounts: MijiaAccount[] | null; reload: () => void };
+  capability: "power" | "climate";
   draft: HaDraft;
   change: (next: HaDraft) => void;
   domains: string[];
@@ -83,18 +88,52 @@ export function HaEntityFields({
       current = false;
     };
   }, [selected?.id, shopId, domains.join(",")]);
+  const accounts = mijia.accounts ?? [];
+  const account = accounts.find((one) => one.id === draft.connection) ?? null;
+  const onMijia = isMijia(draft.connection);
   const listId = `ha-entities-${domains.join("-")}`;
   return (
     <div className="grid gap-3">
-      {connections.length > 0 && (
-        <Field label="Home Assistant">
-          <select className={input} value={draft.connection} onChange={(e) => change({ ...draft, connection: e.target.value })}>
-            {connections.map((connection) => (
-              <option key={connection.id} value={connection.id}>{connection.url}</option>
-            ))}
-            <option value={NEW_CONNECTION}>{t("添加另一个 Home Assistant…")}</option>
-          </select>
-        </Field>
+      <Field label="设备来源">
+        <select
+          className={input}
+          value={draft.connection}
+          // A device of one source means nothing on another.
+          onChange={(e) => change({ ...draft, connection: e.target.value, entityId: isMijia(e.target.value) || onMijia ? "" : draft.entityId })}
+        >
+          {connections.map((connection) => (
+            <option key={connection.id} value={connection.id}>{connection.url || "Home Assistant"}</option>
+          ))}
+          {accounts.map((one) => (
+            <option key={one.id} value={one.id}>{t("米家：{name}", { name: one.name })}</option>
+          ))}
+          {onMijia && !account && draft.connection !== NEW_MIJIA && <option value={draft.connection}>{t("米家")}</option>}
+          <option value={NEW_CONNECTION}>{t(connections.length ? "添加另一个 Home Assistant…" : "连接 Home Assistant…")}</option>
+          <option value={NEW_MIJIA}>{t(accounts.length ? "登录另一个米家账号…" : "登录米家账号…")}</option>
+        </select>
+      </Field>
+      {draft.connection === NEW_MIJIA && (
+        <MijiaSignIn
+          shopId={shopId}
+          done={(signedIn) => {
+            mijia.reload();
+            change({ ...draft, connection: signedIn.id, entityId: "" });
+          }}
+        />
+      )}
+      {account && (
+        <MijiaDeviceField
+          shopId={shopId}
+          account={account}
+          capability={capability}
+          value={draft.entityId}
+          change={(entityId) => change({ ...draft, entityId })}
+          reload={mijia.reload}
+          removed={() => {
+            mijia.reload();
+            change({ ...draft, connection: connections[0]?.id ?? NEW_CONNECTION, entityId: "" });
+          }}
+        />
       )}
       {draft.connection === NEW_CONNECTION && (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -121,7 +160,7 @@ export function HaEntityFields({
           </Field>
         </div>
       )}
-      <Field label={entityLabel}>
+      {!onMijia && <Field label={entityLabel}>
         <input
           className={`${input} font-mono`}
           required
@@ -137,7 +176,7 @@ export function HaEntityFields({
             ))}
           </datalist>
         )}
-      </Field>
+      </Field>}
       {selected && <LiveStateStatus shopId={shopId} connection={selected} reload={reload} />}
     </div>
   );

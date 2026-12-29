@@ -77,7 +77,7 @@ async function fixture() {
         async deviceRead(shop: string, device: string, view: Record<string, unknown>) { hub.reads.push([shop, device, view]); },
         async shopEvent(event: Record<string, unknown>) { hub.events.push(event); },
         async idleEvents() {},
-        async pagesChanged() {},
+        async pagesChanged() {}, async mijiaRenew() { return null; },
         async fetch(request: Request) {
           const read = (header: string) => request.headers.get(header);
           hub.boards.push({ name, headers: { shop: read("x-prism-hub-shop"), board: read("x-prism-hub-board"), device: read("x-prism-hub-device"), authorization: read("authorization") } });
@@ -449,7 +449,7 @@ describe("telling bots what happened", () => {
       // The hub's own idle power-off: its listeners reach the hub in hand, which tells the bots.
       const own: unknown[] = [];
       await createRuntimeBus({ db, env, shopId: "shop-id", via: { channel: "system", resourceId: null },
-        hub: { async shopEvent(event: unknown) { own.push(event); }, async idleEvents() {}, async poweredOff() {}, async pagesChanged() {} } })
+        hub: { async shopEvent(event: unknown) { own.push(event); }, async idleEvents() {}, async poweredOff() {}, async pagesChanged() {}, async mijiaRenew() { return null; } } })
         .perform({ device, action: "power.off", actor: { type: "system" } });
       expect(own).toEqual([expect.objectContaining({ key: "power.off.idle.sent", via: "system" })]);
       // An attempt is told as one, by how it went; that the machine came on is Home Assistant's to say.
@@ -481,7 +481,7 @@ describe("switching a shared power supply off", () => {
 
   it("tells the hub in hand of its own power-offs, never through its object", async () => {
     const own: unknown[][] = [];
-    const hub = { async shopEvent() {}, async idleEvents() {}, async poweredOff(...args: unknown[]) { own.push(args); }, async pagesChanged() {} };
+    const hub = { async shopEvent() {}, async idleEvents() {}, async poweredOff(...args: unknown[]) { own.push(args); }, async pagesChanged() {}, async mijiaRenew() { return null; } };
     expect((await off("io", { hub })).poweredOff).toEqual([]);
     expect(own).toEqual([["shop-id", "io"]]);
   });

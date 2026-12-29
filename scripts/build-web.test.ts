@@ -42,6 +42,16 @@ test("Workers Builds prepares platform bindings before the existing Web build co
     const config = await Bun.file(join(root, "wrangler.generated.jsonc")).json();
     expect(config.name).toBe("prism-link-beta");
     expect(config.d1_databases[0].database_id).toBe(variables.D1_DATABASE_ID);
+    // The gateway is bound only where the deployment says which owner it is.
+    const bound = (from: any) => from.durable_objects.bindings.map((binding: { name: string }) => binding.name);
+    expect(bound(config)).toEqual(["LIVE_BILLING", "MACHINE_RELAY", "SHOP_HUB"]);
+    expect(Bun.spawnSync([process.execPath, "run", "scripts/generate-wrangler-config.ts", "--platform"], {
+      cwd: root, env: { ...variables, PLATFORM_GATEWAY_OWNER: "beta" }, stdout: "pipe", stderr: "pipe",
+    }).exitCode).toBe(0);
+    const withGateway = await Bun.file(join(root, "wrangler.generated.jsonc")).json();
+    expect(bound(withGateway)).toEqual(["LIVE_BILLING", "MACHINE_RELAY", "SHOP_HUB", "PLATFORM_GATEWAY"]);
+    expect(withGateway.durable_objects.bindings[3].script_name).toBe("prism-gateway");
+    expect(withGateway.vars.PLATFORM_GATEWAY_OWNER).toBe("beta");
     for (const databaseId of ["", "replace-with-your-d1-database-id", "00000000-0000-0000-0000-000000000000"]) {
       rmSync(join(root, "built"));
       const failure = run({ ...variables, D1_DATABASE_ID: databaseId });

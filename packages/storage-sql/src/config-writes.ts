@@ -70,6 +70,7 @@ export const configTables: Readonly<Record<ConfigEntity, ConfigTable>> = {
   shop_bot: { table: "shop_bots", keys: ["id"], updatedAt: "iso", createdAt: "iso", remove: botRemoval },
   api_token: { table: "api_tokens", keys: ["id"], createdAt: "iso" },
   ha_connection: settings,
+  mijia_account: settings,
   location_settings: settings,
   // A plan keeps its own times, and each change that matters to billing makes a version of it (the table's triggers).
   pricing_plan: { table: "pricing_configs", keys: ["id"] },

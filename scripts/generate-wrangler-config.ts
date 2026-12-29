@@ -61,10 +61,23 @@ if (platform) {
     throw new Error("APP_ORIGIN must be an HTTP(S) origin without a trailing slash.");
   }
   const route = readOptional("CUSTOM_DOMAIN");
+  // Bound only where it is asked for: with the binding, a deploy fails until the gateway's own Worker exists.
+  const gatewayOwner = readOptional("PLATFORM_GATEWAY_OWNER");
+  if (gatewayOwner && !/^[a-z][a-z0-9_]{0,30}$/.test(gatewayOwner)) {
+    throw new Error("PLATFORM_GATEWAY_OWNER must be lowercase letters, digits and underscores, such as beta.");
+  }
   Object.assign(config, template, {
     name: workerName,
     ...(!localOnly ? { account_id: accountId } : {}),
     d1_databases: [{ ...databaseBinding, migrations_dir: "migrations" }],
+    ...(gatewayOwner ? {
+      durable_objects: {
+        bindings: [
+          ...template.durable_objects.bindings,
+          { name: "PLATFORM_GATEWAY", class_name: "PlatformGateway", script_name: "prism-gateway" },
+        ],
+      },
+    } : {}),
     workers_dev: !route,
     preview_urls: false,
     routes: route ? [{ pattern: route.replace(/\/\*$/, ""), custom_domain: true }] : [],
@@ -74,6 +87,7 @@ if (platform) {
       APPLE_TEAM_ID: required("APPLE_TEAM_ID", "LOCALTEAM"),
       ANDROID_CERT_FINGERPRINTS: readOptional("ANDROID_CERT_FINGERPRINTS") ?? "",
       EXTRA_ALLOWED_ORIGINS: readOptional("EXTRA_ALLOWED_ORIGINS") ?? "",
+      ...(gatewayOwner ? { PLATFORM_GATEWAY_OWNER: gatewayOwner } : {}),
       // Remote Live Activity delivery. Deliberately optional: with no key configured the
       // feature stays inert, so local and beta deployments need no Apple credentials.
       // The signing key itself is a `wrangler secret`, never a plain var.

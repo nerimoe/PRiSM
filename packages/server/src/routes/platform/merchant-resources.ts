@@ -99,6 +99,8 @@ import {
   type StoredHaConnection,
 } from "../../resources/capabilities/ha-connections.js";
 import { afterHaChange, scheduleReadAccess } from "./merchant-ha.js";
+import { climateOfMijia } from "./merchant-mijia.js";
+import { getMijiaAccount, isMijiaConnection, isMijiaDid, isMijiaSwitch } from "../../resources/capabilities/mijia-accounts.js";
 import { z } from "zod";
 import { jsonError } from "../../http.js";
 import {
@@ -1102,14 +1104,17 @@ const urlInput = z.string().trim().url().refine(
   (value) => ["http:", "https:"].includes(new URL(value).protocol),
   "连接地址必须为 HTTP 或 HTTPS",
 );
-const haEntityInput = (entity: z.ZodString) => z.object({
+/** An entity of a Home Assistant, or a device of a Mijia account: `connectionId` says which. */
+const haEntityInput = (entity: RegExp, mijia: (entityId: string) => boolean, message: string) => z.object({
   connectionId: z.string().min(1).optional(),
   url: urlInput.optional(),
-  entityId: entity,
+  entityId: z.string().max(200),
   token: z.string().trim().max(4096).optional(),
-}).refine((value) => !!value.connectionId || !!value.url, "请选择 Home Assistant 连接").nullable();
-const homeAssistantInput = haEntityInput(z.string().regex(/^(switch|input_boolean)\.[a-z0-9_]+$/));
-const climateInput = haEntityInput(z.string().regex(/^climate\.[a-z0-9_]+$/, "空调实体需要是 climate.* 实体"));
+}).refine((value) => !!value.connectionId || !!value.url, "请选择 Home Assistant 连接")
+  .refine((value) => (isMijiaConnection(value.connectionId) ? mijia(value.entityId) : entity.test(value.entityId)), { message, path: ["entityId"] })
+  .nullable();
+const homeAssistantInput = haEntityInput(/^(switch|input_boolean)\.[a-z0-9_]+$/, isMijiaSwitch, "电源实体需要是 switch.* 或 input_boolean.* 实体");
+const climateInput = haEntityInput(/^climate\.[a-z0-9_]+$/, isMijiaDid, "空调实体需要是 climate.* 实体");
 
 const buttonInput = z.union([
   z.object({
@@ -1319,6 +1324,11 @@ async function nextCapabilities(
     input: NonNullable<MachineInput["homeAssistant"]>,
     fallbacks: Array<StoredCapability | undefined>,
   ): Promise<string> => {
+    if (isMijiaConnection(input.connectionId)) {
+      if (!await getMijiaAccount(c.env.DB, shopId, input.connectionId))
+        jsonError(400, "没有找到这个米家账号", "MIJIA_ACCOUNT_NOT_FOUND");
+      return input.connectionId;
+    }
     if (input.connectionId) {
       if (!await getHaConnection(c.env.DB, shopId, input.connectionId))
         jsonError(400, "没有找到这个 Home Assistant 连接", "HA_CONNECTION_NOT_FOUND");
@@ -1349,7 +1359,11 @@ async function nextCapabilities(
   if (body.climate === null) next.delete("climate");
   else if (body.climate) {
     const connectionId = await connectionFor(body.climate, [stored.get("climate"), next.get("power"), stored.get("power")]);
-    next.set("climate", { config: { connectionId, entityId: body.climate.entityId }, secrets: {}, credentialHash: null });
+    const { entityId } = body.climate;
+    const before = stored.get("climate")?.config as HaEntityConfig | undefined;
+    const kept = before?.connectionId === connectionId && before.entityId === entityId ? before.mijia : undefined;
+    const mijia = isMijiaConnection(connectionId) ? kept ?? await climateOfMijia(c, shopId, connectionId, entityId) : undefined;
+    next.set("climate", { config: { connectionId, entityId, ...(mijia ? { mijia } : {}) }, secrets: {}, credentialHash: null });
   }
 
   if (body.ttlockLockId === null) next.delete("door");
