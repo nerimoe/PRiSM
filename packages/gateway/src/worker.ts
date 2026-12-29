@@ -16,7 +16,11 @@ import { Keeper, type Dial } from "./keeper.js";
 
 type Env = {
   GATEWAY: DurableObjectNamespace;
-  /** How often the object is woken to see that it is still up, in milliseconds. Default one minute. */
+  /**
+   * How often the alarm fires, in milliseconds. Default one minute. Keep it below 70 seconds: an open
+   * outbound connection holds the object in memory for 15 minutes at most, and after that it is
+   * evicted, with every connection, once 70 to 140 seconds pass without an event.
+   */
   WATCH_MS?: string;
   /** `OWNER_<NAME>`: the Worker of each environment, where it takes deliveries. */
   [binding: string]: unknown;
@@ -99,7 +103,7 @@ export class PlatformGateway extends DurableObject<Env> implements GatewayApi {
     this.ready = this.keeper.start();
   }
 
-  /** The alarm is what brings the object back after a deploy or a restart of the runtime; it is kept only while there is something to keep. */
+  /** The alarm keeps the object from being evicted, and brings it back after a deploy or a restart of the runtime; it is set only while there is something to keep. */
   private async watch(): Promise<void> {
     if (this.keeper.count()) {
       const every = Number(this.env.WATCH_MS) > 0 ? Number(this.env.WATCH_MS) : 60_000;

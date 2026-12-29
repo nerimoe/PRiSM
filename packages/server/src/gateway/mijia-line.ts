@@ -6,9 +6,9 @@
  * The user name is the OAuth client id of Xiaomi's Home Assistant integration,
  * the password the account's access token, the client id `ha.` and 32 hex
  * digits; a broker reached from Cloudflare answers a wrong token with reason
- * 0x87, as it does from anywhere else. Whether it grants a subscription at
- * level 0 and what it says of a device going on and off line have not been
- * seen with a real account yet: both are read tolerantly below.
+ * 0x87, as it does from anywhere else. It grants subscriptions at level 0. What
+ * it says of a device going on and off line has not been seen with a real
+ * account yet, so that is read tolerantly below.
  */
 import type { Delivery, Recipe } from "@prism/gateway";
 import { PINGREQ, PINGRESP_TYPE, connectPacket, pubackPacket, pubcompPacket, pubrecPacket, readPacket, subscribePacket } from "./mqtt.js";
