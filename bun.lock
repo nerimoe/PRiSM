@@ -41,6 +41,15 @@
         "@photostructure/tz-lookup": "11.7.0",
       },
     },
+    "packages/gateway": {
+      "name": "@prism/gateway",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@cloudflare/workers-types": "^4.20250224.0",
+        "bun-types": "1.3.14",
+        "typescript": "^5.9.3",
+      },
+    },
     "packages/page-protocol": {
       "name": "@prism/page-protocol",
       "version": "0.0.0",
@@ -83,6 +92,7 @@
         "@prism/adapter-sqlite": "workspace:*",
         "@prism/application": "workspace:*",
         "@prism/core": "workspace:*",
+        "@prism/gateway": "workspace:*",
         "@prism/page-protocol": "workspace:*",
         "@prism/storage-sql": "workspace:*",
         "@simplewebauthn/server": "^14.0.0",
@@ -342,6 +352,8 @@
     "@prism/application": ["@prism/application@workspace:packages/application"],
 
     "@prism/core": ["@prism/core@workspace:packages/core"],
+
+    "@prism/gateway": ["@prism/gateway@workspace:packages/gateway"],
 
     "@prism/page-protocol": ["@prism/page-protocol@workspace:packages/page-protocol"],
 

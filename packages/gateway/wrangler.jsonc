@@ -1,0 +1,20 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // One gateway for the whole account. Every environment's Worker binds its object with
+  // `script_name: "prism-gateway"`; see docs/gateway.md before deploying: a deploy ends every connection.
+  "name": "prism-gateway",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-06-07",
+  "workers_dev": false,
+  "preview_urls": false,
+  "placement": { "region": "gcp:asia-east1" },
+  "durable_objects": {
+    "bindings": [{ "name": "GATEWAY", "class_name": "PlatformGateway" }]
+  },
+  "migrations": [{ "tag": "gateway-v1", "new_sqlite_classes": ["PlatformGateway"] }],
+  // Who takes deliveries. Add an environment once its Worker exports `GatewayInbox`.
+  "services": [
+    { "binding": "OWNER_BETA", "service": "prism-link-beta", "entrypoint": "GatewayInbox" }
+  ],
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

@@ -19,6 +19,7 @@
   "references": [
     { "path": "../core" },
     { "path": "../page-protocol" },
+    { "path": "../gateway" },
     { "path": "../application" },
     { "path": "../storage-sql" },
     { "path": "../adapter-d1" },
