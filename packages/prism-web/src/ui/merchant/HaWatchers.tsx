@@ -1,15 +1,15 @@
 import { useState } from "react";
-import { Bot, Cpu, Gamepad2 } from "lucide-react";
+import { Bot, Cpu, Gamepad2, MonitorCog } from "lucide-react";
 import { api, type Resource } from "../../api";
 import { useI18n } from "../../i18n";
 import type { BoardWatcher, BoardWatchers, WatcherPhase } from "./board-state";
 
 const phaseText: Record<WatcherPhase, string> = {
   watching: "监听中",
-  subscribing: "等待 HA 全量状态…",
-  starting: "等待 HA 首次报告…",
+  subscribing: "等待全量状态…",
+  starting: "等待首次报告…",
   confirming: "关机后等待心跳确认（不占名额）",
-  unreachable: "连不上 Home Assistant",
+  unreachable: "连不上",
 };
 const phaseColor: Record<WatcherPhase, string> = {
   watching: "text-mint",
@@ -20,8 +20,8 @@ const phaseColor: Record<WatcherPhase, string> = {
 };
 
 /**
- * Who is watching the shop's Home Assistant right now: each bot by the name it gave and each HINATA IO by
- * its device's name, how far it has got, and how many slots the shop has. Bots come first because the
+ * Who keeps the shop's connections to Home Assistant and Mijia right now: each bot by the name it gave and
+ * each Launcher and HINATA IO by its device's name, how far it has got, and how many slots the shop has. Bots come first because the
  * platform prefers them. The number of slots is the platform administrator's to change, for this shop only;
  * everyone else just sees it.
  */
@@ -57,11 +57,15 @@ export function HaWatchersPanel({
     }
     setSaving(false);
   }
+  if (watchers.host === "gateway")
+    return (
+      <p className="rounded-xl border border-ink/10 px-4 py-3 text-sm text-ink/55">{t("设备状态由平台的常驻连接保持，不需要店里的设备监听。")}</p>
+    );
   return (
-    <section className="grid gap-2 rounded-xl border border-ink/10 px-4 py-3" aria-label={t("HA 监听器")}>
+    <section className="grid gap-2 rounded-xl border border-ink/10 px-4 py-3" aria-label={t("设备监听器")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">
-          {t("HA 监听器")}
+          {t("设备监听器")}
           <span className="ml-2 font-normal text-ink/55">
             {t("{count} / {limit} 个监听器", { count: watchers.watchers.filter((watcher) => watcher.state !== "confirming").length, limit: watchers.limit })}
           </span>
@@ -94,12 +98,14 @@ export function HaWatchersPanel({
                 <Cpu size={16} className="text-ink/55" aria-hidden="true" />
               ) : watcher.kind === "bot" ? (
                 <Bot size={16} className="text-ink/55" aria-hidden="true" />
+              ) : watcher.kind === "launcher" ? (
+                <MonitorCog size={16} className="text-ink/55" aria-hidden="true" />
               ) : (
                 <Gamepad2 size={16} className="text-ink/55" aria-hidden="true" />
               )}
               <span className="font-medium">{nameOf(watcher)}</span>
               <span className="text-xs text-ink/45">
-                {t(watcher.kind === "iot" ? "IoT" : watcher.kind === "bot" ? "Bot" : "机台")}
+                {t(watcher.kind === "iot" ? "IoT" : watcher.kind === "bot" ? "Bot" : watcher.kind === "launcher" ? "启动器" : "HINATA IO")}
               </span>
               <span className={`${phaseColor[watcher.state]} text-xs`} aria-hidden="true">
                 ●
@@ -112,7 +118,7 @@ export function HaWatchersPanel({
         <p className="text-sm text-ink/55">{t("没有监听器在线：设备状态为非实时，进入页面和点「刷新设备状态」时才读取。")}</p>
       )}
       <p className="text-xs text-ink/45">
-        {t("独立 IoT 节点优先，其次是 Bot，不够的名额由店里的机台补上。")}
+        {t("独立 IoT 节点优先，其次是 Bot，不够的名额由店里的启动器和 HINATA IO 补上。米家账号只由其中一台启动器或 HINATA IO 保持。")}
         {watchers.standby > 0 && ` ${t("另有 {count} 个在线，等待空位", { count: watchers.standby })}`}
       </p>
       {error && (

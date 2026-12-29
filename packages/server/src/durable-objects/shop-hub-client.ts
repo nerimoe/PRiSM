@@ -3,7 +3,7 @@
  * class itself imports can use it without an import cycle.
  */
 import type { Env } from "../bindings.js";
-import type { MijiaReading } from "../gateway/mijia-line.js";
+import type { LineReading } from "../gateway/lines.js";
 import type { HaReport } from "../hardware/aimeio-relay.js";
 import type { IdleSignal } from "../resources/capabilities/idle-power.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
@@ -17,14 +17,14 @@ type ShopHubNamespace = {
       shopId: string,
       machineId: string,
       channel: string,
-      options?: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+      options?: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string; lines?: boolean; deviceId?: string },
     ): Promise<void>;
     relayOffline(shopId: string, machineId: string, options?: { session?: string }): Promise<void>;
     relayBeat(
       shopId: string,
       machineId: string,
       channel: string,
-      options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+      options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string; lines?: boolean; deviceId?: string },
       reports: readonly HaReport[],
     ): Promise<void>;
     poweredOff(shopId: string, machineId: string): Promise<void>;
@@ -32,8 +32,8 @@ type ShopHubNamespace = {
     refresh(shopId: string): Promise<void>;
     watching(): Promise<Array<{ machineId: string; leaseUntil: number }>>;
     haReport(shopId: string, machineId: string, report: HaReport): Promise<void>;
-    mijiaHeard(shopId: string, accountId: string, reading: MijiaReading): Promise<void>;
-    mijiaCheck(shopId: string, open: readonly string[] | null): Promise<void>;
+    lineHeard(shopId: string, connectionId: string, heard: LineReading, from?: { machineId: string; term: number }): Promise<void>;
+    linesCheck(shopId: string, open: readonly string[] | null): Promise<void>;
     mijiaRenew(shopId: string, accountId: string, rejected?: string): Promise<string | null>;
     idleEvents(shopId: string, signals: readonly IdleSignal[]): Promise<void>;
     notifyUser(userId: string, frame: Record<string, unknown>): Promise<void>;

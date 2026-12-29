@@ -1,3 +1,4 @@
+import type { ClientLines } from "./line-wire.js";
 import type { Env } from "../bindings.js";
 import { sha256Hex } from "../crypto.js";
 import type { HaWatch } from "../durable-objects/machine-relay.js";
@@ -194,6 +195,7 @@ export type MachineRelayNamespace = {
     sendKeyPress(input: { key: number; messageId: string; expiresAt: number; count?: number }):
       Promise<{ ok: boolean; error?: string }>;
     watchHa(watch: HaWatch | null, session?: string): Promise<{ ok: boolean }>;
+    keepLines(lines: ClientLines | null, session?: string): Promise<{ ok: boolean }>;
     readCabinet(): Promise<{ ok: true; cabinet: CabinetSnapshot } | { ok: false; error: string }>;
     startCardCapture(input: {
       id: string; shopId: string; userId: string; playerId: string; expiresAt: number;

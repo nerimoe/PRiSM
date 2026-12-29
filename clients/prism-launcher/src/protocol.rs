@@ -677,20 +677,22 @@ pub fn is_expired(expires_at: u64, now_ms: u64) -> bool {
     expires_at <= now_ms
 }
 
-pub fn node_hello_frame(version: &str, model: &str) -> String {
+/// `features` are abilities the platform only uses when they are named, such as `line.keep`.
+pub fn node_hello_frame(version: &str, model: &str, features: &[&str]) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "method": "node.hello",
         "params": {
             "version": version,
             "model": model,
+            "features": features,
         }
     })
     .to_string()
 }
 
-pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64, maintenance: Option<bool>) -> String {
-    serde_json::json!({
+pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64, maintenance: Option<bool>, lines: Option<Value>) -> String {
+    let mut frame = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "node.heartbeat",
         "params": {
@@ -698,8 +700,11 @@ pub fn node_heartbeat_frame(program: Option<&str>, uptime_s: u64, maintenance: O
             "uptime_s": uptime_s,
             "maintenance": maintenance,
         }
-    })
-    .to_string()
+    });
+    if let Some(lines) = lines {
+        frame["params"]["ha"] = lines;
+    }
+    frame.to_string()
 }
 
 pub fn node_download_event_frame(params: Value) -> String {

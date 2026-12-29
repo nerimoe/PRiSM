@@ -2,7 +2,23 @@
 
 平台要主动拨出去、对方才会推送的连接（小米的 MQTT 推送、店铺的 Home Assistant），都由一个常驻的 Durable Object 持有。这个对象叫平台网关，单独部署成一个 Worker（`prism-gateway`），正式和 beta 的 Worker 都绑定到它。
 
-米家账号的实时状态走它，见 [米家账号](integrations-and-machines.md#米家账号)。**网关还没有部署**，Home Assistant 监听也还没有改走它，见文末。
+它是保持连接的两种办法之一，另一种是分发给店里的客户端，见下节。**网关还没有部署**。
+
+## 两种模式：常驻和分发
+
+平台需要有人替它保持到米家和 Home Assistant 的连接。连接怎么建、说什么、收到的是什么意思，都写在 Worker 里（`packages/server/src/gateway`）；保持一条连接只需要一份配方。能照配方做的有两种：
+
+| 模式 | 谁保持连接 | 代价 |
+| --- | --- | --- |
+| `clients` 分发（默认） | 每家店在线的 PRiSM Launcher 和 HINATA IO；Home Assistant 还可以由 IoT 节点和 Bot 监听 | 店里没有客户端在线时，设备不是实时的 |
+| `gateway` 常驻 | 平台网关这一个 Durable Object | 一直醒着，按时长计费 |
+
+- **切换**：平台管理员在「平台管理 → 设备连接方式」里切换，对这个环境的所有店铺生效。接口是 `GET/PUT /api/v1/admin/line-host`（`{ host }`），存在 `platform_settings` 的 `lines.host`。没有绑定网关的环境不能切到常驻（`GATEWAY_NOT_BOUND`）。
+- **交接**：每家店的 Hub 先从网关收回连接，再分发给客户端；反过来先交给网关，再收回客户端的任务。切换时设备会有几秒不是实时的。没通知到的店由每小时的检查补上。
+- **分发模式不花时长**：切到分发时网关逐条关闭这个环境的连接，确认清空后记下 `drained`，此后平台不再调用网关，连每小时的检查也不问。网关里没有任何配方时不设 alarm、没有连接，对象会被回收。它由 beta 和正式共用，所以**两个环境都切到分发**之后才完全停止计费；切换时网关上还有别的环境的连接，页面会说明有几条。没清空时每小时再试，也可以在页面上手动重试。
+- **两边交回的东西一样**，都是 `Delivery`，由 `lines.ts` 的 `readLine` 解析后交给 Hub 的 `lineHeard`。和显示无关的内容（心跳应答、用不到的属性）在这里就丢掉，不会叫醒 Hub。
+
+客户端那一侧的消息见 [nodes-protocol.md](nodes-protocol.md) 的 `line.keep`。
 
 ## 为什么单独成一个 Worker
 
@@ -64,7 +80,8 @@ Worker 调网关（`GatewayApi`）：
 
 - `mqtt.ts`：订阅者需要的那部分 MQTT 5，拼 CONNECT、SUBSCRIBE、各种确认包，读 CONNACK、SUBACK、PUBLISH。
 - `mijia-line.ts`：`mijiaRecipe` 生成米家账号的配方，`readMijiaDelivery` 把网关交回的一批读成属性变化、设备上下线、令牌是否被拒、是否要读全量、欠 broker 的确认包。只订阅用得到的属性（`device/<did>/up/properties_changed/<siid>/<piid>`），带电量计量的插座不会把每次功率读数都推过来。
-- `ha-line.ts`：`haRecipe` 生成 Home Assistant 的配方，`readHaDelivery` 读成实体状态。订阅用的是 state 触发器并把 `to` 设为 `null`，这样只在状态变化时通知，属性变化（空调的室温）不通知。
+- `ha-line.ts`：`haRecipe` 生成 Home Assistant 的配方，`readHaDelivery` 读成实体的变化。用 `subscribe_entities` 订阅，第一条就是全量，之后只说变化，不用另外请求；平台不显示的属性在这里丢掉。
+- `lines.ts`、`line-wire.ts`、`line-host.ts`：按连接选协议、与客户端之间的 JSON 格式、由谁保持连接的设置和切换。
 
 ## 部署
 
@@ -76,7 +93,7 @@ bun run --cwd packages/gateway deploy
 - 网关**不随 main 或 stable 自动部署**，要手动执行。每次部署都会让所有连接断开重连一次，挑闭店时段。
 - Cloudflare 默认会让正在运行的对象在发布后最多再跑 300 秒旧代码，之后重置。没有关闭前的回调，所以网关里的状态都是即时写入存储的。
 - 交回目标写在 `packages/gateway/wrangler.jsonc` 的 `services` 里，一个环境一条，名字是 `OWNER_<环境>`，指向该环境 Worker 导出的 `GatewayInbox`。现在只列了 beta；某个环境的 Worker 导出这个入口之后才能加进来。
-- 平台默认**不**带 `script_name` 绑定：绑定指向的 Worker 不存在时，平台自己的部署会失败。构建环境里设了 `PLATFORM_GATEWAY_OWNER`（如 `beta`）才由 `scripts/generate-wrangler-config.ts` 加上 `PLATFORM_GATEWAY` 绑定，并把这个名字写进同名变量。没有绑定时米家设备照样能开关，只是不实时：每次读取都去问小米。
+- 平台默认**不**带 `script_name` 绑定：绑定指向的 Worker 不存在时，平台自己的部署会失败。构建环境里设了 `PLATFORM_GATEWAY_OWNER`（如 `beta`）才由 `scripts/generate-wrangler-config.ts` 加上 `PLATFORM_GATEWAY` 绑定，并把这个名字写进同名变量。没有绑定时只能用分发模式。
 
 网关被不同版本的 Worker 同时调用，所以契约只能加不能改：先部署能同时接受新旧两种调用的网关，再发 beta，再发正式，旧的等正式也升完再删。类不要改名或删除。
 
@@ -86,7 +103,7 @@ bun run --cwd packages/gateway deploy
 
 1. 先发平台（它导出 `GatewayInbox`，还没有网关绑定）。
 2. 再发网关。它的 `services` 里只能列已经导出 `GatewayInbox` 的环境，现在是 beta（`OWNER_BETA`）；加正式时加一条 `OWNER_<名字>`。
-3. 在平台的构建变量里设 `PLATFORM_GATEWAY_OWNER`（与 `OWNER_` 后面的名字相同，小写），重新发平台。已经登录的米家账号在下一次整点检查（每小时 17 分）时连上，保存一次设备会立即连上。
+3. 在平台的构建变量里设 `PLATFORM_GATEWAY_OWNER`（与 `OWNER_` 后面的名字相同，小写），重新发平台。然后由平台管理员切到常驻模式。
 
 要试网关的新代码而不影响正式，得另外部署一个 Worker 让 beta 临时绑过去：同一个 Worker 里的所有实例跑的是同一份代码，换个实例名字没有用。那个 Worker 醒着的时候同样计时长，用完要关。
 
@@ -100,7 +117,7 @@ bun run --cwd packages/gateway deploy
 | 看门狗 alarm | 计，每分钟 1 次，一个月约 4.4 万 |
 | Worker 调网关 | 计，只在配置变动和令牌续期时发生 |
 
-网关交回给 Worker 走的是服务绑定，不是对 Durable Object 的调用。Worker 读完之后只在状态真的变了时才去调 `ShopHub`。
+网关交回给 Worker 走的是服务绑定，不是对 Durable Object 的调用。Worker 读完之后，和设备无关的内容不会去调 `ShopHub`。
 
 ## 验证过的和没验证的
 
@@ -116,11 +133,13 @@ bun run --cwd packages/gateway deploy
 没验证：
 
 - 米家设备上下线消息的取值；令牌真正过期时的表现。
-- 真实的 Home Assistant 对这种订阅的应答。
+- 用配方连接真实的 Home Assistant（订阅方式与 HINATA IO 一直在用的相同）。
+- 分发模式下由真实的启动器或 HINATA IO 连接真实的米家账号；两边已用平台生成的配方在本机对跑过。
 - 网关在 Cloudflare 上连续保持连接几天。
 - 一个对象能挂多少条连接。
 
 ## 还没做的
 
-1. Home Assistant 改走网关。平台控制 HA 时本来就要从外网访问它，所以网关能连到的范围与控制相同，不需要店内的监听者。换过去以后，监听者的挑选、租约、任期、名额、让位和去重，以及「非实时时现场去问」这条读取路径，都可以删掉。
-2. Bun 自部署：`Keeper` 和 `dial-standard.ts` 已经能在 Bun 上跑，但还没有接进对象宿主，所以自部署时米家设备是非实时的。
+1. 两种模式都在 beta 上验证后，删掉只认 Home Assistant 的旧监听协议（`ha.watch`），以及「非实时时现场去问」这条读取路径。
+2. Koishi 插件和 IoT 节点还只会旧的 Home Assistant 监听，不能保持米家账号。
+3. Bun 自部署：`Keeper` 和 `dial-standard.ts` 已经能在 Bun 上跑，但还没有接进对象宿主，所以自部署时只能用分发模式。

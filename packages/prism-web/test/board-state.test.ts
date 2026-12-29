@@ -95,13 +95,13 @@ describe("device board frames", () => {
   test("only a frame with values counts as the hub having spoken about a device", () => {
     expect(framedDevices({ type: "states", states: { a: { watching: false }, b: notLive("on") } })).toEqual(["b"]);
     expect(framedDevices({ type: "state", deviceId: "a", power: "on" })).toEqual(["a"]);
-    expect(framedDevices({ type: "watchers", limit: 2, max: 4, watchers: [], standby: 0 })).toEqual([]);
+    expect(framedDevices({ type: "watchers", host: "clients", limit: 2, max: 4, watchers: [], standby: 0 })).toEqual([]);
   });
 
   test("who is watching is not about any device, so it leaves the device states alone", () => {
     const board: BoardStates = { a: live("on") };
-    expect(applyBoardFrame(board, { type: "watchers", limit: 2, max: 4, watchers: [], standby: 0 })).toBe(board);
-    expect(applyBoardFrame(null, { type: "watchers", limit: 2, max: 4, watchers: [], standby: 0 })).toBeNull();
+    expect(applyBoardFrame(board, { type: "watchers", host: "clients", limit: 2, max: 4, watchers: [], standby: 0 })).toBe(board);
+    expect(applyBoardFrame(null, { type: "watchers", host: "clients", limit: 2, max: 4, watchers: [], standby: 0 })).toBeNull();
   });
 });
 
@@ -125,6 +125,7 @@ describe("the hub's word on who is watching", () => {
     }));
     expect(frame).toEqual({
       type: "watchers",
+      host: "clients",
       limit: 2,
       max: 4,
       standby: 1,
@@ -137,7 +138,7 @@ describe("the hub's word on who is watching", () => {
 
   test("an empty list is an answer: nobody is watching", () => {
     expect(parseBoardFrame('{"type":"watchers","limit":2,"max":4,"watchers":[],"standby":0}'))
-      .toEqual({ type: "watchers", limit: 2, max: 4, watchers: [], standby: 0 });
+      .toEqual({ type: "watchers", host: "clients", limit: 2, max: 4, watchers: [], standby: 0 });
   });
 
   test("a state it does not know reads as starting, a bot without a name as Bot, and a malformed entry is skipped", () => {
@@ -154,6 +155,7 @@ describe("the hub's word on who is watching", () => {
     }));
     expect(frame).toEqual({
       type: "watchers",
+      host: "clients",
       limit: 1,
       // Without a bound from the hub, the board offers no more than what is set.
       max: 1,

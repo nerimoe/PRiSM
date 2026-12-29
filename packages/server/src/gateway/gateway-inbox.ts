@@ -8,9 +8,8 @@ import type { Env } from "../bindings.js";
 import { isDeploymentMaintenance } from "../deployment-gate.js";
 import { shopHub } from "../durable-objects/shop-hub-client.js";
 import { logger } from "../log.js";
-import { isMijiaConnection, shopsWithMijia } from "../resources/capabilities/mijia-accounts.js";
-import { readMijiaDelivery } from "./mijia-line.js";
-import { platformGateway, readLineTag } from "./platform-gateway.js";
+import { readLine } from "./lines.js";
+import { readLineTag } from "./platform-gateway.js";
 
 const log = logger("gateway");
 
@@ -29,16 +28,12 @@ export async function takeDelivery(env: Env, delivery: Delivery): Promise<void> 
   // Nothing may be written now; what waits is offered again when the deployment is over.
   if (await isDeploymentMaintenance(env)) throw new Error("the platform is being deployed");
   const line = readLineTag(delivery.tag);
-  if (!line || !isMijiaConnection(line.connectionId)) {
+  if (!line) {
     log.warn("the gateway handed over something nobody here opened", { id: delivery.id });
     return;
   }
-  const reading = readMijiaDelivery(delivery);
-  if (reading.subscriptionsRefused) log.warn("Xiaomi refused some subscriptions", { ...line, refused: reading.subscriptionsRefused });
-  if (reading.replies.length) await platformGateway(env)?.api.send(delivery.id, reading.replies);
-  // Answers to a subscription and the like say nothing about a device.
-  if (!reading.readAll && !reading.down && !reading.changes.length) return;
-  await shopHub(env, line.shopId)?.mijiaHeard(line.shopId, line.connectionId, reading);
+  const heard = readLine(line.connectionId, delivery);
+  if (heard) await shopHub(env, line.shopId)?.lineHeard(line.shopId, line.connectionId, heard);
 }
 
 export class GatewayInbox extends BaseEntrypoint<Env> implements GatewayOwner {
@@ -46,37 +41,3 @@ export class GatewayInbox extends BaseEntrypoint<Env> implements GatewayOwner {
     await takeDelivery(this.env, delivery);
   }
 }
-
-/**
- * Once an hour: renew what is due, open again what the gateway lost, and stop
- * believing a connection the gateway does not have open. Everything else is
- * told as it happens, so this only matters when something was missed.
- */
-export async function checkGatewayLines(env: Env): Promise<void> {
-  const shops = await shopsWithMijia(env.DB);
-  const gateway = platformGateway(env);
-  let lines: Awaited<ReturnType<NonNullable<typeof gateway>["api"]["list"]>> | null = null;
-  if (gateway) {
-    lines = await gateway.api.list(gateway.owner).catch((error) => {
-      log.error("could not ask the gateway what it keeps", { error });
-      return null;
-    });
-  }
-  const open = new Map<string, string[]>();
-  const known = new Set(shops);
-  for (const line of lines ?? []) {
-    const at = readLineTag(line.tag);
-    if (!at || !known.has(at.shopId)) {
-      // A shop that was deleted or replaced: nobody else would close it.
-      await gateway!.api.close(line.id).catch(() => undefined);
-      continue;
-    }
-    if (line.state === "open") open.set(at.shopId, [...(open.get(at.shopId) ?? []), at.connectionId]);
-  }
-  for (const shopId of shops) {
-    await shopHub(env, shopId)?.mijiaCheck(shopId, lines && (open.get(shopId) ?? []))
-      .catch((error: unknown) => log.error("the hourly Mijia check failed", { shopId, error }));
-  }
-}
-
-

@@ -49,7 +49,6 @@ import { ResourceQR } from "./resource/ResourceQR";
 import { useResourceBoard } from "./resource/use-resource-board";
 import { resourcePath } from "./resource/items";
 import type { BoardState } from "./board-state";
-import { isMijia } from "./MijiaFields";
 import { HaWatchersPanel } from "./HaWatchers";
 import { useAuth } from "../AuthContext";
 import { stayLength, tileView, type Tone } from "./resource-tile";
@@ -213,8 +212,7 @@ export function ResourcesPage() {
           </div>
         </section>
       )}
-      {/* A Mijia account is watched by the platform itself, so only Home Assistant needs watchers. */}
-      {watchers && (devices ?? []).some((device) => [device.homeAssistant, device.climate].some((bound) => bound && !isMijia(bound.connectionId ?? ""))) && (
+      {hasStateDevices && watchers && (
         <HaWatchersPanel
           shopId={shopId}
           watchers={watchers}

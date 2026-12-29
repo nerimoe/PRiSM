@@ -78,10 +78,24 @@ describe("reading what the gateway hands back", () => {
     expect(readMijiaDelivery(delivery([{ type: "closed", at: 1, reason: "x" }, { type: "open", at: 2 }]))).toMatchObject({ down: false, readAll: true });
   });
 
-  test("a Home Assistant delivery: the newest state of each entity, a refused token, a refused subscription", () => {
-    const told = (entity: string, state: string) => ({ type: "frame" as const, at: 1, frame: JSON.stringify({ id: 1, type: "event", event: { variables: { trigger: { platform: "state", to_state: { entity_id: entity, state } } } } }) });
-    const reading = readHaDelivery(delivery([{ type: "open", at: 0 }, { type: "frame", at: 1, frame: '{"id":1,"type":"result","success":true,"result":null}' }, told("switch.a", "on"), told("climate.b", "cool"), told("switch.a", "off")]));
-    expect(reading).toEqual({ states: [{ entityId: "switch.a", state: "off" }, { entityId: "climate.b", state: "cool" }], readAll: true, down: false, tokenRefused: false, subscriptionRefused: null });
+  test("a Home Assistant delivery: whole states, differences, what is not shown, a refused token, a refused subscription", () => {
+    const told = (event: unknown) => ({ type: "frame" as const, at: 5000, frame: JSON.stringify({ id: 1, type: "event", event }) });
+    const reading = readHaDelivery(delivery([
+      told({ a: { "switch.old": { s: "on", a: {}, lc: 1 } } }), { type: "closed", at: 0, reason: "" }, { type: "open", at: 0 },
+      { type: "frame", at: 1, frame: '{"id":1,"type":"result","success":true,"result":null}' },
+      told({ a: { "climate.b": { s: "cool", a: { temperature: 24, icon: "x" }, lc: 10, lu: 12 } } }),
+      told({ c: { "climate.b": { "+": { a: { temperature: 22 }, lu: 20 }, "-": { a: ["fan_mode", "icon"] } }, "switch.a": { "+": { a: { power: 3 }, lu: 21 } } } }),
+      told({ r: ["switch.a"] }),
+    ]));
+    expect(reading).toEqual({
+      changes: [
+        { entityId: "climate.b", whole: true, state: "cool", attributes: { temperature: 24 }, dropped: [], changed: 10, updated: 12 },
+        { entityId: "climate.b", whole: false, attributes: { temperature: 22 }, dropped: ["fan_mode"], updated: 20 },
+        { entityId: "switch.a", whole: true, state: "unavailable", attributes: {}, dropped: [], changed: 5, updated: 5 },
+      ],
+      opened: true, gap: false, down: false, tokenRefused: false, subscriptionRefused: null,
+    });
+    expect(readHaDelivery(delivery([], 2)).gap).toBe(true);
     expect(readHaDelivery(delivery([{ type: "refused", at: 1, step: 1, reason: "", frame: '{"type":"auth_invalid","message":"Invalid access token"}' }]))).toMatchObject({ tokenRefused: true, down: true });
     expect(readHaDelivery(delivery([{ type: "frame", at: 1, frame: '{"id":1,"type":"result","success":false,"error":{"code":"invalid_format","message":"bad trigger"}}' }])).subscriptionRefused).toBe("bad trigger");
   });
@@ -170,7 +184,7 @@ describe("through the gateway's keeper", () => {
     expect(deliveries.every((delivery) => delivery.tag === "shop-1/account-1")).toBe(true);
   });
 
-  test("a Home Assistant: the token, a state trigger on the shop's entities, changes read as states", async () => {
+  test("a Home Assistant: the token, a subscription to the shop's entities, events read as changes", async () => {
     const heard: any[] = [];
     const sockets = new Set<any>();
     const server = Bun.serve({
@@ -198,11 +212,11 @@ describe("through the gateway's keeper", () => {
     const { keeper, deliveries } = kept();
     await keeper.open("ha:1", { ...recipe, gatherMs: 10 });
     await until(() => heard.length >= 2);
-    expect(heard[1]).toEqual({ id: 1, type: "subscribe_trigger", trigger: { platform: "state", entity_id: ["switch.a", "climate.b"], to: null } });
-    await until(() => deliveries.some((delivery) => readHaDelivery(delivery).readAll));
-    sockets.forEach((socket) => socket.send(JSON.stringify({ id: 1, type: "event", event: { variables: { trigger: { platform: "state", entity_id: "switch.a", to_state: { entity_id: "switch.a", state: "on", attributes: {} } } } } })));
-    await until(() => deliveries.some((delivery) => readHaDelivery(delivery).states.length > 0));
-    expect(deliveries.flatMap((delivery) => readHaDelivery(delivery).states)).toEqual([{ entityId: "switch.a", state: "on" }]);
+    expect(heard[1]).toEqual({ id: 1, type: "subscribe_entities", entity_ids: ["switch.a", "climate.b"] });
+    await until(() => deliveries.some((delivery) => readHaDelivery(delivery).opened));
+    sockets.forEach((socket) => socket.send(JSON.stringify({ id: 1, type: "event", event: { a: { "switch.a": { s: "on", a: { friendly_name: "A" }, lc: 100 } } } })));
+    await until(() => deliveries.some((delivery) => readHaDelivery(delivery).changes.length > 0));
+    expect(deliveries.flatMap((delivery) => readHaDelivery(delivery).changes)).toEqual([{ entityId: "switch.a", whole: true, state: "on", attributes: {}, dropped: [], changed: 100, updated: 100 }]);
     expect(deliveries.some((delivery) => readHaDelivery(delivery).subscriptionRefused)).toBe(false);
   });
 });
