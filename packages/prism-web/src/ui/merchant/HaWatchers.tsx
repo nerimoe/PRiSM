@@ -118,7 +118,7 @@ export function HaWatchersPanel({
         <p className="text-sm text-ink/55">{t("没有监听器在线：设备状态为非实时，进入页面和点「刷新设备状态」时才读取。")}</p>
       )}
       <p className="text-xs text-ink/45">
-        {t("独立 IoT 节点优先，其次是 Bot，不够的名额由店里的启动器和 HINATA IO 补上。米家账号只由其中一台启动器或 HINATA IO 保持。")}
+        {t("独立 IoT 节点优先，其次是 Bot，不够的名额由店里的启动器和 HINATA IO 补上。米家账号只由其中一个保持，Koishi Bot 优先。")}
         {watchers.standby > 0 && ` ${t("另有 {count} 个在线，等待空位", { count: watchers.standby })}`}
       </p>
       {error && (

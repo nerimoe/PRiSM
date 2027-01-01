@@ -228,7 +228,9 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - **配方**与网关用的 `Recipe` 相同（`packages/gateway/src/contract.ts`），只有三处不同：没有 `owner` 和 `tag`；WebSocket 的地址是 `urls`，按顺序尝试，店内地址在前；字节写成 `{ "b64": "…" }`（URL 安全、无填充）。
 - **上报**：`{ "jsonrpc": "2.0", "method": "line.heard", "params": { "term": 4, "line": "mi_…", "now": 1798534118500, "events": [ … ], "dropped": 0 } }`。事件是 `open`、`frame`、`closed`、`refused`，含义见 [gateway.md](gateway.md#接口)，时间是毫秒。`now` 是发送时客户端自己的时钟，平台用它校正时间，所以机台的时钟不准也没关系。最多积压 200 个事件，超出时丢最老的帧并计入 `dropped`。
 - **健康**：心跳的 `ha` 数组里每条连接一项 `{ connection, term, connected, error }`，与旧的监听相同，也用来续租。没有任务时是空数组；不带这个字段的心跳不影响任务。
-- 客户端的实现是 `clients/prism-launcher/src/lines.rs`，HINATA IO 有同样的一份。`prism-agent` 不声明这个能力。
+- **Koishi Bot** 走它自己的连接，内容相同，只是外面包一层 `type`：hello 带 `lines: true`；平台发 `{ "type": "line.keep", "assignment": { "term", "lines" } }` 和 `{ "type": "line.drop" }`；Bot 回 `{ "type": "line", "method": "line.heard", "params": { … } }`。它没有心跳报文，所以每 60 秒为每条连接发一条 `{ "type": "ha", "method": "ha.status", "params": { term, connection, connected, error } }`，同样用来续租。
+- **米家账号只给一个客户端**，同一个账号连两次会互相踢下线。Koishi Bot 不随机台断电，所以它上线时会从机台手里接过来：平台先让机台放手，再交给 Bot。这次连接里失败过的 Bot 不会再抢，直到它重新连上平台。
+- 客户端的实现是 `clients/prism-launcher/src/lines.rs`，HINATA IO 有同样的一份，Koishi 插件是 `src/lines.ts`。`prism-agent` 不声明这个能力。
 
 ### Launcher 更新检查、源配置与手动/离线更新
 
