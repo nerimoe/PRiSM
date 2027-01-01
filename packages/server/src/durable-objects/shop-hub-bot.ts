@@ -11,19 +11,24 @@
 import type { BotMessage } from "@prism/core";
 import type { Env } from "../bindings.js";
 import { chatNames, type ChatName } from "../resources/player-names.js";
+import { parseLineHeard } from "../gateway/line-wire.js";
 import { parseHaReport, type HaReport } from "../hardware/aimeio-relay.js";
 
 export type BotFrame =
   /**
    * `ha` says the bot can watch Home Assistant for the shop; `name` is how the board calls it.
-   * Neither is sent by a bot that predates watching, which is then never asked to.
+   * Neither is sent by a bot that predates watching, which is then never asked to. `lines` says it
+   * keeps any line it is given a recipe for (`line.keep`), Home Assistant's and Mijia's alike, and
+   * knows nothing of `ha.watch`.
    */
   /** `commands: 1`: the bot sends its players' commands and says what the platform tells it to. */
-  | { type: "hello"; ha?: true; name?: string; commands?: 1; schedules?: true }
+  | { type: "hello"; ha?: true; lines?: true; name?: string; commands?: 1; schedules?: true }
   | BotCommandFrame
   | { type: "request"; id: string; method: "GET" | "POST" | "PUT"; path: string; query?: Record<string, unknown>; body?: unknown }
   /** What a watching bot reports, in the shape an IO reports it: `ha.status` and `ha.states`. */
   | { type: "ha"; report: HaReport }
+  /** What was heard on a line the bot keeps, as it came. */
+  | ({ type: "line" } & NonNullable<ReturnType<typeof parseLineHeard>>)
   /** What the chat calls people, read from a group's member list: kept for the shop's players among them. */
   | { type: "names"; names: ChatName[] };
 
@@ -106,6 +111,7 @@ export function parseBotFrame(raw: string): BotFrame | null {
     return {
       type: "hello",
       ...(value.ha === true ? { ha: true as const } : {}),
+      ...(value.lines === true ? { lines: true as const } : {}),
       ...(name ? { name } : {}),
       ...(value.schedules === true ? { schedules: true as const } : {}),
       ...(value.commands === 1 ? { commands: 1 as const } : {}),
@@ -116,6 +122,10 @@ export function parseBotFrame(raw: string): BotFrame | null {
   if (value.type === "ha") {
     const report = parseHaReport(value);
     return report ? { type: "ha", report } : null;
+  }
+  if (value.type === "line") {
+    const heard = parseLineHeard(value);
+    return heard ? { type: "line", ...heard } : null;
   }
   if (value.type !== "request") return null;
   const { id, method, path, query, body } = value;

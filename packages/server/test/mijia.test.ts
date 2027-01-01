@@ -200,7 +200,7 @@ async function fixture(options: { account?: Partial<StoredMijiaAccount>; bound?:
     method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }), env);
   return {
-    sqlite, db, env, hub, state, opened, closed, board, save, bind, deliver, set, presence, changes, send, device,
+    sqlite, db, env, hub, state, sockets, opened, closed, board, save, bind, deliver, set, presence, changes, send, device,
     setLines: (next: any[]) => { lines = next; }, calls: () => calls, breakGateway: (value: boolean) => { broken = value; }, alarm: () => alarm,
     live: async (id: string) => readLiveState(db, SHOP, await device(id)),
     stored: async () => (await getMijiaAccount(db, SHOP, "mi_1"))!,
@@ -440,7 +440,23 @@ async function clients(options: Parameters<typeof fixture>[0] = {}) {
     if (heard) await f.hub.lineHeard(SHOP, line, heard, { machineId: id, term });
   };
   const entities = (event: Record<string, unknown>) => ({ type: "frame", frame: JSON.stringify({ id: 1, type: "event", event }) });
-  return { ...f, handed, online, held, hear, entities };
+  /** A Koishi bot that says `hello` on a connection of its own. */
+  const bot = async (id: string, hello: Record<string, unknown>) => {
+    const ws = {
+      tags: ["bot"], sent: [] as any[], attachment: { kind: "bot", token: "t", shopCode: "code", reminderLeadMs: null, id } as unknown,
+      send(text: string) { this.sent.push(JSON.parse(text)); }, serializeAttachment(value: unknown) { this.attachment = value; }, deserializeAttachment() { return this.attachment; },
+    };
+    f.sockets.push(ws);
+    const says = (frame: unknown) => f.hub.webSocketMessage(ws as any, JSON.stringify(frame));
+    await says({ type: "hello", ...hello });
+    const task = () => ws.sent.filter((frame) => /^(line|ha)\./.test(frame.type)).at(-1);
+    const heard = (line: string, events: unknown[]) => {
+      const now = (clock += 1000);
+      return says({ type: "line", method: "line.heard", params: { term: task().assignment.term, line, now, dropped: 0, events: events.map((event: any) => ({ at: now, ...event })) } });
+    };
+    return { ws, says, task, heard };
+  };
+  return { ...f, handed, online, held, hear, entities, bot };
 }
 
 describe("lines kept by the clients in a shop", () => {
@@ -480,6 +496,46 @@ describe("lines kept by the clients in a shop", () => {
     expect(f.held("node:launcher").lines.map((one: any) => one.id)).toEqual(["mi_1"]);
     await f.hear("node:launcher", "mi_1", [{ type: "open" }]);
     expect((await f.live("m1")).watching).toBe(true);
+  });
+
+  it("lets a bot keep every line, taking the account from the machine that had it", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    await f.hear("m1", "mi_1", [{ type: "open" }]);
+    const bot = await f.bot("b1", { lines: true, name: "前台" });
+    // The machine is told to let go before the bot is told to take it up.
+    expect(f.held("m1").lines.map((one: any) => one.id)).toEqual(["ha_1"]);
+    expect(bot.task()).toMatchObject({ type: "line.keep", assignment: { lines: [{ id: "ha_1" }, { id: "mi_1" }] } });
+    await bot.heard("mi_1", [{ type: "open" }]);
+    await bot.heard("ha_1", [{ type: "open" }, f.entities({ a: { "switch.x": { s: "on", a: {}, lc: 1_800_000_000 } } })]);
+    expect(await f.live("m1")).toMatchObject({ watching: true, power: "off" });
+    expect(await f.live("m3")).toMatchObject({ watching: true, power: "on" });
+    // The machine going dark is heard by the bot, which did not go with it.
+    await f.hub.relayOffline(SHOP, "m1", { session: "s-m1" });
+    expect((await f.live("m1")).watching).toBe(true);
+  });
+
+  it("gives the account back to a machine when the bot cannot reach it, and does not try that bot again", async () => {
+    const f = await clients();
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    const bot = await f.bot("b1", { lines: true });
+    expect(bot.task().type).toBe("line.keep");
+    await bot.says({ type: "ha", method: "ha.status", params: { term: bot.task().assignment.term, connection: "mi_1", connected: false, error: "no answer in time" } });
+    expect(bot.task()).toEqual({ type: "line.drop" });
+    expect(f.held("m1").lines.map((one: any) => one.id)).toEqual(["mi_1"]);
+    await f.online("m2");
+    expect(bot.task()).toEqual({ type: "line.drop" });
+  });
+
+  it("asks a bot that only watches Home Assistant for no more than that", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    await f.online("m1");
+    const bot = await f.bot("b1", { ha: true });
+    expect(bot.task()).toMatchObject({ type: "ha.watch", watch: { connections: [{ id: "ha_1", entities: ["switch.x"] }] } });
+    expect(f.held("m1").lines.map((one: any) => one.id)).toEqual(["ha_1", "mi_1"]);
   });
 
   it("hands out a new token when the broker refuses the old", async () => {

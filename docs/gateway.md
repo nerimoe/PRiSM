@@ -10,7 +10,7 @@
 
 | 模式 | 谁保持连接 | 代价 |
 | --- | --- | --- |
-| `clients` 分发（默认） | 每家店在线的 PRiSM Launcher 和 HINATA IO；Home Assistant 还可以由 IoT 节点和 Bot 监听 | 店里没有客户端在线时，设备不是实时的 |
+| `clients` 分发（默认） | 每家店在线的 Koishi Bot、PRiSM Launcher 和 HINATA IO；Home Assistant 还可以由 IoT 节点监听 | 店里没有客户端在线时，设备不是实时的 |
 | `gateway` 常驻 | 平台网关这一个 Durable Object | 一直醒着，按时长计费 |
 
 - **切换**：平台管理员在「平台管理 → 设备连接方式」里切换，对这个环境的所有店铺生效。接口是 `GET/PUT /api/v1/admin/line-host`（`{ host }`），存在 `platform_settings` 的 `lines.host`。没有绑定网关的环境不能切到常驻（`GATEWAY_NOT_BOUND`）。
