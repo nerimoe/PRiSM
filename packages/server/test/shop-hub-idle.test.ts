@@ -226,6 +226,28 @@ describe("idle timers in the shop hub", () => {
     }
   });
 
+  it("keeps a device that was bound to another switch while on for the whole keep time", async () => {
+    const calls = haCalls();
+    const clock = spyOn(Date, "now");
+    try {
+      const start = 1_900_000_000_000;
+      clock.mockReturnValue(start);
+      const f = await fixture({ device: { enabled: true, minutes: 20, whileOccupied: "off" }, keepMinutes: 90 }, { watched: false });
+      await f.tell({ kind: "on", deviceId: "m1" });
+      f.sqlite.run("UPDATE device_capabilities SET config_json=json_set(config_json,'$.entityId','switch.other') WHERE device_id='m1'");
+      clock.mockReturnValue(start + 18 * MIN);
+      await f.tell({ kind: "keep", deviceId: "m1" });
+      clock.mockReturnValue(start + 21 * MIN);
+      await f.fireAlarm();
+      expect(f.offs()).toEqual([]);
+      expect(Object.keys((f.state.get("idle") as IdleTimers).entries)).toHaveLength(1);
+      expect(await f.hub.idleSchedule()).toEqual({ m1: start + 108 * MIN });
+    } finally {
+      clock.mockRestore();
+      calls.mockRestore();
+    }
+  });
+
   it("ends the timer when the device is switched off", async () => {
     const { tell, state, alarm } = await fixture(deviceRule(), { onForMinutes: 0 });
     await tell({ kind: "on", deviceId: "m1" });
