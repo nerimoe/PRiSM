@@ -8,7 +8,7 @@ import { splitD1MigrationStatements } from "@prism/storage-sql";
 import { createD1DatabaseFromSqlite, type SqliteD1PreparedStatement } from "../src/local-server.js";
 import { sha256Hex } from "../src/crypto.js";
 import { ShopHub } from "../src/durable-objects/shop-hub.js";
-import { botRequestUrl, parseBotFrame } from "../src/durable-objects/shop-hub-bot.js";
+import { botRequestUrl, parseBotFrame, parseBotRpc } from "../src/durable-objects/shop-hub-bot.js";
 
 const migrations = resolve(import.meta.dir, "../../../migrations");
 const TOKEN = "integration_test_token";
@@ -65,7 +65,7 @@ function addBot(sqlite: Database) {
   return { id: "bot-1" };
 }
 
-async function fixture(options: { databaseLatency?: boolean } = {}) {
+async function fixture(options: { databaseLatency?: boolean; rpc?: boolean } = {}) {
   const sqlite = new Database(":memory:");
   for (const name of readdirSync(migrations).filter((s) => s.endsWith(".sql")).sort())
     for (const sql of splitD1MigrationStatements(readFileSync(resolve(migrations, name), "utf8"))) sqlite.run(sql);
@@ -120,9 +120,11 @@ async function fixture(options: { databaseLatency?: boolean } = {}) {
   };
   const hub = new ShopHub(ctx as any, env as any);
   const response = await hub.fetch(new Request("https://prism.test/api/v1/shops/shop-code/integration/ws", {
-    headers: { Upgrade: "websocket", authorization: `Bearer ${TOKEN}`, "x-prism-hub-shop": "shop", "x-prism-hub-shop-code": "shop-code" },
+    headers: { Upgrade: "websocket", authorization: `Bearer ${TOKEN}`, "x-prism-hub-shop": "shop", "x-prism-hub-shop-code": "shop-code", ...(options.rpc ? { "x-prism-node-protocol": "1" } : {}) },
   }));
   expect(response.status).toBe(101);
+  // A client takes this as leave to speak the node protocol.
+  expect(response.headers.get("x-prism-node-protocol")).toBe(options.rpc ? "1" : null);
   const ws = sockets[0]!;
   const send = async (frame: unknown) => {
     await hub.webSocketMessage(ws as any, JSON.stringify(frame));
@@ -380,6 +382,50 @@ describe("bot connection route", () => {
     }
     expect(forwarded[0]?.headers.get("x-prism-hub-shop")).toBe("shop");
     expect(forwarded[0]?.headers.get("x-prism-hub-shop-code")).toBe("shop-code");
+    sqlite.close();
+  });
+});
+
+describe("a bot that speaks the node protocol", () => {
+  const rpcFixture = async () => {
+    const f = await fixture({ rpc: true });
+    insertBot(f.sqlite, "bot-1", {
+      announceGroups: [{ id: "night", name: "晚间", to: ["onebot:1"], events: {}, templates: {}, schedules: [{ id: "nightly", enabled: true, time: "21:30", text: "营业即将结束" }] }],
+    }, { name: "bot" });
+    const call = async (message: Record<string, unknown>) => {
+      const before = f.ws.sent.length;
+      await f.hub.webSocketMessage(f.ws as any, JSON.stringify({ jsonrpc: "2.0", ...message }));
+      return f.ws.sent.slice(before).map((text) => JSON.parse(text));
+    };
+    return { ...f, call };
+  };
+
+  it("is told everything in it, from its settings to the shop's news", async () => {
+    const { call, hub, ws, sqlite } = await rpcFixture();
+    const [config] = await call({ method: "node.hello", params: { version: "0.10.0", model: "koishi", features: ["chat.command"] } });
+    expect(config).toMatchObject({ method: "node.setConfig", params: { schedules: { timeZone: "Asia/Shanghai", rules: [{ time: "21:30", to: ["onebot:1"] }] } } });
+    // A command: what there is to say, then the answer that there is no more.
+    const command = { id: "c1", method: "chat.command", params: { name: "wallet", args: [], from: { provider: "onebot", subject: "1", name: "甲" }, channel: "onebot:42" } };
+    const said = await call(command);
+    expect(said.at(-1)).toEqual({ jsonrpc: "2.0", id: "c1", result: {} });
+    expect(said.slice(0, -1).map((one) => [one.method, one.params.replyTo])).toEqual([["chat.say", "c1"]]);
+    expect(await call(command)).toEqual(said);
+    // A route, for the version and the speed tests.
+    const [reply] = await call({ id: "r1", method: "api.request", params: { method: "GET", path: "integration/bot" } });
+    expect(reply).toMatchObject({ jsonrpc: "2.0", id: "r1", result: { status: 200 } });
+    await hub.botsChanged();
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({ jsonrpc: "2.0", method: "node.configChanged", params: {} });
+    expect(ws.sent.every((text) => JSON.parse(text).jsonrpc === "2.0")).toBe(true);
+    sqlite.close();
+  });
+
+  it("is refused what cannot be read, and never understood in the older frames", async () => {
+    const { call, sqlite } = await rpcFixture();
+    expect(await call({ id: "x", method: "agent.exec", params: {} })).toEqual([{ jsonrpc: "2.0", id: "x", error: { code: -32601, message: "Method not found" } }]);
+    expect(await call({ id: "y", method: "chat.command", params: { name: "wallet" } })).toMatchObject([{ id: "y", error: { code: -32602 } }]);
+    expect(await call({ type: "hello", commands: 1, schedules: true })).toEqual([]);
+    expect(parseBotRpc(JSON.stringify({ id: "r", method: "api.request", params: { type: "hello", id: "other", method: "GET", path: "version" } })))
+      .toEqual({ type: "request", id: "r", method: "GET", path: "version" });
     sqlite.close();
   });
 });

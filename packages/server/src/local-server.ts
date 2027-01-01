@@ -1057,7 +1057,7 @@ export function createLocalServer(
         socket?.close(1006);
         return response;
       }
-      if (socket && server.upgrade(request, { data: { socket, joined: null } })) return undefined;
+      if (socket && server.upgrade(request, { data: { socket, joined: null }, headers: response.headers })) return undefined;
       socket?.close(1006);
       return new Response("Expected Upgrade: websocket", { status: 426 });
     },

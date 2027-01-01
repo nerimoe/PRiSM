@@ -654,3 +654,64 @@ describe("MachineRelay launcher pages", () => {
     expect(pushed()).toEqual([]);
   });
 });
+
+describe("MachineRelay with a HINATA IO that speaks the node protocol", () => {
+  const upgrade = () => new Request("https://prism.test/node/ws?role=agent&card_protocol=2", {
+    headers: { Upgrade: "websocket", "x-prism-relay-shop": "shop-1", "x-prism-relay-machine": "machine-1", "x-prism-relay-channel": "m_chan", "x-prism-node-protocol": "1" },
+  });
+  const connected = async () => {
+    const f = fixture();
+    const calls: unknown[][] = [];
+    (f.env as any).SHOP_HUB = { getByName: () => ({
+      async relayOnline(...args: unknown[]) { calls.push(["online", ...args]); },
+      async relayOffline() {},
+      async relayBeat(...args: unknown[]) { calls.push(["beat", ...args]); },
+      async lineHeard() {},
+    }) };
+    const response = await f.relay.fetch(upgrade());
+    const ws = f.sockets[0]!;
+    const say = (message: object) => f.relay.webSocketMessage(ws as any, JSON.stringify({ jsonrpc: "2.0", ...message }));
+    const hello = () => say({ method: "node.hello", params: { version: "1.3.0", model: "hinata-io", features: ["line.keep"] } });
+    return { ...f, calls, response, ws, say, hello, sent: () => ws.sent.map((text) => JSON.parse(text)) };
+  };
+
+  it("agrees to it on connecting, and only when asked", async () => {
+    expect((await connected()).response.headers.get("x-prism-node-protocol")).toBe("1");
+    expect((await fixture().relay.fetch(upgradeRequest())).headers.get("x-prism-node-protocol")).toBeNull();
+  });
+
+  it("is configured, and given cards, keys and lines, all as the other nodes are", async () => {
+    const { relay, hello, sent, calls, ws } = await connected();
+    await hello();
+    expect(sent()).toEqual([{ jsonrpc: "2.0", method: "node.setConfig", params: { cabinetMonitor: true } }]);
+    const { session } = ws.deserializeAttachment() as { session: string };
+    expect(calls).toEqual([["online", "shop-1", "machine-1", "m_chan", { session, lines: true }]]);
+    await relay.sendCard({ accessCode: "01234567890123456789", source: OP });
+    expect(sent().at(-1)).toEqual({ jsonrpc: "2.0", id: expect.any(String), method: "card.set", params: { type: "aime", value: "01234567890123456789", disposable: true, source: OP } });
+    await relay.sendKeyPress({ key: 32, count: 2, messageId: "coin-1", expiresAt: 123 });
+    expect(sent().at(-1)).toEqual({ jsonrpc: "2.0", id: "coin-1", method: "key.press", params: { key: 32, count: 2, expires_at: 123 } });
+    await relay.keepLines({ term: 3, lines: [] });
+    expect(sent().at(-1)).toEqual({ jsonrpc: "2.0", method: "line.keep", params: { term: 3, lines: [] } });
+    await relay.keepLines(null);
+    expect(sent().at(-1)).toEqual({ jsonrpc: "2.0", method: "line.drop", params: {} });
+  });
+
+  it("is heard: its beat, and what the game did with a card", async () => {
+    const { relay, hello, say, calls, ws } = await connected();
+    await hello();
+    const result = relay.sendCard({ accessCode: "01234567890123456789", source: OP, wait: WAIT(5000) });
+    await say({ id: "any", result: {} });
+    await relay.webSocketMessage(ws as any, consumed(OP, 1));
+    expect(await result).toMatchObject({ ok: true, awaited: { name: "card.consumed" } });
+    await say({ method: "node.heartbeat", params: { ha: [{ term: 3, connection: "mi_1", connected: true, error: null }], readers: [] } });
+    expect(calls.at(-1)).toMatchObject(["beat", "shop-1", "machine-1", "m_chan", { lines: true }, [{ method: "ha.status", params: { connection: "mi_1", connected: true } }]]);
+  });
+
+  it("gets the card it was holding in the same form when it connects again", async () => {
+    const { relay, hello, sockets } = await connected();
+    await hello();
+    await relay.sendCard({ accessCode: "01234567890123456789", source: OP });
+    await relay.fetch(upgrade());
+    expect(JSON.parse(sockets[1]!.sent[0]!)).toMatchObject({ method: "card.set", params: { source: OP } });
+  });
+});
