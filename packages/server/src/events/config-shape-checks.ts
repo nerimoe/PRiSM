@@ -8,6 +8,7 @@ import type {
 import {
   capabilityShapes,
   haConnectionRule,
+  mijiaAccountRule,
   locationRule,
   nodeShape,
   settingRules,
@@ -24,6 +25,7 @@ import type { HinataNodeConfig, IotNodeConfig, LauncherNodeConfig } from "../har
 import type {
   BotConfig, CapabilityId, CoinConfig, DoorConfig, HaEntityConfig, HinataConfig, HostConfig, IotConfig, KeysConfig, ShopConfig, TableConfig,
 } from "../resources/capabilities/catalog.js";
+import type { StoredMijiaAccount } from "../resources/capabilities/mijia-accounts.js";
 import type { StoredHaConnection } from "../resources/capabilities/ha-connections.js";
 import type { IdleSettings } from "../resources/capabilities/idle-power.js";
 import type { ShopLocationSettings } from "../resources/location.js";
@@ -32,7 +34,7 @@ import type { RechargeChannel } from "../resources/recharge-channels.js";
 import type { ShopModel } from "../resources/shop-model.js";
 
 /** An older Home Assistant binding keeps more than these; what is not named here is masked. */
-type HaEntity = Pick<HaEntityConfig, "connectionId" | "entityId">;
+type HaEntity = Pick<HaEntityConfig, "connectionId" | "entityId" | "mijia">;
 
 /** The settings each capability stores. A new capability needs its line here, and so its shape. */
 type CapabilitySettings = {
@@ -77,5 +79,6 @@ nodeShape satisfies Shape<HinataNodeConfig | LauncherNodeConfig | IotNodeConfig>
 shopBotShape satisfies Shape<BotConfigV2>;
 // A rule with no type to check it against does not compile either.
 settingRules satisfies { [Key in keyof typeof settingRules]: Rule<SettingValues[Key]> } satisfies Record<keyof SettingValues, unknown>;
+mijiaAccountRule satisfies Rule<StoredMijiaAccount>;
 haConnectionRule satisfies Rule<StoredHaConnection>;
 locationRule satisfies Rule<ShopLocationSettings>;

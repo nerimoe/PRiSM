@@ -130,7 +130,7 @@ describe("node protocol adapters", () => {
   it("parses unified node.hello, node.heartbeat, rpc_reply, and event.gpio frames", () => {
     expect(parseNodeMessage("launcher", JSON.stringify({ jsonrpc: "2.0", method: "node.hello", params: { version: "0.2.0", model: "Win11" } }))).toEqual({
       kind: "node_hello",
-      hello: { version: "0.2.0", model: "Win11" },
+      hello: { version: "0.2.0", model: "Win11", features: [] },
     });
     expect(parseNodeMessage("launcher", JSON.stringify({ jsonrpc: "2.0", method: "node.heartbeat", params: { program: "maimai" } }))).toEqual({
       kind: "node_heartbeat",

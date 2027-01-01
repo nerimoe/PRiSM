@@ -287,8 +287,8 @@ fn admit(raw: &str, replay: &Mutex<ReplayCache>, now_ms: u64) -> Option<Result<(
 async fn run_session(ws: reqwest_websocket::WebSocket, agent: &Arc<Agent>, booted_at: Instant) {
     let (mut tx, mut rx) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
-    let beat_frame = || node_heartbeat_frame(None, booted_at.elapsed().as_secs(), None);
-    for frame in [node_hello_frame(env!("CARGO_PKG_VERSION"), "PRiSM Agent"), beat_frame()] {
+    let beat_frame = || node_heartbeat_frame(None, booted_at.elapsed().as_secs(), None, None);
+    for frame in [node_hello_frame(env!("CARGO_PKG_VERSION"), "PRiSM Agent", &[]), beat_frame()] {
         if tx.send(Message::Text(frame)).await.is_err() {
             return;
         }

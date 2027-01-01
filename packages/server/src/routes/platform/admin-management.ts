@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { AppBindings } from "../../bindings.js";
 import { jsonError } from "../../http.js";
 import { requireAdmin } from "../../middleware/auth.js";
+import { readLineHost, setLineHost } from "../../gateway/line-host.js";
+import { platformGateway } from "../../gateway/platform-gateway.js";
 
 export const adminManagementRouter = new Hono<AppBindings>();
 const roleInput = z.object({ userId: z.string().min(1), role: z.enum(["user", "admin"]) });
@@ -29,6 +31,24 @@ adminManagementRouter.post("/users/role", async (c) => {
   if ((result as { meta?: { changes?: number } }).meta?.changes === 0)
     jsonError(409, "必须保留至少一位有效管理员", "LAST_ADMIN_REQUIRED");
   return c.json({ ok: true });
+});
+
+/**
+ * Who keeps the connections to Mijia and Home Assistant: the platform gateway,
+ * or the clients in the shops. Reading this never calls the gateway, which
+ * would wake it.
+ */
+adminManagementRouter.get("/line-host", async (c) => {
+  requireAdmin(c);
+  return c.json({ ...await readLineHost(c.env.DB), gatewayBound: !!platformGateway(c.env) });
+});
+
+adminManagementRouter.put("/line-host", async (c) => {
+  requireAdmin(c);
+  const { host } = z.object({ host: z.enum(["clients", "gateway"]) }).parse(await c.req.json());
+  if (host === "gateway" && !platformGateway(c.env)) jsonError(409, "这个环境还没有绑定平台网关，不能切换到常驻模式", "GATEWAY_NOT_BOUND");
+  const { setting, failed } = await setLineHost(c.env, host);
+  return c.json({ ...setting, gatewayBound: !!platformGateway(c.env), failed });
 });
 
 adminManagementRouter.get("/users", async (c) => {

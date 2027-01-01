@@ -6,6 +6,7 @@ mod downloader;
 mod fsdecrypt;
 mod host_ops;
 mod http_download;
+mod lines;
 mod log;
 mod protocol;
 mod sync;
@@ -370,11 +371,12 @@ fn execute_action(state: &Arc<Mutex<LauncherState>>, action: HostAction) -> Resu
     }
 }
 
-fn heartbeat_frame(state: &Arc<Mutex<LauncherState>>, booted_at: Instant) -> String {
+/// `lines` only in the regular beat: an empty list there tells the platform this node keeps none.
+fn heartbeat_frame(state: &Arc<Mutex<LauncherState>>, booted_at: Instant, lines: Option<&[lines::LineHealth]>) -> String {
     let guard = state.lock().ok();
     let program = guard.as_ref().and_then(|s| s.current_program());
     let maintenance = guard.as_ref().map(|s| s.maintenance.enabled);
-    node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs(), maintenance)
+    node_heartbeat_frame(program.as_deref(), booted_at.elapsed().as_secs(), maintenance, lines.map(lines::health_report))
 }
 
 async fn run_session(
@@ -387,15 +389,14 @@ async fn run_session(
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
 
     let model = format!("windows-{}", std::env::consts::ARCH);
-    if tx.send(Message::Text(node_hello_frame(VERSION, &model))).await.is_err() {
+    if tx.send(Message::Text(node_hello_frame(VERSION, &model, &["line.keep"]))).await.is_err() {
         return;
     }
 
-    let send_heartbeat = |state: &Arc<Mutex<LauncherState>>| -> String {
-        heartbeat_frame(state, booted_at)
-    };
+    // Dropped with the session, and its lines with it: the platform hands them out again, maybe to another node.
+    let keeper = lines::LineKeeper::new(out_tx.clone());
 
-    if tx.send(Message::Text(send_heartbeat(&state))).await.is_err() {
+    if tx.send(Message::Text(heartbeat_frame(&state, booted_at, None))).await.is_err() {
         return;
     }
 
@@ -409,7 +410,7 @@ async fn run_session(
     loop {
         tokio::select! {
             _ = beat.tick() => {
-                if let Err(e) = tx.send(Message::Text(send_heartbeat(&state))).await {
+                if let Err(e) = tx.send(Message::Text(heartbeat_frame(&state, booted_at, Some(&keeper.health())))).await {
                     warn!("发送心跳失败: {e}");
                     break;
                 }
@@ -423,7 +424,7 @@ async fn run_session(
             incoming = rx.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        handle_inbound(&text, &state, &out_tx, booted_at);
+                        handle_inbound(&text, &state, &out_tx, &keeper, booted_at);
                     }
                     Some(Ok(Message::Close { .. })) | Some(Err(_)) | None => break,
                     _ => {}
@@ -439,6 +440,7 @@ fn handle_inbound(
     raw: &str,
     state: &Arc<Mutex<LauncherState>>,
     out_tx: &mpsc::Sender<String>,
+    keeper: &lines::LineKeeper,
     booted_at: Instant,
 ) {
     if raw.len() > MAX_INBOUND_FRAME_BYTES {
@@ -451,6 +453,15 @@ fn handle_inbound(
     let Some(method) = frame.method else {
         return;
     };
+
+    if method == "line.keep" {
+        keeper.keep(frame.params);
+        return;
+    }
+    if method == "line.drop" {
+        keeper.stop();
+        return;
+    }
 
     if method == "node.setConfig" {
         let cfg: RuntimeConfig = match serde_json::from_value(frame.params) {
@@ -470,7 +481,7 @@ fn handle_inbound(
             if let Err(e) = res {
                 error!("应用启动配置失败: {e}");
             }
-            let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at));
+            let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at, None));
         });
         return;
     }
@@ -753,7 +764,7 @@ fn handle_inbound(
             Err(err) => rpc_err_frame(&id, &err),
         };
         let _ = tx.try_send(reply);
-        let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at));
+        let _ = tx.try_send(heartbeat_frame(&state_clone, booted_at, None));
     });
 }
 
@@ -973,7 +984,7 @@ mod maintenance_tests {
         execute_action(&shared, HostAction::MaintenanceSet { enabled: true }).unwrap();
         let result = execute_action(&shared, HostAction::Stop).unwrap();
         assert_eq!(result["maintenance"], true);
-        let beat: serde_json::Value = serde_json::from_str(&heartbeat_frame(&shared, Instant::now())).unwrap();
+        let beat: serde_json::Value = serde_json::from_str(&heartbeat_frame(&shared, Instant::now(), None)).unwrap();
         assert_eq!(beat["params"]["maintenance"], true);
         assert!(result["program"].is_null());
         let mut state = Arc::try_unwrap(shared).ok().unwrap().into_inner().unwrap();

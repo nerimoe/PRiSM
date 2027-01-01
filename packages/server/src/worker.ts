@@ -6,6 +6,7 @@ import {
   maintenanceResponse,
 } from "./deployment-gate.js";
 import { dispatchToRelay, relayGateway } from "./gateway/machine-relay-gateway.js";
+import { checkLines } from "./gateway/line-host.js";
 import { purgeExpiredPlatformState } from "./tasks/cron-handlers.js";
 import { fetchWebAsset, isAssetEligiblePath } from "./routes/web-assets.js";
 import type { Env } from "./bindings.js";
@@ -88,6 +89,7 @@ export const worker = {
     // Scheduled price changes apply before anyone enters anyway; the sweep
     // puts them in place for shops nobody visits around the moment.
     await applyAllDuePricingChanges(env);
+    await checkLines(env);
   },
 
   /** Every request the Worker answers itself gets one line (`log.ts`); Cloudflare's own per-call records are off. */
@@ -110,6 +112,7 @@ export const worker = {
 };
 
 export default worker;
+export { GatewayInbox } from "./gateway/gateway-inbox.js";
 export { LiveBilling } from "./durable-objects/live-billing.js";
 export { MachineRelay } from "./durable-objects/machine-relay.js";
 export { ShopHub } from "./durable-objects/shop-hub.js";

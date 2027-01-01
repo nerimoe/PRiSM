@@ -1,3 +1,4 @@
+import { MIJIA_ACCOUNT_PREFIX, withoutMijiaTokens } from "../../../resources/capabilities/mijia-accounts.js";
 import { HA_CONNECTION_PREFIX, HA_CONNECTION_SECRETS } from "../../../resources/capabilities/ha-connections.js";
 import type { LegacyD1Database } from "./compat.js";
 import type { LegacyD1Database as D1Database, LegacyD1PreparedStatement as D1PreparedStatement } from "./compat.js";
@@ -428,6 +429,10 @@ async function readPage(c: C, job: ExportJob, after: number) {
       }
       if (table === "app_settings") {
         const value = JSON.parse(payload) as Record<string, unknown>;
+        if (String(value.key).startsWith(MIJIA_ACCOUNT_PREFIX)) {
+          value.value_json = JSON.stringify(withoutMijiaTokens(JSON.parse(String(value.value_json))));
+          payload = JSON.stringify(value);
+        }
         if (String(value.key).startsWith(HA_CONNECTION_PREFIX)) {
           const connection = JSON.parse(String(value.value_json)) as Record<string, unknown>;
           for (const name of HA_CONNECTION_SECRETS)

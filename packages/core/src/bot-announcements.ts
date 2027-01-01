@@ -36,6 +36,7 @@ export const shopAnnouncementSources = [
   { channel: "api", label: "接口" },
   { channel: "relay", label: "机台" },
   { channel: "ha", label: "Home Assistant" },
+  { channel: "mijia", label: "米家" },
   { channel: "system", label: "自动" },
 ] as const;
 

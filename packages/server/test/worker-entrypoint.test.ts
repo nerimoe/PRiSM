@@ -154,6 +154,7 @@ function createTestEnvironment(): {
       entry_pricing_ids_json TEXT NOT NULL DEFAULT '[]',
       bot_contact TEXT NOT NULL DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS app_settings (
       shop_id TEXT NOT NULL,
       key TEXT NOT NULL,

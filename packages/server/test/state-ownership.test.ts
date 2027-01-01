@@ -100,6 +100,7 @@ const OWNED: Record<string, { writers: string[]; except?: Record<string, string>
       "storage-sql/src/utc-pricing-migration.ts": "moves stored clocks to UTC",
       "server/src/local-server.ts": "gives a new local database its settings",
       "server/src/resources/capabilities/ha-connections.ts": "records how setting up a connection's read-only account went, and brings bindings kept in an older shape onto connections",
+      "server/src/resources/capabilities/mijia-accounts.ts": "keeps the tokens Xiaomi renews, and that it renews them no more",
       "server/src/resources/capabilities/ttlock-service.ts": "keeps the access token the lock provider renews",
       "server/src/routes/platform/shops.ts": "creating a shop lays down what it starts with, which is not an event yet; deleting a shop takes its rows with it",
       "server/src/routes/shops/data/shop-data-jobs.ts": "restoring a backup",

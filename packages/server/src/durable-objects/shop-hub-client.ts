@@ -3,6 +3,7 @@
  * class itself imports can use it without an import cycle.
  */
 import type { Env } from "../bindings.js";
+import type { LineReading } from "../gateway/lines.js";
 import type { HaReport } from "../hardware/aimeio-relay.js";
 import type { IdleSignal } from "../resources/capabilities/idle-power.js";
 import type { MaintenanceNotice } from "../deployment-gate.js";
@@ -16,14 +17,14 @@ type ShopHubNamespace = {
       shopId: string,
       machineId: string,
       channel: string,
-      options?: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+      options?: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string; lines?: boolean; deviceId?: string },
     ): Promise<void>;
     relayOffline(shopId: string, machineId: string, options?: { session?: string }): Promise<void>;
     relayBeat(
       shopId: string,
       machineId: string,
       channel: string,
-      options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string },
+      options: { session?: string; restart?: boolean; kind?: "iot" | "hinata_io" | "launcher"; label?: string; lines?: boolean; deviceId?: string },
       reports: readonly HaReport[],
     ): Promise<void>;
     poweredOff(shopId: string, machineId: string): Promise<void>;
@@ -31,6 +32,9 @@ type ShopHubNamespace = {
     refresh(shopId: string): Promise<void>;
     watching(): Promise<Array<{ machineId: string; leaseUntil: number }>>;
     haReport(shopId: string, machineId: string, report: HaReport): Promise<void>;
+    lineHeard(shopId: string, connectionId: string, heard: LineReading, from?: { machineId: string; term: number }): Promise<void>;
+    linesCheck(shopId: string, open: readonly string[] | null): Promise<void>;
+    mijiaRenew(shopId: string, accountId: string, rejected?: string): Promise<string | null>;
     idleEvents(shopId: string, signals: readonly IdleSignal[]): Promise<void>;
     notifyUser(userId: string, frame: Record<string, unknown>): Promise<void>;
     botsChanged(): Promise<void>;
@@ -51,7 +55,7 @@ type ShopHubNamespace = {
  * back through its own object.
  */
 export type HubCalls = Pick<ShopHubNamespace["getByName"] extends (name: string) => infer Stub ? Stub : never,
-  "shopEvent" | "idleEvents" | "poweredOff" | "pagesChanged">;
+  "shopEvent" | "idleEvents" | "poweredOff" | "pagesChanged" | "mijiaRenew">;
 
 export function shopHub(env: Env, shopId: string) {
   return (env.SHOP_HUB as unknown as ShopHubNamespace | undefined)?.getByName(shopId) ?? null;
@@ -84,6 +88,15 @@ export async function refreshShopHub(env: Env, shopId: string): Promise<void> {
   } catch (error) {
     log.error("could not tell the shop hub to refresh", { shopId, error });
   }
+}
+
+/**
+ * A new access token for a Mijia account whose token was rejected; null when
+ * someone has to sign in again. The hub alone renews, because each renewal
+ * replaces both tokens.
+ */
+export async function renewMijiaToken(env: Env, shopId: string, accountId: string, rejected: string, hub?: HubCalls): Promise<string | null> {
+  return (await (hub ?? shopHub(env, shopId))?.mijiaRenew(shopId, accountId, rejected)) ?? null;
 }
 
 /**

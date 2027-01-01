@@ -1414,10 +1414,10 @@ describe("ShopHub device pages", () => {
       const { hub, sockets, connectionId } = await fixture();
       await openBoard(hub);
       const board = sockets[0] as PageSocket;
-      expect(board.watchers).toEqual([{ type: "watchers", limit: 2, max: 4, watchers: [], standby: 0 }]);
+      expect(board.watchers).toEqual([{ type: "watchers", host: "clients", limit: 2, max: 4, watchers: [], standby: 0 }]);
 
       await hub.relayOnline(SHOP, "a", "chan-a");
-      expect(board.watchers.at(-1)).toEqual({ type: "watchers", limit: 2, max: 4, standby: 0, watchers: [{ id: "a", kind: "device", deviceId: "a", state: "starting" }] });
+      expect(board.watchers.at(-1)).toEqual({ type: "watchers", host: "clients", limit: 2, max: 4, standby: 0, watchers: [{ id: "a", kind: "device", deviceId: "a", state: "starting" }] });
       await hub.haReport(SHOP, "a", states(1, connectionId, [["switch.a", "on", NOON, NOON]]));
       expect(board.watchers.at(-1)!.watchers[0].state).toBe("watching");
 

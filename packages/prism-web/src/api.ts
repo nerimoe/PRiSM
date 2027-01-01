@@ -133,7 +133,7 @@ export type Shop = {
  */
 export type { AnnouncementGroup } from "@prism/core";
 
-export type DeviceEventChannel = "page" | "merchant" | "bot" | "api" | "relay" | "ha" | "system";
+export type DeviceEventChannel = "page" | "merchant" | "bot" | "api" | "relay" | "ha" | "mijia" | "system";
 
 export type DeviceEvent = {
   id: string;

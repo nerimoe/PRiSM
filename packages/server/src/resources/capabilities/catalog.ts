@@ -250,8 +250,19 @@ export type CapabilitySpec<Config> = {
   available(action: ActionName, config: Config, secrets: ReadonlySet<string>, others: ReadonlyMap<CapabilityId, BoundView>): boolean;
 };
 
+const mijiaAt = z.object({ siid: z.number().int(), piid: z.number().int() });
+const mijiaNamed = mijiaAt.extend({ values: z.array(z.tuple([z.number(), z.string()])) });
+const mijiaClimateMap = z.object({
+  on: mijiaAt,
+  mode: mijiaNamed.optional(),
+  target: mijiaAt.extend({ min: z.number(), max: z.number(), step: z.number() }).optional(),
+  fan: mijiaNamed.optional(),
+  room: mijiaAt.optional(),
+});
+
 /**
- * A Home Assistant entity on one of the shop's connections. Bindings from before
+ * A Home Assistant entity on one of the shop's connections, or a device on one
+ * of its Mijia accounts. Bindings from before
  * connections existed have neither field and keep url and token in the
  * `binding` secret until they are adopted.
  */
@@ -259,6 +270,8 @@ const haEntityConfig = z
   .object({
     connectionId: z.string().min(1).optional(),
     entityId: z.string().min(1).optional(),
+    /** Where a Mijia air conditioner keeps its mode, temperature and fan (`mijia-accounts.ts`). */
+    mijia: mijiaClimateMap.optional(),
   })
   .passthrough();
 export type HaEntityConfig = z.infer<typeof haEntityConfig>;

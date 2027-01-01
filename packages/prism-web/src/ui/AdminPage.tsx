@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Api, api, type Ban as BanRecord, type User, type UserSummary } from "../api";
 import { AdminShell, type AdminNavItem } from "./AdminShell";
+import { LineHostPanel } from "./LineHostPanel";
 import { RequireLogin } from "./RequireLogin";
 import { useAuth } from "./AuthContext";
 import {
@@ -339,6 +340,7 @@ function AdminConsole() {
           <div className="grid items-start gap-3.5 lg:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
             {usersPanel}
             <div className="flex flex-col gap-3.5">
+              <LineHostPanel />
               <ExportAllowanceForm />
               {bansPanel}
             </div>

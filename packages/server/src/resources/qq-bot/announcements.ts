@@ -14,7 +14,7 @@ import type { MaintenanceNotice } from "../../deployment-gate.js";
 import { logger } from "../../log.js";
 import { readTenantShop } from "../../middleware/tenant.js";
 import { botConfigView } from "../bot.js";
-import type { StaffPlayerRef } from "../bot-commands.js";
+import { playerInShop, type StaffPlayerRef } from "../bot-commands.js";
 import {
   announcementMessage,
   idleReminderMessage,
@@ -236,12 +236,17 @@ export async function deliverQqOfficialAnnouncements(
     isPrivacyActiveForAnnouncement(env.DB, shopId, announcement),
     readTenantShop(env.DB, shopId).catch(() => null),
   ]);
-  const inShopHint =
+  // Entering and settling say where the player is; anything else (a recharge, a refusal, a seat) has to ask,
+  // or its card would offer staff neither checkout nor entry.
+  const impliedInShop =
     announcement.key === "session.started"
       ? true
       : announcement.key === "checkout.settled" || announcement.key === "session.stopped"
         ? false
         : undefined;
+  let lookedUp: Promise<boolean | undefined> | undefined;
+  const inShopNow = (playerId: string) =>
+    impliedInShop !== undefined ? Promise.resolve(impliedInShop) : (lookedUp ??= playerInShop(env.DB, shopId, playerId));
 
   for (const loaded of bots) {
     const sameBot = announcement.botId === loaded.bot.id;
@@ -274,11 +279,12 @@ export async function deliverQqOfficialAnnouncements(
       const markdownMessage = announcement.markdownValues
         ? worded(announcementMessage(announcement, templates, { markdown: true }))
         : undefined;
+      const inShop = !masked && announcement.player ? await inShopNow(announcement.player.playerId) : undefined;
       const staffPlayer: StaffPlayerRef | undefined = !masked && announcement.player
         ? {
             playerId: announcement.player.playerId,
             displayName: announcement.player.displayName || announcement.player.playerId,
-            ...(inShopHint !== undefined ? { inShop: inShopHint } : {}),
+            ...(inShop !== undefined ? { inShop } : {}),
           }
         : undefined;
       const hasCustomTemplate = hasCustomAnnouncementTemplate(templates, announcement.key);

@@ -8,6 +8,7 @@
     "packages/adapter-sqlite",
     "packages/application",
     "packages/core",
+    "packages/gateway",
     "packages/page-protocol",
     "packages/server",
     "packages/storage-sql",

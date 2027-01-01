@@ -28,10 +28,10 @@ export type DeviceEventActor =
 
 /**
  * Where an event came into the platform: a scanned page, the merchant board, a
- * bot, the HTTP API, a HINATA IO's own channel, a Home Assistant watcher, or a
+ * bot, the HTTP API, a HINATA IO's own channel, a Home Assistant watcher, Mijia, or a
  * rule of the platform's own.
  */
-export type DeviceEventChannel = "page" | "merchant" | "bot" | "api" | "relay" | "ha" | "system";
+export type DeviceEventChannel = "page" | "merchant" | "bot" | "api" | "relay" | "ha" | "mijia" | "system";
 
 /**
  * The way an event took. `resourceId` names the resource it came through when

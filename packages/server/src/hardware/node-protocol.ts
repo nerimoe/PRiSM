@@ -14,6 +14,8 @@
  *   command methods).
  */
 import { z } from "zod";
+import type { Delivery } from "@prism/gateway";
+import { parseLineHeard, type ClientLines } from "../gateway/line-wire.js";
 import {
   isRecord,
   parseCabinetEvent,
@@ -433,6 +435,12 @@ export function encodeNodeHaWatch(kind: NodeKind, watch: HaWatchPayload | null):
   );
 }
 
+/** The lines a node that follows recipes is to keep, all of them; null for none. */
+export function encodeNodeLines(kind: NodeKind, lines: ClientLines | null): string {
+  if (kind === "hinata_io") return JSON.stringify(lines ? { action: "LINE_KEEP", body: lines } : { action: "LINE_DROP", body: {} });
+  return JSON.stringify(lines ? { jsonrpc: "2.0", method: "line.keep", params: lines } : { jsonrpc: "2.0", method: "line.drop", params: {} });
+}
+
 // ---------------------------------------------------------------------------
 // Wire-format decoder (Node -> Server)
 // ---------------------------------------------------------------------------
@@ -476,6 +484,8 @@ export type ArchiveEventMessage = {
 export type NodeHelloMessage = {
   version: string | null;
   model: string | null;
+  /** Optional abilities, such as `line.keep`. */
+  features: string[];
 };
 
 export type NodeHeartbeatMessage = {
@@ -494,6 +504,7 @@ export type NodeInbound =
   | { kind: "cabinet"; snapshot: CabinetSnapshot }
   | { kind: "readers"; readers: IoReader[]; change: { signal: string; reader: IoReader } | null }
   | { kind: "ha_report"; report: HaReport }
+  | { kind: "line_heard"; term: number; delivery: Delivery }
   | { kind: "gpio_event"; event: GpioEventMessage }
   | { kind: "download_event"; event: DownloadEventMessage }
   | { kind: "archive_event"; event: ArchiveEventMessage }
@@ -537,6 +548,9 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
     return { kind: "rpc_reply", id: parsed.id, ...(err ? { error: err } : { result: parsed.result }) };
   }
 
+  const line = parseLineHeard(parsed);
+  if (line) return { kind: "line_heard", ...line };
+
   if (kind === "hinata_io") {
     const hello = parseClientHello(parsed);
     if (hello) return { kind: "io_hello", hello };
@@ -561,6 +575,7 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
       hello: {
         version: typeof params.version === "string" && params.version.trim() ? params.version.trim().slice(0, 64) : null,
         model: typeof params.model === "string" && params.model.trim() ? params.model.trim().slice(0, 64) : null,
+        features: Array.isArray(params.features) ? params.features.filter((item): item is string => typeof item === "string") : [],
       },
     };
   }

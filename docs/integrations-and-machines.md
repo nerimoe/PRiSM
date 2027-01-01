@@ -189,7 +189,7 @@ PRiSM 的机器人已从物理资源（`machines` / `device_capabilities`）彻�
 - **干净的 Markdown 卡片、宽度感知排版与上下文去重按钮**：
   - 默认启用 `richMessages: true`，全量默认回复卡片（`render.ts`、`bot-replies.ts`、`bot-stock.ts`、`roster.ts` 及默认模板）采用紧凑清爽排版：**移除大段 `> ` 灰色引用块与 `***` 分割线**，标题不再冗余拼接 `· {shopName}` 后缀，移除多余引导空话，直接使用标题加粗正文与行内列表。
   - **玩家自查脱敏与店员闭环**：默认 `includePlayerId: false`——普通玩家自查时不再展示内部 `playerId`、自查指令不再冗余拼接个人标识；仅管理群（`role === "admin"`）与单聊中的已绑定店员开启 `includePlayerId: true`，仅 `isStaffUser && (isPrivate || isAdminGroup)` 开启店员快捷按钮（`allowStaffDecorations`），并在 `player` 片段后附带可点击 `<qqbot-cmd-input text="<playerId>" show="<playerId>" />` 及完整的店员 `/billing <playerId>` 钻取与账务微操入口。
-  - **店员玩家卡片不重复操作**：一键执行的操作只做成按钮，文字行 `🛠️ 店员操作` 只放需要再填金额或桌名的 `<qqbot-cmd-input>`（加赠送、加付费、扣余额；在店或状态未知时另有调价结账、代上桌），正文已带玩家 ID 时不再重复玩家（ID 在 `<qqbot-cmd-input text="…">` 里是 URI 编码的，含 `:` 的旧版 ID 也按编码后的形式比对）。回复卡片第一行固定为查询（账单/概览、钱包、记录、物品），其下为处理（在店：代为退场、免单结账、代下桌；不在店：代为入场）与「打开后台」；播报卡片最多两行，完整操作从「玩家概览」进入；在店状态未知时不显示入退场按钮。UUID 形式的 `playerId` 只显示前 8 位，点按仍填入完整 ID。携带玩家 ID 的行内指令一律不用 `<qqbot-cmd-enter>`：该标签没有 `show`，QQ 会直接显示整条命令。
+  - **店员玩家卡片不重复操作**：一键执行的操作只做成按钮，文字行 `🛠️ 店员操作` 只放需要再填金额或桌名的 `<qqbot-cmd-input>`（加赠送、加付费、扣余额；在店或状态未知时另有调价结账、代上桌），正文已带玩家 ID 时不再重复玩家（ID 在 `<qqbot-cmd-input text="…">` 里是 URI 编码的，含 `:` 的旧版 ID 也按编码后的形式比对）。回复卡片第一行固定为查询（账单/概览、钱包、记录、物品），其下为处理（在店：代为退场、免单结账、代下桌；不在店：代为入场）与「打开后台」；播报卡片最多两行，完整操作从「玩家概览」进入，第二行同样按在店状态给出处理按钮（在店：代为退场、免单结账；不在店：代为入场、游玩记录；`checkout.refused` 在状态读不到时也按在店处理——玩家结账受阻后常常直接把钱付给店员就走了，店员补完余额或确认收款后要能在这张卡片上直接代为退场或免单）。**在店状态取真实值**：入场（`session.started`）与结账完成（`checkout.settled` / `session.stopped`）的播报由事件本身决定；其余带玩家的播报（充值购买、充值被拒、入场受阻、余额变动、兑换、上下桌、上机等）以及没有自带状态的店员回复（加赠送、加付费、扣余额、代查钱包/记录/物品等）由 `playerInShop` 查一次 `sessions`，有进行中或已结束未付的场次即算在店，这也是一次结账会结清的范围。店员代玩家执行的命令被拒时（例如代为退场余额不足），回复同样带上这位玩家的卡片，按钮行取代原来指向店员本人的「钱包余额」等提示按钮。查询失败时状态未知，不显示入退场按钮。UUID 形式的 `playerId` 只显示前 8 位，点按仍填入完整 ID。携带玩家 ID 的行内指令一律不用 `<qqbot-cmd-enter>`：该标签没有 `show`，QQ 会直接显示整条命令。
   - **账单类播报用 Markdown 版正文**：结账（`checkout.settled` / `checkout.refused`）和充值购买（`gift.purchased` / `gift.purchase.refused`）的 `{bill}` 是多行内容，纯文本直接放进 Markdown 卡片会层次不清、长行折行。事件订阅器在 `Announcement.values.bill`（纯文本，Koishi / OneBot 与 QQ 降级纯文本时使用，凭证图片也在这里）之外另给 `Announcement.markdownValues.bill`；QQ 官方机器人用 `announcementMessage(…, { markdown: true })` 取 Markdown 版画卡片，店家自定义模板里的 `{bill}` 同样替换成 Markdown 版。Markdown 版不带标题（卡片标题由 `announcementCardTitle` 给出，不再出现「结账完成 / 结算账单」两行标题）也不带图片：结账用 `receiptMarkdown`（先写实付与原价，再分「计费明细 / 封顶优惠 / 优惠与调整 / 余额变动」；只有一段计费时不再单独重复游玩时段），充值购买先写项目、金额与是否发放，付款记录每笔一行「金额 · 平台 · 时间」，交易单号另起一行且不加标签和代码样式（微信单号 32 位，本身就占大半行，再加任何前缀都会折成第三行）。凭证图片作为独立媒体消息跟在卡片后面，卡片与纯文本里都不再留 `[图片]` 占位。
   - **零强制全局底栏 + 自动去重重排（`packQqButtonsIntoRows`）**：`DEFAULT_BOT_QUICK_ACTIONS` 默认为空数组 `[]`（不再向每条回复强制追加 7 个全局按钮，仍可在后台按需选配 `qqOfficial.quickActions` 与 `broadcastQuickActions`）。渲染键盘时先通过 `qqButtonDedupKey` 剔除当前刚执行命令对应的重复按钮（`currentCommandId`）及语义相同的命令/链接按钮，再由 `packQqButtonsIntoRows` 按视觉宽度预算（`buttonVisualUnits`，单排最多 4 格、1–4 列对应宽度上限 `26/14/10/8`，外链按钮预留额外图标宽度 `+4`）自动分排，避免网页直达链接等长按钮被 QQ 客户端截断为「打... 🔗」。
 - **玩家快捷操作与网页自动化引导**：未绑定的 QQ 官方机器人（`qqbot`）用户执行日常命令（如 `/login`、`/wallet`、`/billing`、`/上桌` 等）时**不会直接自动新建空玩家档案**，而是返回 `PLAYER_IDENTITY_NOT_FOUND` 并附带 `/t/:shopCode`「网页自助绑定」入口及 `/bind 绑定码` 引导（单聊附带“前往店铺 QQ 群 `@我` 发送”提示）；玩家打开网页获取绑定码并在群内 `/bind` 时，若该网页账号在本店已有档案则直接挂回原档案，仅当尚无任何档案且店铺启用 `autoRegister` 时才创建新档案。已绑定玩家在 `/login`、`/billing`（余额不足时突出展示「前往网页充值」）、`/wallet`（附带 `<qqbot-cmd-input>` 兑换码快捷输入）、`/list`、`/show`（附带按权限裁剪的开关机按钮与投币/刷卡/续时快捷输入）、`/table.list`、`/items`、`/history`、只读模式拦截、未绑定提示与单聊引导中均获得精准的上下文气泡按钮（如只读拦截展示「打开店铺网页」、空桌列表无多余按钮、`entry` 展示「预览账单」、条件「门锁密码」与「退场结账」）。
@@ -333,6 +333,18 @@ Home Assistant 的地址和令牌是**店铺级**的：一个 Home Assistant 一
 - 保存设备时 `homeAssistant` / `climate` 二选一：`{ connectionId, entityId }` 直接选连接；或沿用旧形状 `{ url, entityId, token? }`，平台按地址找到或新建连接。令牌留空时依次沿用：这个能力原来的令牌、同一地址的另一个 HA 能力的令牌、店里这个地址已有的连接；都没有返回 `HOME_ASSISTANT_TOKEN_REQUIRED`。同一地址、不同令牌会成为两条连接。
 - 旧绑定（url、令牌、实体都在能力密钥 `binding` 里）照常工作，在下次读取店铺设备列表时**自动迁到连接上**：按「地址 + 令牌」生成固定的连接 ID，只在能力行未被改动时改写，所以重复执行或并发执行结果相同；备份正在导出、店铺只读时迁移失败，下次再试。
 - 后台接口（店长、管理员；令牌永不返回）：`GET /api/v1/merchant/ha-connections?shopId=` 列出连接与使用它的能力数；`PATCH /ha-connections/:id?shopId=` 改 `url` / `token`；`DELETE` 仅限无设备使用（否则 `HA_CONNECTION_IN_USE`）；`GET /ha-connections/:id/entities?shopId=` 实时读取 HA 的 `switch`、`input_boolean`、`climate` 实体，供设备编辑器选择。
+
+#### 米家账号
+
+电源和空调也可以直接绑到米家账号上，不经过 Home Assistant。平台以小米官方 Home Assistant 集成的身份登录，目前只支持中国大陆区账号。
+
+- **存储**：每个账号是 `app_settings` 的一行 `devices.mijia_account:<id>`，`id` 以 `mi_` 开头，由小米账号的 openId 算出，所以同一个账号重新登录后设备绑定不变。令牌用平台密钥加密。能力配置里仍是 `connectionId` 和 `entityId`：开关是 `<did>/<siid>/<piid>`（排插每一路一个），空调是 `<did>`，另有 `mijia` 记下它的开关、模式、温度、风速、室温各在哪个属性。这份对应在绑定时从 miot-spec.org 查一次，之后不再查。
+- **登录**：小米只允许跳回 `http://homeassistant.local:8123`，那里没有东西，所以要店家把地址栏的网址贴回来。`POST /api/v1/merchant/mijia-accounts/sign-in?shopId=` 返回 `{ url, ticket }`，`ticket` 是加密的、30 分钟有效、只能由同一个人在同一家店用；`POST /mijia-accounts?shopId=` 收 `{ ticket, address }`。贴成了授权页自己的网址返回 `MIJIA_NOT_CONFIRMED`，来自另一次登录返回 `MIJIA_OTHER_SIGN_IN`。
+- **其它接口**：`GET /mijia-accounts` 列出账号；`GET /mijia-accounts/:id/devices` 列出能绑的开关和空调；`DELETE` 仅限没有设备使用（否则 `MIJIA_ACCOUNT_IN_USE`）。令牌永不返回。
+- **续期**：令牌有效 3 天，剩不到 36 小时时由每小时的定时任务续。每次续期两个令牌都会换新，所以只有店铺 Hub 续，一次一个；别处发现令牌失效时请 Hub 续（`mijiaRenew`）。小米不肯再续而令牌也用不了时，账号标为 `signInNeeded`，编辑器提示重新登录。
+- **实时状态**：每个有设备在用的账号有一条连接，只订阅用到的属性和设备上下线。谁来保持它由平台的[连接方式](gateway.md#两种模式常驻和分发)决定：常驻模式是平台网关；分发模式是店里的**一台**启动器或 HINATA IO。只给一台，是因为小米的推送服务会断开同一身份较早的那条连接；名额被不支持的客户端占满时，会为它多用一台。连接打开后 Hub 读一次全量，存好才算实时，之后推送直接写 `device_state`，与监听者的上报走同一段代码：播报、闲置计时、玩家页和看板的推送都一样，来源记为 `mijia`。连接断开就退出实时；读全量失败每分钟重试。
+- **兜底**：常驻模式下每小时问网关一次它保持着哪些连接，没打开的重新打开并先退出实时，属于已删除店铺的关掉；网关整个停掉而没有通知时，最多要等到这时才发现。分发模式下客户端每 60 秒的心跳就是租约，150 秒没有消息就换一台。
+- **备份**：账号随店铺备份导出，但不带令牌，恢复后要重新登录：两家店用同一份令牌会互相把对方续掉。
 
 #### 只读账号（实时状态用）
 
@@ -520,6 +532,10 @@ IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报�
 
 ### 店铺 Hub：谁替店里盯着 Home Assistant，以及设备状态的两种模式
 
+> 这一节说的是**分发模式**，由店里的客户端保持连接；常驻模式下没有监听者，见 [gateway.md](gateway.md#两种模式常驻和分发)。
+>
+> 监听者分新旧两种。启动器和新版 HINATA IO 在 hello 里声明 `line.keep`，平台给它们完整的连接配方，它们不认识任何协议，只把听到的原样交回；米家账号只能给这种客户端。旧版 HINATA IO、IoT 节点和 Bot 只会监听 Home Assistant，收到的仍是下面的 `HA_WATCH`。两种可以在同一家店混用，任期、租约、名额和去重的规则相同。优先级：IoT 节点 > Bot > 稳定 IO > 启动器 > 普通 IO。启动器随它所在的机台一起断电，所以机台关机时与该机台的 IO 一样待确认。
+
 每家店有一个 `ShopHub` Durable Object（binding `SHOP_HUB`，迁移 tag `shop-hub-v1`，名字是店铺 ID），它从店里**在线的独立 IoT 硬件节点、Bot 和直连 HINATA IO 中按优先级（IoT 节点 > Bot > 稳定 IO > 普通 IO）挑最多两个**（默认两个，平台管理员可按店铺调整，见下），让它们用只读令牌订阅 Home Assistant（`subscribe_entities`），把状态变化经已有的连接报回来。HA 不必暴露到公网（监听者在局域网里也行），节点连进来的 WebSocket 照常可以休眠。Bot 的 WebSocket、玩家资源页和商户看板的 WebSocket 都进这个对象；只有边缘节点直连走每节点一个的 `MachineRelay`。
 
 #### 两种模式（按 Home Assistant 连接）
@@ -605,6 +621,8 @@ Hub 只在计时器到点时被唤醒，到点后不再读取店里的状态去�
 **空调随最后一台机器**：没有自己的计时器。一次闲置关机之后，一旦没有任何计时器剩下（上桌的、被标记的、没有开关但在用的机台都算剩下，「从不自动关机」的不算），关掉所有没有明确关着的空调；店里没人的计时器到点时也一起关。没有电源绑定的 IO 机台同样有计时器，到期时没有东西可关，只是不再算作在用。
 
 **共用一个开关的资源**（同一条 HA 连接上的同一个实体）共用一个计时器：任何一台投币、刷卡都重设它，到期只下发一次关机，预告列出全部受影响的资源。任一资源设了「从不自动关机」，整组不关。
+
+**换绑电源**（例如从 Home Assistant 换到米家，或换成另一个插座）：计时器跟着资源走。计时器按开关记，Hub 每次处理闲置事件或到点时先对照当前绑定，把旧开关上的计时器移到新开关（`rebindIdle`），已经延迟的时间保留；新开关已有计时器时取较晚的时刻。旧开关上已发出、只等确认的关机不再重发。
 
 **Hub 不知道开着的设备没有计时器**：没有东西上报、也没有经过平台开机或使用的设备，平台不知道它开着，不会去关。事件驱动连接上的设备由 Home Assistant 的上报告诉 Hub；首次上报就是「开」的，按 HA 说的开机时刻启动计时器。
 
