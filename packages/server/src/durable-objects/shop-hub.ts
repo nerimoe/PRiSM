@@ -27,7 +27,7 @@ import type { MaintenanceNotice } from "../deployment-gate.js";
 import { findBotByToken } from "../resources/bot.js";
 import { botMessage, maskBotMessagePlayers, normalizeBotCommandToken, normalizeBotReplyChannel, parseBotChatChannel, parseBotConfigV2, resolveBotCommand, resolveBotV2AnnouncementDeliveries, resolveBotV2ChatPolicy, resolveBotV2ScheduledRules, type BotCommandAliasMap, type BotMessage } from "@prism/core";
 import {
-  applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake,
+  applyIdleEvent, climatePower, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake, rebindIdle,
   parseIdleSettings, setIdleEmpty, settleIdleOff,
   type IdleSettings, type IdleSignal, type IdleTimers,
 } from "../resources/capabilities/idle-power.js";
@@ -1701,8 +1701,11 @@ export class ShopHub extends BaseDurableObject<Env> {
     await this.idleWork(async () => {
       const now = Date.now();
       let { timers, settings } = await this.idleState(shopId);
+      const devices = Object.keys(timers.entries).length || signals.some((signal) => "deviceId" in signal)
+        ? await idleGroups(this.env.DB, shopId) : null;
+      // A resource may have been bound to another switch since: its timer goes with it, before anything moves or ends it.
+      if (devices) rebindIdle(timers, devices.groups);
       if (signals.some((signal) => signal.kind === "settings")) ({ timers, settings } = await this.idleStartOver(shopId, timers));
-      const devices = signals.some((signal) => "deviceId" in signal) ? await idleGroups(this.env.DB, shopId) : null;
       let seats = false;
       for (const signal of signals) {
         if (signal.kind === "settings") continue;

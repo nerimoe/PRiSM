@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
-  applyIdleEvent, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake, parseIdleSettings,
+  applyIdleEvent, dueIdle, emptyIdleTimers, idleBusy, idleScheduleOf, idleSettingsChanged, nextIdleWake, parseIdleSettings, rebindIdle,
   RETRY_OFF_MS, setIdleEmpty, settleIdleOff,
   type IdleTimers,
 } from "../src/resources/capabilities/idle-power.js";
@@ -348,5 +348,35 @@ describe("editing the rules", () => {
     expect(state.entries["k:m1"]!.marked).toBe(true);
     idleSettingsChanged(state);
     expect(offKeys(dueIdle(state, rules(), T + 11 * MIN, null))).toEqual(["k:m1"]);
+  });
+});
+
+describe("a resource bound to another switch", () => {
+  const on = (key: string, ...ids: string[]) => ({ key, ids, power: true });
+  const bound = (...groups: Array<ReturnType<typeof on>>) => new Map(groups.flatMap((group) => group.ids.map((id) => [id, group] as const)));
+
+  it("takes its timer along, with the later of two times when the new switch has one", () => {
+    const state = timers();
+    applyIdleEvent(state, { kind: "on", ...on("ha", "m1") }, T);
+    applyIdleEvent(state, { kind: "activity", ...on("mi", "m1"), until: T + 90 * MIN }, T + 5 * MIN);
+    rebindIdle(state, bound(on("mi", "m1")));
+    expect(Object.keys(state.entries)).toEqual(["mi"]);
+    expect(idleScheduleOf(state, rules(), T)).toEqual({ m1: T + 90 * MIN });
+  });
+
+  it("keeps both timers when two resources swap switches", () => {
+    const state = timers();
+    applyIdleEvent(state, { kind: "on", ...on("a", "m1") }, T);
+    applyIdleEvent(state, { kind: "on", ...on("b", "m2") }, T + 5 * MIN);
+    rebindIdle(state, bound(on("b", "m1"), on("a", "m2")));
+    expect(idleScheduleOf(state, rules(), T)).toEqual({ m1: T + 10 * MIN, m2: T + 15 * MIN });
+  });
+
+  it("does not send an accepted power-off again through the new switch", () => {
+    const state = timers();
+    applyIdleEvent(state, { kind: "on", ...on("ha", "m1"), seen: true }, T);
+    settleIdleOff(state, "ha", true, T + 10 * MIN);
+    rebindIdle(state, bound(on("mi", "m1")));
+    expect(state.entries).toEqual({});
   });
 });

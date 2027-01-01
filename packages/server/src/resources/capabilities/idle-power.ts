@@ -193,6 +193,44 @@ export function applyIdleEvent(timers: IdleTimers, event: IdleEvent, now: number
   restart(entry);
 }
 
+/**
+ * Resources are bound to other switches than when their timers were started:
+ * move each timer to the switch its resource is on now. Left under the old one
+ * it would be a second timer nothing reaches, and switch the device off through
+ * its new binding whatever had been used or kept since.
+ */
+export function rebindIdle(timers: IdleTimers, groups: ReadonlyMap<string, { key: string; ids: string[]; power: boolean }>): void {
+  const entries: IdleTimers["entries"] = {};
+  const moves: Array<{ entry: IdleEntry; group: { key: string; ids: string[]; power: boolean } }> = [];
+  for (const [key, entry] of Object.entries(timers.entries)) {
+    const now = new Map(entry.ids.flatMap((id) => {
+      const group = groups.get(id);
+      return group ? [[group.key, group] as const] : [];
+    }));
+    const same = now.get(key);
+    // With none of its resources known any more there is no switch to move it to.
+    if (same || !now.size) entries[key] = same ? { ...entry, ids: same.ids } : entry;
+    // A power-off already accepted was only waiting for the old switch to confirm it.
+    if (!entry.sent) for (const group of now.values()) if (group.key !== key) moves.push({ entry, group });
+  }
+  // Two resources may have swapped switches, so nothing moves until every timer has been looked at.
+  for (const { entry, group } of moves) {
+    const known = entries[group.key];
+    const until = Math.max(entry.until ?? 0, known?.until ?? 0);
+    entries[group.key] = {
+      ids: group.ids,
+      power: group.power,
+      at: Math.max(entry.at, known?.at ?? 0),
+      ...(until ? { until } : {}),
+      ...(entry.held || known?.held ? { held: true } : {}),
+      // Whether the new switch reports itself is for its own reports to say.
+      ...(known?.seen ? { seen: true } : {}),
+      ...(!known && entry.warned ? { warned: entry.warned } : {}),
+    };
+  }
+  timers.entries = entries;
+}
+
 /** The shop became empty or stopped being so. A marked device is judged again under the other rule. */
 export function setIdleEmpty(timers: IdleTimers, empty: boolean, now: number): void {
   if (empty === (timers.emptySince !== null)) return;
