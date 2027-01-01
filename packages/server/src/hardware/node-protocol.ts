@@ -6,12 +6,11 @@
  * announces passive runtime metadata on connect (`hello`), sends periodic
  * heartbeats, receives pushed runtime configuration, and answers RPC commands.
  *
- * Only the wire framing differs by `NodeKind`:
- * - `hinata_io`: keeps its existing action/JSON-RPC hybrid protocol so deployed
- *   IO builds keep working unchanged.
- * - `launcher` & `iot`: speak uniform JSON-RPC 2.0 (`node.hello`,
- *   `node.heartbeat`, `node.setConfig`, `ha.watch`, `ha.unwatch`, and typed
- *   command methods).
+ * All of them speak JSON-RPC 2.0 (`node.hello`, `node.heartbeat`,
+ * `node.setConfig`, `line.keep`, and typed command methods). A HINATA IO that
+ * predates this speaks an action/JSON-RPC hybrid of its own; it is told apart
+ * before anything is said, by `NODE_PROTOCOL_HEADER` on the request that opens
+ * the connection, and one connection never mixes the two.
  */
 import { z } from "zod";
 import type { Delivery } from "@prism/gateway";
@@ -30,6 +29,7 @@ import {
   type IoEvent,
   type IoHeartbeat,
   type IoReader,
+  type RelayMessage,
 } from "./aimeio-relay.js";
 
 export type HaHealth = IoHeartbeat["ha"][number];
@@ -38,6 +38,22 @@ export const nodeKinds = ["hinata_io", "launcher", "iot", "agent"] as const;
 export type NodeKind = (typeof nodeKinds)[number];
 
 export const nodeKindSchema = z.enum(nodeKinds);
+
+/**
+ * Said by a client as it connects, and answered by a platform that knows it:
+ * from then on everything on the connection is the node protocol. A HINATA IO
+ * and a shop bot have to say it, because older ones speak dialects of their own.
+ */
+export const NODE_PROTOCOL_HEADER = "x-prism-node-protocol";
+export const NODE_PROTOCOL = "1";
+
+export const asksForNodeProtocol = (request: Request): boolean => request.headers.get(NODE_PROTOCOL_HEADER)?.trim() === NODE_PROTOCOL;
+
+/** What a connection is written in: the node protocol, or an older HINATA IO's own dialect. */
+export type NodeWire = "rpc" | "action";
+
+/** One JSON-RPC 2.0 message. */
+export const rpcFrame = (message: Record<string, unknown>): string => JSON.stringify({ jsonrpc: "2.0", ...message });
 
 // ---------------------------------------------------------------------------
 // Node-own stored configuration (`shop_nodes.config_json`)
@@ -211,7 +227,10 @@ export type IotRuntimeConfig = {
 /** The Agent installs Launcher updates on kiosk machines, under the Launcher's own settings. */
 export type AgentRuntimeConfig = Pick<LauncherRuntimeConfig, "allowedRoots" | "updateSource">;
 
-export type NodeRuntimeConfig = LauncherRuntimeConfig | IotRuntimeConfig | AgentRuntimeConfig;
+/** `cabinetMonitor`: read the cabinet's own books and report what changes in them. */
+export type HinataRuntimeConfig = { cabinetMonitor: boolean };
+
+export type NodeRuntimeConfig = LauncherRuntimeConfig | IotRuntimeConfig | AgentRuntimeConfig | HinataRuntimeConfig;
 
 // ---------------------------------------------------------------------------
 // Commands & RPC replies
@@ -396,16 +415,27 @@ export type HaWatchPayload = {
 // Wire-format encoders (Server -> Node)
 // ---------------------------------------------------------------------------
 
-export function encodeNodeConfig(kind: NodeKind, config: NodeRuntimeConfig): string | null {
-  if (kind === "hinata_io") return null;
-  return JSON.stringify({ jsonrpc: "2.0", method: "node.setConfig", params: config });
+export function encodeNodeConfig(wire: NodeWire, config: NodeRuntimeConfig): string | null {
+  if (wire === "rpc") return rpcFrame({ method: "node.setConfig", params: config });
+  // The one setting an older IO takes, by the method it has for it.
+  if (!("cabinetMonitor" in config)) return null;
+  return rpcFrame({ method: "io.setLiveConfig", params: { key: "cabinetMonitor", value: config.cabinetMonitor ? "1" : "0" } });
+}
+
+/** A card or a key press, as `RelayMessage` holds it, for a node that speaks the node protocol. */
+export function encodeNodeAction(message: RelayMessage): string | null {
+  const { message_id: id, ...params } = isRecord(message.body) ? message.body : {};
+  // What a card leads to comes as events that name its `source`, so the request needs no name of its own.
+  if (message.action === "SET_CARD") return rpcFrame({ id: crypto.randomUUID(), method: "card.set", params });
+  if (message.action === "KEY_PRESS") return rpcFrame({ id, method: "key.press", params });
+  return null;
 }
 
 export function encodeNodeCommand(
-  kind: NodeKind,
+  wire: NodeWire,
   input: { id: string; method: string; params: Record<string, unknown>; expiresAt: number },
 ): string {
-  if (kind === "hinata_io" && input.method === "key.press") {
+  if (wire === "action" && input.method === "key.press") {
     return JSON.stringify({
       action: "KEY_PRESS",
       body: {
@@ -424,8 +454,8 @@ export function encodeNodeCommand(
   });
 }
 
-export function encodeNodeHaWatch(kind: NodeKind, watch: HaWatchPayload | null): string {
-  if (kind === "hinata_io") {
+export function encodeNodeHaWatch(wire: NodeWire, watch: HaWatchPayload | null): string {
+  if (wire === "action") {
     return JSON.stringify(watch ? { action: "HA_WATCH", body: watch } : { action: "HA_UNWATCH", body: {} });
   }
   return JSON.stringify(
@@ -436,8 +466,8 @@ export function encodeNodeHaWatch(kind: NodeKind, watch: HaWatchPayload | null):
 }
 
 /** The lines a node that follows recipes is to keep, all of them; null for none. */
-export function encodeNodeLines(kind: NodeKind, lines: ClientLines | null): string {
-  if (kind === "hinata_io") return JSON.stringify(lines ? { action: "LINE_KEEP", body: lines } : { action: "LINE_DROP", body: {} });
+export function encodeNodeLines(wire: NodeWire, lines: ClientLines | null): string {
+  if (wire === "action") return JSON.stringify(lines ? { action: "LINE_KEEP", body: lines } : { action: "LINE_DROP", body: {} });
   return JSON.stringify(lines ? { jsonrpc: "2.0", method: "line.keep", params: lines } : { jsonrpc: "2.0", method: "line.drop", params: {} });
 }
 
@@ -511,7 +541,8 @@ export type NodeInbound =
   | { kind: "game_restarted"; program: string }
   | { kind: "io_event"; event: IoEvent };
 
-function parseHaHealthList(raw: unknown): HaHealth[] | undefined {
+/** How each line or Home Assistant connection a client keeps is doing, as a heartbeat's `ha` says it. */
+export function parseHaHealthList(raw: unknown): HaHealth[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const ha: HaHealth[] = [];
   for (const item of raw) {
@@ -528,7 +559,42 @@ function parseHaHealthList(raw: unknown): HaHealth[] | undefined {
   return ha;
 }
 
-export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | null {
+/** What `node.hello` says, of whichever client. */
+function parseNodeHello(value: unknown): NodeHelloMessage & { game?: string } {
+  const params = isRecord(value) ? value : {};
+  const text = (raw: unknown) => (typeof raw === "string" && raw.trim() ? raw.trim().slice(0, 64) : null);
+  return {
+    version: text(params.version),
+    model: text(params.model),
+    features: Array.isArray(params.features) ? params.features.filter((item): item is string => typeof item === "string") : [],
+    ...(typeof params.game === "string" ? { game: params.game } : {}),
+  };
+}
+
+/**
+ * A HINATA IO's own messages. Only its hello and its beat are written
+ * differently in the node protocol; both come out as the same inbound.
+ */
+function parseIoMessage(wire: NodeWire, parsed: Record<string, unknown>, raw: string): NodeInbound | null {
+  if (wire === "rpc" && parsed.method === "node.hello") {
+    const { version, features, game } = parseNodeHello(parsed.params);
+    return { kind: "io_hello", hello: { events: [], e2ee: false, authenticated: true, features, ioVersion: version, ...(game ? { game } : {}) } };
+  }
+  const hello = wire === "action" ? parseClientHello(parsed) : null;
+  if (hello) return { kind: "io_hello", hello };
+  const heartbeat = parseHeartbeat(wire === "rpc" && parsed.method === "node.heartbeat" ? { ...parsed, method: "io.heartbeat" } : parsed);
+  if (heartbeat) return { kind: "io_heartbeat", ...heartbeat };
+  const books = parseCabinetEvent(parsed);
+  if (books) return { kind: "cabinet", snapshot: books };
+  const readers = parseReadersEvent(parsed);
+  if (readers) return { kind: "readers", ...readers };
+  const report = parseHaStates(parsed);
+  if (report) return { kind: "ha_report", report };
+  const event = parseIoEvent(raw);
+  return event ? { kind: "io_event", event } : null;
+}
+
+export function parseNodeMessage(kind: NodeKind, raw: string, wire: NodeWire = kind === "hinata_io" ? "action" : "rpc"): NodeInbound | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -551,33 +617,12 @@ export function parseNodeMessage(kind: NodeKind, raw: string): NodeInbound | nul
   const line = parseLineHeard(parsed);
   if (line) return { kind: "line_heard", ...line };
 
-  if (kind === "hinata_io") {
-    const hello = parseClientHello(parsed);
-    if (hello) return { kind: "io_hello", hello };
-    const heartbeat = parseHeartbeat(parsed);
-    if (heartbeat) return { kind: "io_heartbeat", ...heartbeat };
-    const books = parseCabinetEvent(parsed);
-    if (books) return { kind: "cabinet", snapshot: books };
-    const readers = parseReadersEvent(parsed);
-    if (readers) return { kind: "readers", ...readers };
-    const report = parseHaStates(parsed);
-    if (report) return { kind: "ha_report", report };
-    const event = parseIoEvent(raw);
-    if (event) return { kind: "io_event", event };
-    return null;
-  }
+  if (kind === "hinata_io") return parseIoMessage(wire, parsed, raw);
 
   // Unified JSON-RPC 2.0 notifications for `launcher` and `iot`
   if (parsed.method === "node.hello") {
-    const params = isRecord(parsed.params) ? parsed.params : {};
-    return {
-      kind: "node_hello",
-      hello: {
-        version: typeof params.version === "string" && params.version.trim() ? params.version.trim().slice(0, 64) : null,
-        model: typeof params.model === "string" && params.model.trim() ? params.model.trim().slice(0, 64) : null,
-        features: Array.isArray(params.features) ? params.features.filter((item): item is string => typeof item === "string") : [],
-      },
-    };
+    const { version, model, features } = parseNodeHello(parsed.params);
+    return { kind: "node_hello", hello: { version, model, features } };
   }
 
   if (parsed.method === "node.heartbeat") {

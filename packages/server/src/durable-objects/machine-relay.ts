@@ -29,11 +29,16 @@ import {
   type RelayMessage,
 } from "../hardware/aimeio-relay.js";
 import {
+  asksForNodeProtocol,
+  encodeNodeAction,
   encodeNodeCommand,
   encodeNodeConfig,
   encodeNodeHaWatch,
   encodeNodeLines,
+  NODE_PROTOCOL,
+  NODE_PROTOCOL_HEADER,
   parseNodeMessage,
+  type NodeWire,
   type IotNodeConfig,
   type NodeCallReply,
   type NodeKind,
@@ -125,6 +130,8 @@ type Channel = {
  */
 type Attachment = ClientCapabilities & {
   kind?: NodeKind;
+  /** A HINATA IO that speaks the node protocol; an older one is spoken to in its own dialect. Other kinds always do. */
+  rpc?: true;
   e2ee?: boolean;
   ha?: boolean;
   /** It follows recipes for lines (`gateway/lines.ts`). */
@@ -292,6 +299,17 @@ export class MachineRelay extends BaseDurableObject<Env> {
     return (ws.deserializeAttachment() as Attachment | null)?.kind ?? "hinata_io";
   }
 
+  /** What this connection is written in, both ways and for as long as it lasts. */
+  private socketWire(ws: WebSocket): NodeWire {
+    return this.socketKind(ws) !== "hinata_io" || (ws.deserializeAttachment() as Attachment | null)?.rpc ? "rpc" : "action";
+  }
+
+  /** A card or a key press, as this connection reads it. */
+  private actionFrame(ws: WebSocket, message: RelayMessage): string {
+    const frame = this.socketWire(ws) === "rpc" ? encodeNodeAction(message) : null;
+    return frame ?? (prepareMessageForClient(JSON.stringify(message), this.socketCapabilities(ws)) as string);
+  }
+
   /** Live status of the node owning this relay Durable Object. */
   async nodeStatus(): Promise<NodeLiveStatus> {
     const channel = await this.channel();
@@ -315,7 +333,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     if (!live.length) return { delivered: false };
     let delivered = false;
     for (const ws of live) {
-      const frame = encodeNodeConfig(this.socketKind(ws), config);
+      const frame = encodeNodeConfig(this.socketWire(ws), config);
       if (!frame) continue;
       try {
         ws.send(frame);
@@ -339,8 +357,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     if (this.nodeCalls.has(id)) return { ok: false, error: "指令已在执行" };
     const expiresAt = options.expiresAt ?? Date.now() + 30_000;
     const timeoutMs = Math.min(Math.max(options.timeoutMs ?? NODE_CALL_TIMEOUT_MS, 1_000), MAX_NODE_CALL_TIMEOUT_MS);
-    const kind = this.socketKind(ws);
-    const frame = encodeNodeCommand(kind, { id, method, params, expiresAt });
+    const frame = encodeNodeCommand(this.socketWire(ws), { id, method, params, expiresAt });
     if (TEXT_ENCODER.encode(frame).byteLength > MAX_NODE_FRAME_BYTES) {
       return { ok: false, error: "指令负载超过 WebSocket 传输上限" };
     }
@@ -585,10 +602,12 @@ export class MachineRelay extends BaseDurableObject<Env> {
     const iotHaWatch = kind === "iot" && (nodeRecord ? (nodeRecord.config as IotNodeConfig).haWatch !== false : true);
     const session = crypto.randomUUID();
 
+    const rpc = kind === "hinata_io" && asksForNodeProtocol(request);
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({
       ...capabilities,
       kind,
+      ...(rpc ? { rpc } : {}),
       ...(iotHaWatch ? { ha: true } : {}),
       session,
       seenAt: Date.now(),
@@ -607,7 +626,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       const stored = await this.storedCard();
       if (stored) {
         try {
-          server.send(prepareMessageForClient(JSON.stringify(stored.message), capabilities));
+          server.send(this.actionFrame(server, stored.message));
         } catch {
           // Socket already gone; the next command will deliver the state again.
         }
@@ -616,7 +635,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       // Push server-derived runtime configuration immediately on connect.
       if (nodeRecord) {
         const runtimeConfig = await deriveNodeRuntimeConfig(this.env.DB, shopId, nodeRecord, this.env.URL_ENCRYPTION_KEY).catch(() => null);
-        const encoded = runtimeConfig ? encodeNodeConfig(kind, runtimeConfig) : null;
+        const encoded = runtimeConfig ? encodeNodeConfig("rpc", runtimeConfig) : null;
         if (encoded) {
           try { server.send(encoded); } catch { /* socket already gone */ }
         }
@@ -634,7 +653,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       }
     }
 
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, { status: 101, webSocket: client, ...(rpc ? { headers: { [NODE_PROTOCOL_HEADER]: NODE_PROTOCOL } } : {}) });
   }
 
   /** The card to hand a reconnecting device, dropping one that has lapsed. */
@@ -853,10 +872,9 @@ export class MachineRelay extends BaseDurableObject<Env> {
       };
     }
     if (store) await this.ctx.storage.put<StoredCard>(STATE_KEY, { message, ...store });
-    const encoded = JSON.stringify(message);
     for (const ws of agents) {
       try {
-        ws.send(prepareMessageForClient(encoded, this.socketCapabilities(ws)));
+        ws.send(this.actionFrame(ws, message));
       } catch {
         // A dead socket is reaped by the runtime; the others still receive it.
       }
@@ -880,7 +898,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
     await this.markSeen(ws);
 
     const kind = this.socketKind(ws);
-    const inbound = parseNodeMessage(kind, message);
+    const inbound = parseNodeMessage(kind, message, this.socketWire(ws));
     if (!inbound) return;
 
     // Unified JSON-RPC reply handling across all node kinds.
@@ -1144,7 +1162,7 @@ export class MachineRelay extends BaseDurableObject<Env> {
       } satisfies Attachment);
       if (hello.ioVersion) await this.ioVersion(hello.ioVersion);
       if (hello.authenticated && !hello.e2ee) {
-        ws.send(JSON.stringify({ jsonrpc: "2.0", method: "io.setLiveConfig", params: { key: "cabinetMonitor", value: "1" } }));
+        ws.send(encodeNodeConfig(this.socketWire(ws), { cabinetMonitor: true })!);
       }
       const channel = await this.channel();
       const key = channel ? watcherKeyOf(channel) : "";
@@ -1507,23 +1525,23 @@ export class MachineRelay extends BaseDurableObject<Env> {
 
   /** Hand this node the lines it is to keep, or with `null` take them away. */
   async keepLines(lines: ClientLines | null, session?: string): Promise<{ ok: boolean }> {
-    return this.assign((kind) => encodeNodeLines(kind, lines), session);
+    return this.assign((wire) => encodeNodeLines(wire, lines), session);
   }
 
   /**
    * Hand this node the Home Assistant watch for the shop, or take it away with
-   * `null`. Uses the node's wire adapter (`HA_WATCH` for HINATA IO, JSON-RPC
-   * `ha.watch` for IoT/newer nodes).
+   * `null`. For one that does not follow recipes: an older HINATA IO (`HA_WATCH`)
+   * or an IoT controller (`ha.watch`).
    */
   async watchHa(watch: HaWatch | null, session?: string): Promise<{ ok: boolean }> {
-    return this.assign((kind) => encodeNodeHaWatch(kind, watch), session);
+    return this.assign((wire) => encodeNodeHaWatch(wire, watch), session);
   }
 
-  private async assign(encode: (kind: NodeKind) => string, session?: string): Promise<{ ok: boolean }> {
+  private async assign(encode: (wire: NodeWire) => string, session?: string): Promise<{ ok: boolean }> {
     const socket = this.watchers().find((ws) => !session || (ws.deserializeAttachment() as Attachment | null)?.session === session);
     if (!socket) return { ok: false };
     try {
-      socket.send(encode(this.socketKind(socket)));
+      socket.send(encode(this.socketWire(socket)));
       // Its watch changed hands: what it says at its next beat is news to the hub again.
       const attachment = (socket.deserializeAttachment() ?? {}) as Attachment;
       if (attachment.standbyToldAt !== undefined) {

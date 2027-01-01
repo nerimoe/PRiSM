@@ -529,6 +529,39 @@ describe("lines kept by the clients in a shop", () => {
     expect(bot.task()).toEqual({ type: "line.drop" });
   });
 
+  it("has a bot that speaks the node protocol keep the lines, one beat renewing them all", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    const ws = {
+      tags: ["bot"], sent: [] as any[], attachment: { kind: "bot", token: "t", shopCode: "code", reminderLeadMs: null, id: "b1", rpc: true } as unknown,
+      send(text: string) { this.sent.push(JSON.parse(text)); }, serializeAttachment(value: unknown) { this.attachment = value; }, deserializeAttachment() { return this.attachment; },
+    };
+    f.sockets.push(ws);
+    const says = (method: string, params: unknown) => f.hub.webSocketMessage(ws as any, JSON.stringify({ jsonrpc: "2.0", method, params }));
+    const tasks = () => ws.sent.filter((one) => one.method.startsWith("line."));
+    await says("node.hello", { version: "0.10.0", features: ["line.keep"] });
+    expect(tasks().at(-1)).toMatchObject({ jsonrpc: "2.0", method: "line.keep", params: { lines: [{ id: "ha_1" }, { id: "mi_1" }] } });
+    const { term } = tasks().at(-1).params;
+    const open = (line: string) => says("line.heard", { term, line, now: Date.now(), dropped: 0, events: [{ type: "open", at: Date.now() }] });
+    await open("mi_1");
+    expect((await f.live("m1")).watching).toBe(true);
+    const lease = async () => (await f.hub.watching())[0]!.leaseUntil;
+    const before = await lease();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await says("node.heartbeat", { ha: [{ term, connection: "ha_1", connected: true, error: null }, { term, connection: "mi_1", connected: true, error: null }] });
+    expect(await lease()).toBeGreaterThan(before);
+  });
+
+  it("hands lines to a node that first connected as one that only watches", async () => {
+    const f = await clients({ ha: true });
+    await f.hub.refresh(SHOP);
+    // An IoT controller is a candidate as it connects, before its hello says what it can do.
+    await f.online("node:iot1", { kind: "iot" });
+    expect(f.handed.at(-1)).toMatchObject({ kind: "watch" });
+    await f.online("node:iot1", { kind: "iot", lines: true });
+    expect(f.handed.at(-1)).toMatchObject({ kind: "lines", body: { lines: [{ id: "ha_1" }, { id: "mi_1" }] } });
+  });
+
   it("asks a bot that only watches Home Assistant for no more than that", async () => {
     const f = await clients({ ha: true });
     await f.hub.refresh(SHOP);

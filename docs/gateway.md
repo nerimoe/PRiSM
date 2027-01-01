@@ -141,5 +141,5 @@ bun run --cwd packages/gateway deploy
 ## 还没做的
 
 1. 两种模式都在 beta 上验证后，删掉只认 Home Assistant 的旧监听协议（`ha.watch`），以及「非实时时现场去问」这条读取路径。
-2. Koishi 插件和 IoT 节点还只会旧的 Home Assistant 监听，不能保持米家账号。
+2. 平台已能把配方交给声明 `line.keep` 的 IoT 节点，IoT 固件还没有实现，仍只会旧的 Home Assistant 监听。
 3. Bun 自部署：`Keeper` 和 `dial-standard.ts` 已经能在 Bun 上跑，但还没有接进对象宿主，所以自部署时只能用分发模式。

@@ -57,7 +57,8 @@ import {
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
 import { recordObservedBotChat } from "../resources/bot-chats.js";
-import { commandDoneFrame, DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
+import { asksForNodeProtocol, NODE_PROTOCOL, NODE_PROTOCOL_HEADER } from "../hardware/node-protocol.js";
+import { commandDoneFrame, DEFAULT_BOT_NAME, encodeBotFrame, parseBotFrame, parseBotRpc, refuseBotRpc, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotOutbound, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
 import { dispatchBotCommand } from "../resources/bot-channel.js";
 import type { BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
@@ -84,7 +85,15 @@ type BotAttachment = {
    * A bot that does not is told nothing of the shop's news.
    */
   commands?: true;
+  /** It speaks the node protocol; an older bot has frames of its own. */
+  rpc?: true;
 };
+
+/** Say something to a bot, in what its connection is written in. Throws when it is gone. */
+function tellBot(ws: WebSocket, frame: BotOutbound): void {
+  const rpc = (ws.deserializeAttachment() as BotAttachment | null)?.rpc === true;
+  for (const message of encodeBotFrame(frame, rpc)) ws.send(message);
+}
 /** A player's device page, listening for that device's state and for changes to its own page. */
 /** `v: 2` is a page drawn from `/session/page`. It only ever hears that it changed. */
 type PageAttachment = { kind: "page"; deviceId: string; userId: string; v?: 2 };
@@ -431,8 +440,9 @@ export class ShopHub extends BaseDurableObject<Env> {
     await this.rememberShop(shopId);
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server!, ["bot"]);
-    server!.serializeAttachment({ kind: "bot", token, shopCode, reminderLeadMs: null, id: crypto.randomUUID() } satisfies BotAttachment);
-    return new Response(null, { status: 101, webSocket: client });
+    const rpc = asksForNodeProtocol(request);
+    server!.serializeAttachment({ kind: "bot", token, shopCode, reminderLeadMs: null, id: crypto.randomUUID(), ...(rpc ? { rpc } : {}) } satisfies BotAttachment);
+    return new Response(null, { status: 101, webSocket: client, ...(rpc ? { headers: { [NODE_PROTOCOL_HEADER]: NODE_PROTOCOL } } : {}) });
   }
 
   private bots(): WebSocket[] {
@@ -810,7 +820,6 @@ export class ShopHub extends BaseDurableObject<Env> {
   async botsChanged(): Promise<void> {
     // What bots are told is the shop's setup, and pages show the same setup.
     await this.pagesChanged({ shop: true }, "shop");
-    const frame = JSON.stringify({ type: "config.changed" });
     this.botViews.clear();
     const shopId = (await this.shopId()) ?? "";
     for (const ws of this.bots()) {
@@ -837,7 +846,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         }
       }
       try {
-        ws.send(frame);
+        tellBot(ws, { type: "config.changed" });
       } catch {
         // A bot that left is reaped by the runtime.
       }
@@ -946,8 +955,12 @@ export class ShopHub extends BaseDurableObject<Env> {
       ws.send("pong");
       return;
     }
-    const frame = parseBotFrame(message);
-    if (!frame) return;
+    const frame = attachment.rpc ? parseBotRpc(message) : parseBotFrame(message);
+    if (!frame) {
+      const refusal = attachment.rpc ? refuseBotRpc(message) : null;
+      if (refusal) ws.send(refusal);
+      return;
+    }
     if (frame.type === "hello") {
       // A bot that rereads its settings says hello again; one no longer
       // allowed to watch hands its watch on first.
@@ -967,7 +980,7 @@ export class ShopHub extends BaseDurableObject<Env> {
           : [];
         const zone = rules.length ? await this.env.DB.prepare("SELECT json_extract(value_json, '$.timeZone') AS time_zone FROM app_settings WHERE shop_id = ? AND key = 'store.profile'")
           .bind(shopId).first<{ time_zone: string }>() : null;
-        ws.send(JSON.stringify({ type: "schedules", timeZone: zone?.time_zone || "Asia/Shanghai", rules }));
+        tellBot(ws, { type: "schedules", timeZone: zone?.time_zone || "Asia/Shanghai", rules });
       }
       // A reminder is planned only for a bot with somewhere to say it and a lead to say it by.
       const reminded = commands && commands.bot.config.broadcasts.idleReminderMinutes > 0
@@ -998,6 +1011,13 @@ export class ShopHub extends BaseDurableObject<Env> {
       if (shopId && attachment.ha && attachment.id) await this.haReport(shopId, botKey(attachment.id), frame.report);
       return;
     }
+    if (frame.type === "beat") {
+      const shopId = await this.shopId();
+      if (shopId && attachment.ha && attachment.id) {
+        for (const params of frame.ha) await this.haReport(shopId, botKey(attachment.id), { method: "ha.status", params });
+      }
+      return;
+    }
     if (frame.type === "line") {
       const heard = attachment.lines && attachment.ha && attachment.id ? readLine(frame.delivery.id, frame.delivery) : null;
       const shopId = heard && await this.shopId();
@@ -1022,7 +1042,7 @@ export class ShopHub extends BaseDurableObject<Env> {
     const replay = await this.ctx.storage.get<BotResponse & { at: number }>(replayKey);
     if (replay) {
       const { at: _at, ...response } = replay;
-      ws.send(JSON.stringify(response));
+      tellBot(ws, response);
       return;
     }
     if (this.running.has(frame.id)) return;
@@ -1044,7 +1064,7 @@ export class ShopHub extends BaseDurableObject<Env> {
     }
     if (frame.method !== "GET") await this.remember(replayKey, response);
     try {
-      ws.send(JSON.stringify(response));
+      tellBot(ws, response);
     } catch {
       // The bot left; a resend gets the remembered answer.
     }
@@ -1067,7 +1087,7 @@ export class ShopHub extends BaseDurableObject<Env> {
     const send = (frames: Array<SayFrame | CommandDoneFrame>) => {
       for (const said of frames) {
         try {
-          ws.send(JSON.stringify(said));
+          tellBot(ws, said);
         } catch {
           // The bot left; a resend gets the remembered answer.
         }
@@ -1332,10 +1352,11 @@ export class ShopHub extends BaseDurableObject<Env> {
     // A reconnecting client lost its assignment with the old connection, so its
     // watch has to be handed out again. One that is already here on the same
     // connection has not lost anything, and taking its watch away would cost a
-    // fresh subscription for no reason.
+    // fresh subscription for no reason. One that only now says it follows recipes was
+    // given the older watch when it connected, and is handed its lines instead.
     const watchers = await this.load<Watchers>("watchers", {});
     const watcher = watchers[key];
-    if (watcher && known && watcher.channel === candidate.channel && known.session === candidate.session && !restart) return;
+    if (watcher && known && watcher.channel === candidate.channel && known.session === candidate.session && known.lines === candidate.lines && !restart) return;
     if (watcher) {
       delete watchers[key];
       await this.ctx.storage.put("watchers", watchers);
@@ -1559,9 +1580,9 @@ export class ShopHub extends BaseDurableObject<Env> {
       const socket = this.botSocket(watcher.machineId);
       if (!socket) return false;
       try {
-        socket.send(JSON.stringify(watcher.lines
+        tellBot(socket, watcher.lines
           ? lines ? { type: "line.keep", assignment: lines } : { type: "line.drop" }
-          : watch ? { type: "ha.watch", watch } : { type: "ha.unwatch" }));
+          : watch ? { type: "ha.watch", watch } : { type: "ha.unwatch" });
         return true;
       } catch {
         return false;
@@ -1882,7 +1903,7 @@ export class ShopHub extends BaseDurableObject<Env> {
   /** The shop's news, said in each place a commands bot announces in. */
   private sayTo(ws: WebSocket, channels: string[], message: BotMessage | undefined) {
     if (!Array.isArray(message)) return;
-    for (const to of channels) ws.send(JSON.stringify(sayFrame(message, { to })));
+    for (const to of channels) tellBot(ws, sayFrame(message, { to }));
   }
 
   private async qqOfficialReminderLead(shopId: string): Promise<number | null> {
