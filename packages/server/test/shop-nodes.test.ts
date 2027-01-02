@@ -107,20 +107,20 @@ function createRelay(db: ReturnType<typeof createD1DatabaseFromSqlite>, extraEnv
 describe("node protocol adapters", () => {
   it("encodes commands and HA watches according to node kind", () => {
     const expiresAt = 1_800_000_030_000;
-    expect(JSON.parse(encodeNodeCommand("hinata_io", { id: "k1", method: "key.press", params: { key: 32, count: 2 }, expiresAt }))).toEqual({
+    expect(JSON.parse(encodeNodeCommand("action", { id: "k1", method: "key.press", params: { key: 32, count: 2 }, expiresAt }))).toEqual({
       action: "KEY_PRESS",
       body: { key: 32, count: 2, message_id: "k1", expires_at: expiresAt },
     });
-    expect(JSON.parse(encodeNodeCommand("iot", { id: "g1", method: "gpio.pulse", params: { pin: 12, duration_ms: 80, count: 1 }, expiresAt }))).toEqual({
+    expect(JSON.parse(encodeNodeCommand("rpc", { id: "g1", method: "gpio.pulse", params: { pin: 12, duration_ms: 80, count: 1 }, expiresAt }))).toEqual({
       jsonrpc: "2.0",
       id: "g1",
       method: "gpio.pulse",
       params: { pin: 12, duration_ms: 80, count: 1, expires_at: expiresAt },
     });
-    expect(JSON.parse(encodeNodeHaWatch("hinata_io", null))).toEqual({ action: "HA_UNWATCH", body: {} });
-    expect(JSON.parse(encodeNodeHaWatch("iot", null))).toEqual({ jsonrpc: "2.0", method: "ha.unwatch", params: {} });
-    expect(encodeNodeConfig("hinata_io", { default: null, programs: [] })).toBeNull();
-    expect(JSON.parse(encodeNodeConfig("launcher", { default: "game", programs: [{ name: "game", path: "D:\\game.exe" }] })!)).toEqual({
+    expect(JSON.parse(encodeNodeHaWatch("action", null))).toEqual({ action: "HA_UNWATCH", body: {} });
+    expect(JSON.parse(encodeNodeHaWatch("rpc", null))).toEqual({ jsonrpc: "2.0", method: "ha.unwatch", params: {} });
+    expect(encodeNodeConfig("action", { default: null, programs: [] })).toBeNull();
+    expect(JSON.parse(encodeNodeConfig("rpc", { default: "game", programs: [{ name: "game", path: "D:\\game.exe" }] })!)).toEqual({
       jsonrpc: "2.0",
       method: "node.setConfig",
       params: { default: "game", programs: [{ name: "game", path: "D:\\game.exe" }] },

@@ -5406,5 +5406,5 @@
   "连不上": "Cannot connect",
   "设备监听器": "Device watchers",
   "设备状态由平台的常驻连接保持，不需要店里的设备监听。": "The platform's always-on connection keeps device states live; nothing in the shop needs to watch.",
-  "独立 IoT 节点优先，其次是 Bot，不够的名额由店里的启动器和 HINATA IO 补上。米家账号只由其中一台启动器或 HINATA IO 保持。": "Standalone IoT nodes come first, then bots; the shop's Launchers and HINATA IOs fill the remaining slots. A Mijia account is kept by only one Launcher or HINATA IO."
+  "独立 IoT 节点优先，其次是 Bot，不够的名额由店里的启动器和 HINATA IO 补上。米家账号只由其中一个保持，Koishi Bot 优先。": "Standalone IoT nodes come first, then bots; the shop's Launchers and HINATA IOs fill the remaining slots. A Mijia account is kept by only one of them, a Koishi bot first."
 }

@@ -14,7 +14,7 @@ import { DEVICE_OFFLINE, MijiaError, readMijiaProperties } from "../hardware/mij
 import { haRecipe, type HaReading } from "../gateway/ha-line.js";
 import { readLineHost, type LineHost } from "../gateway/line-host.js";
 import { clientLine, type ClientLine, type ClientLines } from "../gateway/line-wire.js";
-import type { LineReading } from "../gateway/lines.js";
+import { readLine, type LineReading } from "../gateway/lines.js";
 import { mijiaRecipe, type MijiaReading } from "../gateway/mijia-line.js";
 import { haWebSocketUrl } from "../hardware/home-assistant-ws.js";
 import type { Recipe } from "@prism/gateway";
@@ -57,7 +57,8 @@ import {
 } from "./shop-hub-idle.js";
 import { recordChatNames } from "../resources/player-names.js";
 import { recordObservedBotChat } from "../resources/bot-chats.js";
-import { commandDoneFrame, DEFAULT_BOT_NAME, parseBotFrame, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
+import { asksForNodeProtocol, NODE_PROTOCOL, NODE_PROTOCOL_HEADER } from "../hardware/node-protocol.js";
+import { commandDoneFrame, DEFAULT_BOT_NAME, encodeBotFrame, parseBotFrame, parseBotRpc, refuseBotRpc, revokedCredentials, runBotRequest, sayFrame, type BotCommandFrame, type BotOutbound, type BotResponse, type CommandDoneFrame, type SayFrame } from "./shop-hub-bot.js";
 import { dispatchBotCommand } from "../resources/bot-channel.js";
 import type { BotView } from "../resources/bot-commands.js";
 import { withOrigin, type FactOrigin } from "../events/shop-facts.js";
@@ -74,17 +75,25 @@ const log = logger("shop-hub");
 /**
  * A shop bot's connection, kept on the socket so it survives hibernation. `id` tells this connection
  * from another bot's; `ha` and `name` come from its hello, and a bot that never said it can watch
- * Home Assistant is never given a watch.
+ * Home Assistant is never given a watch. `lines`: it keeps whatever line it is given a recipe for.
  */
 type BotAttachment = {
-  kind: "bot"; token: string; shopCode: string; reminderLeadMs: number | null; id?: string; ha?: boolean; name?: string;
+  kind: "bot"; token: string; shopCode: string; reminderLeadMs: number | null; id?: string; ha?: boolean; lines?: true; name?: string;
   /**
    * The bot sends its players' commands (`commands: 1`): the platform runs
    * them and tells it what to say in `say` frames, the shop's news included.
    * A bot that does not is told nothing of the shop's news.
    */
   commands?: true;
+  /** It speaks the node protocol; an older bot has frames of its own. */
+  rpc?: true;
 };
+
+/** Say something to a bot, in what its connection is written in. Throws when it is gone. */
+function tellBot(ws: WebSocket, frame: BotOutbound): void {
+  const rpc = (ws.deserializeAttachment() as BotAttachment | null)?.rpc === true;
+  for (const message of encodeBotFrame(frame, rpc)) ws.send(message);
+}
 /** A player's device page, listening for that device's state and for changes to its own page. */
 /** `v: 2` is a page drawn from `/session/page`. It only ever hears that it changed. */
 type PageAttachment = { kind: "page"; deviceId: string; userId: string; v?: 2 };
@@ -431,8 +440,9 @@ export class ShopHub extends BaseDurableObject<Env> {
     await this.rememberShop(shopId);
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server!, ["bot"]);
-    server!.serializeAttachment({ kind: "bot", token, shopCode, reminderLeadMs: null, id: crypto.randomUUID() } satisfies BotAttachment);
-    return new Response(null, { status: 101, webSocket: client });
+    const rpc = asksForNodeProtocol(request);
+    server!.serializeAttachment({ kind: "bot", token, shopCode, reminderLeadMs: null, id: crypto.randomUUID(), ...(rpc ? { rpc } : {}) } satisfies BotAttachment);
+    return new Response(null, { status: 101, webSocket: client, ...(rpc ? { headers: { [NODE_PROTOCOL_HEADER]: NODE_PROTOCOL } } : {}) });
   }
 
   private bots(): WebSocket[] {
@@ -810,7 +820,6 @@ export class ShopHub extends BaseDurableObject<Env> {
   async botsChanged(): Promise<void> {
     // What bots are told is the shop's setup, and pages show the same setup.
     await this.pagesChanged({ shop: true }, "shop");
-    const frame = JSON.stringify({ type: "config.changed" });
     this.botViews.clear();
     const shopId = (await this.shopId()) ?? "";
     for (const ws of this.bots()) {
@@ -837,7 +846,7 @@ export class ShopHub extends BaseDurableObject<Env> {
         }
       }
       try {
-        ws.send(frame);
+        tellBot(ws, { type: "config.changed" });
       } catch {
         // A bot that left is reaped by the runtime.
       }
@@ -946,12 +955,17 @@ export class ShopHub extends BaseDurableObject<Env> {
       ws.send("pong");
       return;
     }
-    const frame = parseBotFrame(message);
-    if (!frame) return;
+    const frame = attachment.rpc ? parseBotRpc(message) : parseBotFrame(message);
+    if (!frame) {
+      const refusal = attachment.rpc ? refuseBotRpc(message) : null;
+      if (refusal) ws.send(refusal);
+      return;
+    }
     if (frame.type === "hello") {
       // A bot that rereads its settings says hello again; one no longer
       // allowed to watch hands its watch on first.
-      if (attachment.ha && !frame.ha) await this.botGone(ws);
+      const watches = !!(frame.ha || frame.lines);
+      if (attachment.ha && !watches) await this.botGone(ws);
       const id = attachment.id ?? crypto.randomUUID();
       const shopId = (await this.shopId()) ?? "";
       const commands = frame.commands === 1 ? await this.botOf(shopId, attachment.token) : null;
@@ -966,23 +980,24 @@ export class ShopHub extends BaseDurableObject<Env> {
           : [];
         const zone = rules.length ? await this.env.DB.prepare("SELECT json_extract(value_json, '$.timeZone') AS time_zone FROM app_settings WHERE shop_id = ? AND key = 'store.profile'")
           .bind(shopId).first<{ time_zone: string }>() : null;
-        ws.send(JSON.stringify({ type: "schedules", timeZone: zone?.time_zone || "Asia/Shanghai", rules }));
+        tellBot(ws, { type: "schedules", timeZone: zone?.time_zone || "Asia/Shanghai", rules });
       }
       // A reminder is planned only for a bot with somewhere to say it and a lead to say it by.
       const reminded = commands && commands.bot.config.broadcasts.idleReminderMinutes > 0
         && resolveBotV2AnnouncementDeliveries(commands.bot.config, { key: "idle.reminder", via: "system" }).length > 0;
       const lead = reminded ? commands.bot.config.broadcasts.idleReminderMinutes * 60 : undefined;
-      const { commands: _was, ...rest } = attachment;
+      const { commands: _was, lines: _lines, ...rest } = attachment;
       ws.serializeAttachment({
         ...rest,
         id,
         reminderLeadMs: lead === undefined ? null : lead * 1000,
         // A disabled commands bot answers that it is disabled and watches nothing.
-        ha: frame.ha === true && (!commands || commands.bot.enabled),
+        ha: watches && (!commands || commands.bot.enabled),
+        ...(frame.lines ? { lines: true as const } : {}),
         ...(frame.name ? { name: frame.name } : commands ? { name: commands.bot.name } : {}),
         ...(commands ? { commands: true as const } : {}),
       } satisfies BotAttachment);
-      if (frame.ha && (!commands || commands.bot.enabled)) await this.botOnline(shopId, id, frame.name ?? commands?.bot.name);
+      if (watches && (!commands || commands.bot.enabled)) await this.botOnline(shopId, id, frame.name ?? commands?.bot.name, frame.lines);
       // Back after a deployment: say it is over, if it was over lately and this bot has not heard.
       const done = commands ? await this.ctx.storage.get<MaintenanceDone>("maintenanceDone") : undefined;
       if (done && Date.now() - done.at <= MAINTENANCE_DONE_MS) await this.sayMaintenance(ws, { stage: "done" });
@@ -994,6 +1009,19 @@ export class ShopHub extends BaseDurableObject<Env> {
       // Only a bot that said it can watch has anything to report; a stale or unassigned one is ignored.
       const shopId = await this.shopId();
       if (shopId && attachment.ha && attachment.id) await this.haReport(shopId, botKey(attachment.id), frame.report);
+      return;
+    }
+    if (frame.type === "beat") {
+      const shopId = await this.shopId();
+      if (shopId && attachment.ha && attachment.id) {
+        for (const params of frame.ha) await this.haReport(shopId, botKey(attachment.id), { method: "ha.status", params });
+      }
+      return;
+    }
+    if (frame.type === "line") {
+      const heard = attachment.lines && attachment.ha && attachment.id ? readLine(frame.delivery.id, frame.delivery) : null;
+      const shopId = heard && await this.shopId();
+      if (shopId) await this.lineHeard(shopId, frame.delivery.id, heard, { machineId: botKey(attachment.id!), term: frame.term });
       return;
     }
     if (frame.type === "command") {
@@ -1014,7 +1042,7 @@ export class ShopHub extends BaseDurableObject<Env> {
     const replay = await this.ctx.storage.get<BotResponse & { at: number }>(replayKey);
     if (replay) {
       const { at: _at, ...response } = replay;
-      ws.send(JSON.stringify(response));
+      tellBot(ws, response);
       return;
     }
     if (this.running.has(frame.id)) return;
@@ -1036,7 +1064,7 @@ export class ShopHub extends BaseDurableObject<Env> {
     }
     if (frame.method !== "GET") await this.remember(replayKey, response);
     try {
-      ws.send(JSON.stringify(response));
+      tellBot(ws, response);
     } catch {
       // The bot left; a resend gets the remembered answer.
     }
@@ -1059,7 +1087,7 @@ export class ShopHub extends BaseDurableObject<Env> {
     const send = (frames: Array<SayFrame | CommandDoneFrame>) => {
       for (const said of frames) {
         try {
-          ws.send(JSON.stringify(said));
+          tellBot(ws, said);
         } catch {
           // The bot left; a resend gets the remembered answer.
         }
@@ -1298,10 +1326,10 @@ export class ShopHub extends BaseDurableObject<Env> {
     }
   }
 
-  /** A bot that can watch Home Assistant has said hello. */
-  private async botOnline(shopId: string, id: string, name: string | undefined): Promise<void> {
+  /** A bot that can watch Home Assistant, or keep any line, has said hello. */
+  private async botOnline(shopId: string, id: string, name: string | undefined, lines?: true): Promise<void> {
     await this.rememberShop(shopId);
-    await this.addCandidate({ machineId: botKey(id), channel: "", since: Date.now(), ...(name ? { label: name } : {}) });
+    await this.addCandidate({ machineId: botKey(id), channel: "", since: Date.now(), ...(name ? { label: name } : {}), ...(lines ? { lines } : {}) });
   }
 
   /** A client that can watch has connected: it is a candidate, and may take a slot at once. */
@@ -1324,10 +1352,11 @@ export class ShopHub extends BaseDurableObject<Env> {
     // A reconnecting client lost its assignment with the old connection, so its
     // watch has to be handed out again. One that is already here on the same
     // connection has not lost anything, and taking its watch away would cost a
-    // fresh subscription for no reason.
+    // fresh subscription for no reason. One that only now says it follows recipes was
+    // given the older watch when it connected, and is handed its lines instead.
     const watchers = await this.load<Watchers>("watchers", {});
     const watcher = watchers[key];
-    if (watcher && known && watcher.channel === candidate.channel && known.session === candidate.session && !restart) return;
+    if (watcher && known && watcher.channel === candidate.channel && known.session === candidate.session && known.lines === candidate.lines && !restart) return;
     if (watcher) {
       delete watchers[key];
       await this.ctx.storage.put("watchers", watchers);
@@ -1539,11 +1568,21 @@ export class ShopHub extends BaseDurableObject<Env> {
    */
   private async tell(watcher: Pick<Watcher, "machineId" | "channel" | "session" | "lines" | "mijia">, assigned: (Watch & { term: number }) | null): Promise<boolean> {
     const watch: HaWatch | null = assigned && { term: assigned.term, connections: assigned.connections };
+    const lines: ClientLines | null = assigned && {
+      term: assigned.term,
+      lines: [
+        ...assigned.connections.map(({ id, urls, token, entities }) =>
+          clientLine(id, haRecipe({ owner: "", tag: "", url: urls[0]!, token, entityIds: entities }), urls.map(haWebSocketUrl))),
+        ...(watcher.mijia ? assigned.mijia : []),
+      ],
+    };
     if (isBot(watcher.machineId)) {
       const socket = this.botSocket(watcher.machineId);
       if (!socket) return false;
       try {
-        socket.send(JSON.stringify(watch ? { type: "ha.watch", watch } : { type: "ha.unwatch" }));
+        tellBot(socket, watcher.lines
+          ? lines ? { type: "line.keep", assignment: lines } : { type: "line.drop" }
+          : watch ? { type: "ha.watch", watch } : { type: "ha.unwatch" });
         return true;
       } catch {
         return false;
@@ -1554,14 +1593,6 @@ export class ShopHub extends BaseDurableObject<Env> {
     try {
       const node = relay.getByName(watcher.channel);
       if (!watcher.lines) return (await node.watchHa(watch, watcher.session)).ok;
-      const lines: ClientLines | null = assigned && {
-        term: assigned.term,
-        lines: [
-          ...assigned.connections.map(({ id, urls, token, entities }) =>
-            clientLine(id, haRecipe({ owner: "", tag: "", url: urls[0]!, token, entityIds: entities }), urls.map(haWebSocketUrl))),
-          ...(watcher.mijia ? assigned.mijia : []),
-        ],
-      };
       return (await node.keepLines(lines, watcher.session)).ok;
     } catch {
       return false;
@@ -1872,7 +1903,7 @@ export class ShopHub extends BaseDurableObject<Env> {
   /** The shop's news, said in each place a commands bot announces in. */
   private sayTo(ws: WebSocket, channels: string[], message: BotMessage | undefined) {
     if (!Array.isArray(message)) return;
-    for (const to of channels) ws.send(JSON.stringify(sayFrame(message, { to })));
+    for (const to of channels) tellBot(ws, sayFrame(message, { to }));
   }
 
   private async qqOfficialReminderLead(shopId: string): Promise<number | null> {
@@ -2108,11 +2139,15 @@ export class ShopHub extends BaseDurableObject<Env> {
   /**
    * See that one client keeps the shop's Mijia accounts: one that already watches, else one more
    * than the shop's number. Whoever has them keeps them while it is here, even when its machine
-   * went dark: two connections of one account would end each other in turn. True if anything changed.
+   * went dark: two connections of one account would end each other in turn. A bot takes them from a
+   * machine all the same, since it does not go off with one, unless it has failed since it connected.
+   * True if anything changed.
    */
   private async giveMijia(shopId: string, watchers: Watchers, candidates: Candidates, kept: Set<string>, wanted: boolean, built: Watch | null): Promise<boolean> {
     const holder = Object.values(watchers).find((watcher) => watcher.mijia);
-    if (holder && wanted) {
+    const bot = Object.values(candidates).some((candidate) => isBot(candidate.machineId) && candidate.lines && candidate.benchedUntil === undefined);
+    const handOver = !!holder && !isBot(holder.machineId) && bot;
+    if (holder && wanted && !handOver) {
       kept.add(holder.machineId);
       return false;
     }
@@ -2120,10 +2155,13 @@ export class ShopHub extends BaseDurableObject<Env> {
     if (!wanted) return !!holder;
     const watch = built ?? await this.buildWatch(shopId);
     if (!watch?.mijia.length) return !!holder;
+    // It lets go of the account before the bot takes it up.
+    if (handOver) await this.reassign(holder, watch, true);
     const now = Date.now();
     const order = this.ranked(candidates, watchers, now, await this.load<Reliabilities>("reliability", {})).filter((candidate) => candidate.lines);
-    // One that watches already first, as long as it is not in question.
-    order.sort((a, b) => Number(!kept.has(a.machineId)) - Number(!kept.has(b.machineId)));
+    // A bot that has not failed first, then one that watches already, as long as it is not in question.
+    const last = (candidate: Candidate) => (isBot(candidate.machineId) && candidate.benchedUntil === undefined ? 0 : kept.has(candidate.machineId) ? 1 : 2);
+    order.sort((a, b) => last(a) - last(b));
     for (const candidate of order) {
       const watcher = watchers[candidate.machineId] ?? watcherOf(candidate);
       if (watcher.held !== undefined) continue;

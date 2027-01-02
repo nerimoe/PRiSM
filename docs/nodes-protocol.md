@@ -1,12 +1,10 @@
-# 边缘节点接入与通信协议（HINATA IO / PRiSM Launcher / IoT 控制器）
+# 节点协议（HINATA IO / PRiSM Launcher / Agent / IoT 控制器 / Koishi Bot）
 
 PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`shop_nodes`）**，遵循「哑终端 + 服务端单一真相源」原则，且协议与具体硬件芯片解耦（`iot` 节点可用 ESP32、树莓派、RP2040 等任意实现该协议的硬件，芯片型号仅通过 `node.hello` 的 `model` 字段上报展示）：
 
 - **节点本地只保存连接地址与独立节点令牌**（`Authorization: Bearer <token>`），不需要在客户端或固件里手写机台映射、引脚列表、BLE 信标编号或 Home Assistant 凭据。
-- **服务端按节点类型（`kind`）区分线协议适配器**（`packages/server/src/hardware/node-protocol.ts`）：
-  - `hinata_io`：沿用既有动作/JSON-RPC 混合协议，保证现场已部署 IO 无需升级。
-  - `launcher` 与 `iot`：统一使用纯 **JSON-RPC 2.0**，由服务端通过 `node.setConfig` 实时下发推导出的全部运行时配置。
-  - `agent`（PRiSM Agent）：与 Launcher 并列的 LocalSystem 服务，只装在 kiosk 机台，使用同一 JSON-RPC 2.0。见「PRiSM Agent」一节。
+- **所有客户端说同一种话：JSON-RPC 2.0**（`packages/server/src/hardware/node-protocol.ts`）。报到 `node.hello`、心跳 `node.heartbeat`、配置 `node.setConfig`、命令与回复、替平台保持连接 `line.*` 完全一样，区别只在各自多出来的方法。`agent` 是与 Launcher 并列的 LocalSystem 服务，只装在 kiosk 机台，见「PRiSM Agent」一节。Koishi Bot 服务整家店，不是 `shop_nodes` 里的节点，连接和令牌仍是它自己的，见 [3.8](#38-koishi-bot)。
+- **旧客户端照常能用**：HINATA IO 1.2.12 和 Koishi 插件 0.9.0 及更早的版本各有自己的旧格式，见下面的「新旧格式」。
 - **业务能力与节点解耦**：机台资源在 `device_capabilities` 中通过 `nodeId` 绑定节点（支持 1:0、1:1、1:N），所有控制命令经 `DeviceBus`（`packages/server/src/resources/capabilities/runtime.ts`）执行并留痕。
 
 ---
@@ -23,6 +21,23 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 - **返回 `401` / `403`**：表示令牌无效或节点已停用，客户端应停止重连并等待管理员更新令牌（Launcher 保持游戏进程不退出）。
 - **返回 `5xx` 或网络断开**：指数退避重连（建议 2s → 上限 60s）。
 - `wrangler.jsonc` 的 `assets.run_worker_first` 需同时包含 `/io/*` 与 `/node/*`。
+
+### 新旧格式
+
+**一条连接从第一条消息到最后一条只有一种格式**，在握手时就定下来：
+
+1. 客户端在握手请求里带 `X-PRiSM-Node-Protocol: 1`。
+2. 支持的平台在 `101` 响应里回同一个头，此后双方只收发节点协议。
+3. 请求里没有这个头，平台按旧格式收发；响应里没有这个头，说明平台较旧或对面是外部中继。
+
+Launcher、Agent 和 IoT 控制器从来只有节点协议，不需要带。
+
+| 客户端 | 什么时候带 | 平台没有回这个头 |
+| --- | --- | --- |
+| HINATA IO 1.2.13 起 | 用设备令牌直连且没有 `remotePassword` | 整条连接用旧格式，行为与 1.2.12 相同 |
+| Koishi 插件 0.10.0 起 | 总是 | 不支持旧平台：报到 15 秒没有回应就在日志里提示平台版本过旧 |
+
+平台内部只有一套逻辑，新旧只在收发两端转换：HINATA IO 在 `node-protocol.ts`（`parseIoMessage`、`encodeNodeAction`、`encodeNodeConfig`、`encodeNodeLines`），Bot 在 `durable-objects/shop-hub-bot.ts`（`parseBotRpc`、`encodeBotFrame`）。用的哪一种记在连接的附件里，休眠后不会丢。现场的旧版都升级后，可以删掉这些旧格式。
 
 ---
 
@@ -65,11 +80,11 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 
 ---
 
-## 3. 统一 JSON-RPC 2.0 协议（PRiSM Launcher & IoT 控制器）
+## 3. 协议内容（JSON-RPC 2.0）
 
 ### 3.1 连接握手与心跳（节点 → 平台）
 
-连上后立即发送一次 `node.hello`（被动元信息，不需要回报能力列表；`model` 可填任意硬件型号如 `esp32-s3`、`rpi-zero-2w`、`windows-x64`）：
+连上后立即发送一次 `node.hello`。`features` 列出平台需要先知道的能力，目前有 `line.keep`（见 3.6）和 Bot 的 `chat.command`；它只说明客户端会什么，**能做什么仍由令牌决定**，声明不会带来权限。`model` 可填任意硬件型号如 `esp32-s3`、`rpi-zero-2w`、`windows-x64`）：
 
 ```json
 {
@@ -121,7 +136,7 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 
 - 令牌不存库：它写明店铺和机台，并用平台密钥 `URL_ENCRYPTION_KEY` 对 IO 的通道和 Launcher 的凭据签名。重新安装 Launcher（凭据改变）、移除启动器或直连的刷卡能力、停用机台后立即失效，正在运行的游戏下次启动时拿到新的。
 - 它只能作为这台机台的 IO 连接，不能执行 Launcher 的命令。
-- IO 在 `CLIENT_HELLO` 的 `body.io.game` 里带回游戏标识。平台认得这个标识时直接用它区分各游戏的账本，不再问 Launcher。
+- IO 在 `node.hello` 的 `game` 里带回游戏标识（旧格式是 `CLIENT_HELLO` 的 `body.io.game`）。平台认得这个标识时直接用它区分各游戏的账本，不再问 Launcher。
 - INI 里签发的设备令牌照常可用，用于不由 Launcher 启动的游戏。
 
 注：`allowedRoots` 仅在服务端配置了目录白名单时下发；Launcher 本地 `launcher.json` 中的 `allowed_roots` 不可被远端配置放宽（两者同时配置时取交集）。`updateSource` 可选为 `{ "mode": "platform" | "github" }`、`{ "mode": "mirror", "prefix": "https://..." }` 或 `{ "mode": "custom", "manifestUrl": "https://..." }`，未配置时默认走 `platform`（经当前连接的 PRiSM 平台中转）。
@@ -222,13 +237,51 @@ PRiSM 将所有直连现场软硬件统一抽象为**店铺级边缘节点（`sh
 
 ### 3.6 替平台保持连接（`line.keep`）
 
-客户端在 hello 里声明 `line.keep` 后，平台会把整条连接的配方交给它：启动器在 `node.hello` 的 `features`，HINATA IO 在 `CLIENT_HELLO` 的 `body.features`。客户端不需要认识米家或 Home Assistant 的协议。
+客户端在 `node.hello` 的 `features` 里声明 `line.keep` 后，平台会把整条连接的配方交给它。客户端不需要认识米家或 Home Assistant 的协议。
 
-- **分配**：`{ "jsonrpc": "2.0", "method": "line.keep", "params": { "term": 4, "lines": [{ "id": "mi_…", "recipe": { … } }] } }`；HINATA IO 收到的是 `{ "action": "LINE_KEEP", "body": { … } }`。每次都是完整的一份，之前的全部作废。`line.drop`／`LINE_DROP` 收回。与平台的连接断开时客户端自己停掉全部连接。
+- **分配**：`{ "jsonrpc": "2.0", "method": "line.keep", "params": { "term": 4, "lines": [{ "id": "mi_…", "recipe": { … } }] } }`。每次都是完整的一份，之前的全部作废。`line.drop` 收回。与平台的连接断开时客户端自己停掉全部连接。
 - **配方**与网关用的 `Recipe` 相同（`packages/gateway/src/contract.ts`），只有三处不同：没有 `owner` 和 `tag`；WebSocket 的地址是 `urls`，按顺序尝试，店内地址在前；字节写成 `{ "b64": "…" }`（URL 安全、无填充）。
 - **上报**：`{ "jsonrpc": "2.0", "method": "line.heard", "params": { "term": 4, "line": "mi_…", "now": 1798534118500, "events": [ … ], "dropped": 0 } }`。事件是 `open`、`frame`、`closed`、`refused`，含义见 [gateway.md](gateway.md#接口)，时间是毫秒。`now` 是发送时客户端自己的时钟，平台用它校正时间，所以机台的时钟不准也没关系。最多积压 200 个事件，超出时丢最老的帧并计入 `dropped`。
 - **健康**：心跳的 `ha` 数组里每条连接一项 `{ connection, term, connected, error }`，与旧的监听相同，也用来续租。没有任务时是空数组；不带这个字段的心跳不影响任务。
-- 客户端的实现是 `clients/prism-launcher/src/lines.rs`，HINATA IO 有同样的一份。`prism-agent` 不声明这个能力。
+- **IoT 控制器**连上时先按只会监听 Home Assistant 登记（可能先收到 `ha.watch`），hello 里声明 `line.keep` 后平台改发 `line.keep`，之前的 `ha.watch` 作废。
+- **旧格式里的同一件事**：HINATA IO 收到 `{ "action": "LINE_KEEP", "body": { … } }`／`LINE_DROP`；Koishi 插件 0.9.0 的 hello 带 `lines: true`，收到 `{ "type": "line.keep", "assignment": { "term", "lines" } }`／`{ "type": "line.drop" }`，回 `{ "type": "line", "method": "line.heard", "params" }`，并且每条连接各发一条 `ha.status` 续租。
+- **米家账号只给一个客户端**，同一个账号连两次会互相踢下线。Koishi Bot 不随机台断电，所以它上线时会从机台手里接过来：平台先让机台放手，再交给 Bot。这次连接里失败过的 Bot 不会再抢，直到它重新连上平台。
+- 客户端的实现是 `clients/prism-launcher/src/lines.rs`，HINATA IO 有同样的一份，Koishi 插件是 `src/lines.ts`。`prism-agent` 不声明这个能力。
+
+### 3.7 HINATA IO
+
+- **报到**：`{ "method": "node.hello", "params": { "version": "1.2.13", "model": "hinata-io", "features": ["line.keep"], "game"?: "mai" } }`。平台随即发 `node.setConfig`：`{ "cabinetMonitor": true }`，请它读机台账本；游戏没有账本文件时它不读，也不报错。
+- **心跳**：`node.heartbeat` 的 `params` 是 `{ ha, readers?, cabinet? }`，`readers` 是读卡器列表，`cabinet` 是机台账本的最近一次读取。
+- **平台 → IO**：
+
+| `method` | `params` | 说明 |
+| --- | --- | --- |
+| `card.set` | `{ "type": "aime", "value", "disposable"?, "source"?, "duration"? }` | 虚拟刷卡。游戏取走卡的结果由 `event.cardConsumed` 带着 `source` 报上来，不看这条请求的回复 |
+| `key.press` | `{ "key": 32, "count": 1, "expires_at": … }` | 按键、投币。请求的 `id` 就是防重放的标识：同一个 `id` 只按一次，没有 `id`、没有或已过 `expires_at` 都拒绝 |
+| `cabinet.getSnapshot` | `{}` | 立即读一次账本 |
+
+  回复 `result: {}` 表示收下了（按键是进了队列），拒绝时 `error.message` 说明原因。平台目前不等 `card.set` 和 `key.press` 的回复。
+
+- **IO → 平台**（通知）：`event.cardStateChanged`、`event.cardConsumed`、`event.ledSet`、`event.cabinetSnapshot`、`event.readersChanged`，以及 `line.heard`。这些在旧格式里也是同样的写法。
+
+### 3.8 Koishi Bot
+
+连接 `GET /integration/ws`，用 Bot 凭据，交给店铺的 `ShopHub` 而不是 `MachineRelay`：它服务整家店，多一层中继只会让每条命令多转一次。
+
+| 方向 | `method` | 内容 |
+| --- | --- | --- |
+| Bot → 平台 | `node.hello` | `{ version, model: "koishi", features: ["chat.command", "line.keep"], name? }`。设置变化后平台发 `node.configChanged`，Bot 再报到一次 |
+| 平台 → Bot | `node.setConfig` | `{ schedules: { timeZone, rules } }`，每次报到后必发，定时播报的规则可以为空 |
+| Bot → 平台 | `chat.command`（请求） | `{ name, args, from, target?, channel, … }`，字段见 [命令协议](integrations-and-machines.md)。同一个 `id` 只执行一次，重发得到同样的回答 |
+| 平台 → Bot | `chat.say` | `{ message, to?, replyTo? }`。`replyTo` 是它回答的那条命令的 `id`；没有就是店内动态 |
+| 平台 → Bot | 对 `chat.command` 的回复 | `result: {}`：这条命令的话说完了，可能一句都没有 |
+| Bot → 平台 | `chat.names` | `{ names: [{ provider, subject, name }] }`，每次至多 500 条 |
+| Bot → 平台 | `api.request`（请求） | `{ method, path, query?, body? }`，回复的 `result` 是 `{ status, body, serverMs? }` |
+| 双向 | `line.keep`／`line.drop`／`line.heard` | 同 3.6 |
+| Bot → 平台 | `node.heartbeat` | `{ ha: [...] }`，所有连接一条消息。**只在替平台保持连接时才发**，用来续租 |
+
+- 连接是否还活着由文本 `ping`／`pong` 判断，每 30 秒一次。它不是协议消息，由运行时自动回复，不唤醒 Hub。
+- 读不懂的请求回 JSON-RPC 错误（`-32601` 没有这个方法，`-32602` 内容不对），读不懂的通知忽略。
 
 ### Launcher 更新检查、源配置与手动/离线更新
 

@@ -10,7 +10,7 @@
 
 | 模式 | 谁保持连接 | 代价 |
 | --- | --- | --- |
-| `clients` 分发（默认） | 每家店在线的 PRiSM Launcher 和 HINATA IO；Home Assistant 还可以由 IoT 节点和 Bot 监听 | 店里没有客户端在线时，设备不是实时的 |
+| `clients` 分发（默认） | 每家店在线的 Koishi Bot、PRiSM Launcher 和 HINATA IO；Home Assistant 还可以由 IoT 节点监听 | 店里没有客户端在线时，设备不是实时的 |
 | `gateway` 常驻 | 平台网关这一个 Durable Object | 一直醒着，按时长计费 |
 
 - **切换**：平台管理员在「平台管理 → 设备连接方式」里切换，对这个环境的所有店铺生效。接口是 `GET/PUT /api/v1/admin/line-host`（`{ host }`），存在 `platform_settings` 的 `lines.host`。没有绑定网关的环境不能切到常驻（`GATEWAY_NOT_BOUND`）。
@@ -141,5 +141,5 @@ bun run --cwd packages/gateway deploy
 ## 还没做的
 
 1. 两种模式都在 beta 上验证后，删掉只认 Home Assistant 的旧监听协议（`ha.watch`），以及「非实时时现场去问」这条读取路径。
-2. Koishi 插件和 IoT 节点还只会旧的 Home Assistant 监听，不能保持米家账号。
+2. 平台已能把配方交给声明 `line.keep` 的 IoT 节点，IoT 固件还没有实现，仍只会旧的 Home Assistant 监听。
 3. Bun 自部署：`Keeper` 和 `dial-standard.ts` 已经能在 Bun 上跑，但还没有接进对象宿主，所以自部署时只能用分发模式。

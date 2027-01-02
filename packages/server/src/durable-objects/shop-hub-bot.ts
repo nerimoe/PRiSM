@@ -1,29 +1,41 @@
 /**
- * What a shop bot and the platform say to each other over the bot's WebSocket,
- * as `hardware/aimeio-relay.ts` is for a HINATA IO.
+ * What a shop bot and the platform say to each other over the bot's WebSocket.
  *
- * A bot that says `commands: 1` in its hello sends its players' commands as
- * `command` frames, run by `resources/bot-commands.ts`, and is told what to
- * say in `say` frames: the answers, and the shop's news. Older bots send
- * `request` frames, run through the platform's own routes in-process with the
- * bot's token, as an HTTP request would be.
+ * A bot that opens its connection with `NODE_PROTOCOL_HEADER` speaks the node
+ * protocol, as every other client does (`docs/nodes-protocol.md`). One that
+ * does not speaks the older `{ type }` frames. The hub works with the latter
+ * either way: `parseBotRpc` and `encodeBotFrame` are where the two meet, and a
+ * connection is one or the other from its first message to its last.
+ *
+ * A bot that sends its players' commands has them run by
+ * `resources/bot-commands.ts`, and is told what to say: the answers, and the
+ * shop's news. Older bots send `request` frames, run through the platform's own
+ * routes in-process with the bot's token, as an HTTP request would be.
  */
 import type { BotMessage } from "@prism/core";
 import type { Env } from "../bindings.js";
+import { parseHaHealthList, rpcFrame, type HaHealth } from "../hardware/node-protocol.js";
 import { chatNames, type ChatName } from "../resources/player-names.js";
+import { parseLineHeard } from "../gateway/line-wire.js";
 import { parseHaReport, type HaReport } from "../hardware/aimeio-relay.js";
 
 export type BotFrame =
   /**
    * `ha` says the bot can watch Home Assistant for the shop; `name` is how the board calls it.
-   * Neither is sent by a bot that predates watching, which is then never asked to.
+   * Neither is sent by a bot that predates watching, which is then never asked to. `lines` says it
+   * keeps any line it is given a recipe for (`line.keep`), Home Assistant's and Mijia's alike, and
+   * knows nothing of `ha.watch`.
    */
   /** `commands: 1`: the bot sends its players' commands and says what the platform tells it to. */
-  | { type: "hello"; ha?: true; name?: string; commands?: 1; schedules?: true }
+  | { type: "hello"; ha?: true; lines?: true; name?: string; commands?: 1; schedules?: true }
   | BotCommandFrame
   | { type: "request"; id: string; method: "GET" | "POST" | "PUT"; path: string; query?: Record<string, unknown>; body?: unknown }
   /** What a watching bot reports, in the shape an IO reports it: `ha.status` and `ha.states`. */
   | { type: "ha"; report: HaReport }
+  /** How every line the bot keeps is doing, in one message. */
+  | { type: "beat"; ha: HaHealth[] }
+  /** What was heard on a line the bot keeps, as it came. */
+  | ({ type: "line" } & NonNullable<ReturnType<typeof parseLineHeard>>)
   /** What the chat calls people, read from a group's member list: kept for the shop's players among them. */
   | { type: "names"; names: ChatName[] };
 
@@ -89,23 +101,111 @@ export function sayFrame(message: BotMessage, options: { replyTo?: string; to?: 
 /** `serverMs` is how long the platform spent on the request, so the Bot can tell the network from the server. */
 export type BotResponse = { type: "response"; id: string; status: number; body: unknown; serverMs?: number };
 
+/** Everything the platform says to a bot. */
+export type BotOutbound =
+  | SayFrame
+  | CommandDoneFrame
+  | BotResponse
+  | { type: "schedules"; timeZone: string; rules: unknown[] }
+  /** The bot's settings changed: it says hello again and is told them anew. */
+  | { type: "config.changed" }
+  | { type: "line.keep"; assignment: unknown }
+  | { type: "line.drop" }
+  | { type: "ha.watch"; watch: unknown }
+  | { type: "ha.unwatch" };
+
+/** What goes over the connection for a frame: in the node protocol an answer's last word is two messages. */
+export function encodeBotFrame(frame: BotOutbound, rpc: boolean): string[] {
+  if (!rpc) return [JSON.stringify(frame)];
+  switch (frame.type) {
+    case "say": {
+      const { message, replyTo, to, done } = frame;
+      const said = rpcFrame({ method: "chat.say", params: { message, ...(replyTo ? { replyTo } : {}), ...(to ? { to } : {}) } });
+      return done && replyTo ? [said, rpcFrame({ id: replyTo, result: {} })] : [said];
+    }
+    case "command.done":
+      return [rpcFrame({ id: frame.replyTo, result: {} })];
+    case "response": {
+      const { type: _type, id, ...result } = frame;
+      return [rpcFrame({ id, result })];
+    }
+    case "schedules":
+      return [rpcFrame({ method: "node.setConfig", params: { schedules: { timeZone: frame.timeZone, rules: frame.rules } } })];
+    case "config.changed":
+      return [rpcFrame({ method: "node.configChanged", params: {} })];
+    case "line.keep":
+      return [rpcFrame({ method: "line.keep", params: frame.assignment })];
+    case "ha.watch":
+      return [rpcFrame({ method: "ha.watch", params: frame.watch })];
+    case "line.drop":
+    case "ha.unwatch":
+      return [rpcFrame({ method: frame.type, params: {} })];
+  }
+}
+
 /** What a bot is called on the board when it does not say. */
 export const DEFAULT_BOT_NAME = "Bot";
 
-/** A request frame, hello or watcher report, or null for anything malformed. */
-export function parseBotFrame(raw: string): BotFrame | null {
-  let value: Record<string, unknown>;
+function parseObject(raw: string): Record<string, unknown> | null {
   try {
-    value = JSON.parse(raw);
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }
-  if (!value || typeof value !== "object") return null;
+}
+
+/** A message from a bot that speaks the node protocol, as the frame it stands for; null for anything malformed. */
+export function parseBotRpc(raw: string): BotFrame | null {
+  const value = parseObject(raw);
+  if (!value) return null;
+  const { id, method } = value;
+  const params = value.params && typeof value.params === "object" ? (value.params as Record<string, unknown>) : {};
+  switch (method) {
+    case "node.hello": {
+      const features = Array.isArray(params.features) ? params.features : [];
+      return readBotFrame({
+        type: "hello", name: params.name, schedules: true,
+        ...(features.includes("chat.command") ? { commands: 1 } : {}),
+        ...(features.includes("line.keep") ? { lines: true } : {}),
+      });
+    }
+    case "node.heartbeat":
+      return { type: "beat", ha: parseHaHealthList(params.ha) ?? [] };
+    case "chat.command":
+      return readBotFrame({ ...params, type: "command", id });
+    case "chat.names":
+      return readBotFrame({ ...params, type: "names" });
+    case "api.request":
+      return readBotFrame({ ...params, type: "request", id });
+    case "line.heard":
+      return readBotFrame({ ...value, type: "line" });
+    default:
+      return null;
+  }
+}
+
+/** The answer to a request that could not be read, so the bot does not wait for one; null when it was no request. */
+export function refuseBotRpc(raw: string): string | null {
+  const value = parseObject(raw);
+  if (!value || typeof value.id !== "string" || typeof value.method !== "string") return null;
+  const known = value.method === "chat.command" || value.method === "api.request";
+  return rpcFrame({ id: value.id, error: known ? { code: -32602, message: "Invalid params" } : { code: -32601, message: "Method not found" } });
+}
+
+/** A request frame, hello or watcher report, or null for anything malformed. */
+export function parseBotFrame(raw: string): BotFrame | null {
+  const value = parseObject(raw);
+  return value && readBotFrame(value);
+}
+
+function readBotFrame(value: Record<string, unknown>): BotFrame | null {
   if (value.type === "hello") {
     const name = typeof value.name === "string" ? value.name.trim().slice(0, 40) : "";
     return {
       type: "hello",
       ...(value.ha === true ? { ha: true as const } : {}),
+      ...(value.lines === true ? { lines: true as const } : {}),
       ...(name ? { name } : {}),
       ...(value.schedules === true ? { schedules: true as const } : {}),
       ...(value.commands === 1 ? { commands: 1 as const } : {}),
@@ -116,6 +216,10 @@ export function parseBotFrame(raw: string): BotFrame | null {
   if (value.type === "ha") {
     const report = parseHaReport(value);
     return report ? { type: "ha", report } : null;
+  }
+  if (value.type === "line") {
+    const heard = parseLineHeard(value);
+    return heard ? { type: "line", ...heard } : null;
   }
   if (value.type !== "request") return null;
   const { id, method, path, query, body } = value;

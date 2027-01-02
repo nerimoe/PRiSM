@@ -47,6 +47,8 @@ Integration 适合 Koishi、AstrBot、自助 Web 入场页、扫码入口等“�
 
 Koishi 插件（0.2 起）只用一条 WebSocket 和平台通信，不再发 HTTP 请求；HTTP 接口原样保留给旧插件和其它集成。
 
+> 0.10.0 起的插件说节点协议（JSON-RPC 2.0），消息的写法见 [节点协议 3.8](nodes-protocol.md#38-koishi-bot)。下面用 `{"type":…}` 写的是 0.9.0 及更早插件的旧格式，平台仍然支持；两种格式的字段、规则和结果相同。
+
 - 连接：`GET /integration/ws`，一个固定路径，和机台的 `/io/ws` 一样：`Authorization: Bearer <Bot 凭据>`，凭据在握手前解析出店铺，地址里不出现店铺编号或 Bot 标识。凭据不对返回 403，请求不会到店铺的 Hub；不要求店铺启用计费（每个请求仍按自己的路由校验）。旧地址 `/api/v1/shops/:shop/integration/ws` 仍可连接。连接交给店铺 Hub（`ShopHub`），连进来的 WebSocket 可以休眠。部署时 `wrangler.jsonc` 的 `assets.run_worker_first` 必须包含 `/integration/*`（以及 `/rpc*`、`/health*`、`/version*` 等 Worker 自己处理的路径，与 `isAssetEligiblePath` 一致）：否则静态资源的单页应用回退会先接住握手，返回网页 `index.html`，插件报 `Unexpected server response: 200`。`platform-routes.test.ts` 检查两者一致。
 - 设备动作失败时，Bot 只告诉玩家关于设备本身、他能理解的事：没有这个设备、设备未连接、设备已关机、设备没有响应。其余原因（配置、通信细节、TTLock 错误码等）只写日志，回复「操作没有完成，请找店员」。超时（请求发出去但没等到应答）按「设备没有响应」处理，不再只有「请稍后再试」。`action.status` 为 `pending`（未确认）时也带 `payload.executorFailure.message`，但仅供 Bot 判断，不直接展示。
 - 请求：`{"type":"request","id":"<唯一 ID>","method":"GET|POST|PUT","path":"integration/players/by-identity/wallet","query":{},"body":{}}`；回复 `{"type":"response","id":…,"status":200,"body":{"data":…}}`，`body` 与 HTTP 响应完全相同（含 `{error:{code,message}}`）。Hub 带着 Bot 凭据在进程内调用同一套路由，所以鉴权、校验、灵动岛推送（`waitUntil`）都和 HTTP 一样；吊销凭据后下一个请求就会 403，Hub 随即以 4003 关闭连接；若店家把 Bot 的接入方式从 `koishi` 切换为 `qq_official`，Hub 会以 `4004`（`adapter switched`）断开 Koishi WebSocket 连接（不吊销 `tokenId`），此时调用 Koishi Integration HTTP 路由返回 `409 BOT_ADAPTER_INACTIVE`。只能访问本店的 `integration/…` 和 `version`，其它路径（包括 `..`）返回 404。
@@ -523,7 +525,7 @@ TTLock 账号是店铺级的，保存在 `app_settings` 的 `devices.ttlock_conn
 
 只有直连平台的 IO 会上报这些，旧 IO 和外部中继看不到任何变化。
 
-- **版本：** `CLIENT_HELLO` 的 `body.io.version`。`hello` 不带读卡器。
+- **版本：** `node.hello` 的 `version`（旧格式是 `CLIENT_HELLO` 的 `body.io.version`）。`hello` 不带读卡器。
 - **读卡器列表：** 每个读卡器有 `chip_id`、`name`、`firmware_timestamp`、`commit_hash`。网页只显示固件版本，格式是 `timestamp-commithash`。`io.heartbeat` 带完整的 `readers`；IO 第一轮扫描完成前不带这个字段，这和空列表（确实没有读卡器）不是一回事。
 - **变化：** IO 看到读卡器变化时发 `event.readersChanged`，带完整的 `readers`。真的插入或拔出时再带 `change: {type: "connected" | "disconnected", reader}`；IO 启动后第一轮扫到的读卡器不算插入，只有列表。
 - **平台：** 收到列表，和存的不同就整个替换（`device_state` 的 `readers`、`version`），相同就不写。插拔记录照 `change` 写进设备日志（`reader.connected`、`reader.disconnected`），不做比较；Bot 的播报组打开这两项时也会播报。
@@ -534,7 +536,7 @@ IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报�
 
 > 这一节说的是**分发模式**，由店里的客户端保持连接；常驻模式下没有监听者，见 [gateway.md](gateway.md#两种模式常驻和分发)。
 >
-> 监听者分新旧两种。启动器和新版 HINATA IO 在 hello 里声明 `line.keep`，平台给它们完整的连接配方，它们不认识任何协议，只把听到的原样交回；米家账号只能给这种客户端。旧版 HINATA IO、IoT 节点和 Bot 只会监听 Home Assistant，收到的仍是下面的 `HA_WATCH`。两种可以在同一家店混用，任期、租约、名额和去重的规则相同。优先级：IoT 节点 > Bot > 稳定 IO > 启动器 > 普通 IO。启动器随它所在的机台一起断电，所以机台关机时与该机台的 IO 一样待确认。
+> 监听者分新旧两种。hello 里声明 `line.keep` 的启动器、HINATA IO、Koishi 插件和 IoT 节点，平台给它们完整的连接配方，它们不认识任何协议，只把听到的原样交回；米家账号只能给这种客户端。没有声明的旧版 HINATA IO、IoT 节点和旧版 Koishi 插件只会监听 Home Assistant，收到的仍是下面的 `HA_WATCH`。两种可以在同一家店混用，任期、租约、名额和去重的规则相同。优先级：IoT 节点 > Bot > 稳定 IO > 启动器 > 普通 IO。启动器随它所在的机台一起断电，所以机台关机时与该机台的 IO 一样待确认。
 
 每家店有一个 `ShopHub` Durable Object（binding `SHOP_HUB`，迁移 tag `shop-hub-v1`，名字是店铺 ID），它从店里**在线的独立 IoT 硬件节点、Bot 和直连 HINATA IO 中按优先级（IoT 节点 > Bot > 稳定 IO > 普通 IO）挑最多两个**（默认两个，平台管理员可按店铺调整，见下），让它们用只读令牌订阅 Home Assistant（`subscribe_entities`），把状态变化经已有的连接报回来。HA 不必暴露到公网（监听者在局域网里也行），节点连进来的 WebSocket 照常可以休眠。Bot 的 WebSocket、玩家资源页和商户看板的 WebSocket 都进这个对象；只有边缘节点直连走每节点一个的 `MachineRelay`。
 
@@ -559,7 +561,7 @@ IO 没运行时拔掉的读卡器不会留下“拔出”记录，下次上报�
 - **谁能被选**：`CLIENT_HELLO` 的 `body.features` 含 `ha.watch` 的机台。`MachineRelay` 收到这样的 hello 就告诉 Hub 自己上线（`relayOnline`），连接关闭或心跳判离线时告诉 Hub 下线（`relayOffline`）。每个 WebSocket 有独立的会话标识，部署后即使机台、通道名不变，新会话也会重新下发任务，并且只发到该会话；旧会话迟到的心跳和状态不会抢回任务。健康心跳保持原任期；`ha[]` 为空表示 IO 没有任务，Hub 会重新分配，不必等 150 秒超时。网关把通道名放在 `x-prism-relay-channel` 头里交给 `MachineRelay`，Hub 用它回头找到这台机台。
 - **选谁**：名额是这家店的监听器数量（默认 2，平台管理员可改，见下）。**Bot 优先于机台**：一个 Bot 在线就占一个名额，两个 Bot 就占满，机台只补空位；同类里在线最久的优先；刚失败过的（连不上 HA、没能下发、租约过期）5 分钟内排在后面，不论是 Bot 还是机台，所以一个连不上 HA 的 Bot 不会把名额一直占着。两个监听者同时报同一个事件，谁先到谁生效，另一份按下面的去重丢弃，不分高低。第二个名额的作用是**不让状态断流**：一个掉线时另一个仍在报，模式不会闪回无状态，空出来的位置由下一个在线的候选补上。令牌只在监听者的内存里。
 - **让位没有空窗**：Bot 上线或名额调小，会让原来在监听的机台被「挤出去」。被挤的监听者要等**留下的监听者对每条已宣布为事件驱动的连接都交付了完整状态**才收到 `HA_UNWATCH`；在那之前它继续报，每一份新的全量状态到达时 Hub 再判断一次。所以只有一个名额时，Bot 先交完全量，机台才退出，连接不会闪成无状态。
-- **Bot 作为监听者**：Koishi 插件的 `hello` 带 `{ha: true, name}` 才会被考虑（旧插件不声明，永远不会被分配）。Hub 用 `bot:<连接 id>` 记它，下发 `{"type":"ha.watch","watch":{term,connections}}`（内容与机台的 `HA_WATCH` 相同）、撤销 `{"type":"ha.unwatch"}`；Bot 上报 `{"type":"ha","method":"ha.status|ha.states","params":{…}}`，字段与机台一致，所以后面的任期、租约、去重、记录对两者完全相同。Bot 的连接断开（包括出错）立即让位给下一个候选；部署会让连接静默丢失，每次重新分配时都会对照仍在线的 Bot 连接清理，不等租约。Bot 重连是一个新连接、新 id，要重新 hello 才再被分配。监听名额由平台分配，店家不设开关；Bot 只要能连上 Home Assistant 就会被考虑。
+- **Bot 作为监听者**（以下是 0.9.0 之前的插件；新插件收发的是 `line.keep` 和 `line.heard`，见 [节点协议](nodes-protocol.md)）：Koishi 插件的 `hello` 带 `{ha: true, name}` 才会被考虑（旧插件不声明，永远不会被分配）。Hub 用 `bot:<连接 id>` 记它，下发 `{"type":"ha.watch","watch":{term,connections}}`（内容与机台的 `HA_WATCH` 相同）、撤销 `{"type":"ha.unwatch"}`；Bot 上报 `{"type":"ha","method":"ha.status|ha.states","params":{…}}`，字段与机台一致，所以后面的任期、租约、去重、记录对两者完全相同。Bot 的连接断开（包括出错）立即让位给下一个候选；部署会让连接静默丢失，每次重新分配时都会对照仍在线的 Bot 连接清理，不等租约。Bot 重连是一个新连接、新 id，要重新 hello 才再被分配。监听名额由平台分配，店家不设开关；Bot 只要能连上 Home Assistant 就会被考虑。
 - **下发**：`{"action":"HA_WATCH","body":{"term":3,"connections":[{"id":"ha_…","urls":["http://ha.local:8123","https://ha.example"],"token":"<只读令牌>","entities":["switch.a","climate.b"]}]}}`。`urls` 按顺序尝试，店内地址（HA 的 `internal_url`）在前，所有监听器收到的是同一个列表，平台不区分它在哪、是什么：HA 可能托管在别处，监听器也可能在店外，哪个地址通就用哪个。监听器侧每个地址有 10 秒连接超时，上次连上的排在最前，一轮全部失败才上报断开（见固件 `docs/remote-protocol.md`）；真实环境实测内部地址不可达时 10.2 秒变成实时（没有超时时是 75.2 秒）。每次下发用新的任期号。换人时给原来那台发 `{"action":"HA_UNWATCH","body":{}}`。只有已经签好只读账号、且有设备用到的连接会下发；一条都没有就不选人。
 - **上报**（JSON-RPC 通知，无 `id`），两种监听者各有一条路径：
   - **机台 IO**：健康随 `io.heartbeat` 的 `ha[]` 一起发（每 60 秒一条，见上文心跳一节），平台把它逐条当成 `ha.status` 交给 Hub；状态用 `ha.states` 单独上报。
